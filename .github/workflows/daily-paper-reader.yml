@@ -2,7 +2,7 @@ name: daily-paper-reader
 
 on:
   schedule:
-    - cron: "30 18 * * *" # 北京时间次日 02:30（UTC 18:30）
+    - cron: "0 0 * * *" # 每天 08:00（UTC+8）
   workflow_dispatch:
     inputs:
       run_enrich:
@@ -21,6 +21,10 @@ on:
         description: "仅运行指定词条 tag；留空表示全量运行"
         required: false
         default: ""
+      wechat_preview:
+        description: "在日志预览微信日报（不发送）"
+        type: boolean
+        default: false
       reranker_profile:
         description: "Reranker：默认 public-zwwen-rerank；可改 siliconflow-qwen3-0.6b（仅云端）"
         required: false
@@ -68,13 +72,6 @@ jobs:
       PYTHONUNBUFFERED: "1"
 
     steps:
-      - name: Random delay to spread scheduled runs
-        if: github.event_name == 'schedule'
-        run: |
-          DELAY=$(shuf -i 0-3599 -n 1)
-          echo "Sleeping ${DELAY}s (≈$((DELAY/60))min) to stagger fork runs over 1 hour …"
-          sleep $DELAY
-
       - name: Checkout
         uses: actions/checkout@v5
         with:
@@ -193,7 +190,7 @@ jobs:
           fi
 
       - name: Commit results
-        if: github.repository != 'ziwenhahaha/daily-paper-reader'
+        if: github.repository != 'ziwenhahaha/daily-paper-reader' && !(github.event_name == 'workflow_dispatch' && inputs.wechat_preview)
         env:
           REQUESTED_DAYS: ${{ steps.window.outputs.days }}
         run: |
@@ -248,6 +245,16 @@ jobs:
           git rebase -X theirs "origin/$branch"
           git push origin HEAD:"$branch"
 
+      - name: Preview WeChat digest (no delivery)
+        if: github.event_name == 'workflow_dispatch' && inputs.wechat_preview && steps.window.outputs.long_range != 'true'
+        run: python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA" --preview
+
+      - name: Send daily WeChat digest
+        if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.event_name == 'schedule'
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA"
+
       - name: Finalize workflow status
         if: always() && github.repository != 'ziwenhahaha/daily-paper-reader'
         run: |
@@ -255,7 +262,7 @@ jobs:
 
   verify-topic-pages:
     needs: run
-    if: github.repository != 'ziwenhahaha/daily-paper-reader' && (needs.run.outputs.research_days == '90' || needs.run.outputs.research_days == '365')
+    if: github.repository != 'ziwenhahaha/daily-paper-reader' && !(github.event_name == 'workflow_dispatch' && inputs.wechat_preview) && (needs.run.outputs.research_days == '90' || needs.run.outputs.research_days == '365')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
