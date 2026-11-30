@@ -1,0 +1,55 @@
+name: One-time multi-figure WeChat digest test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-multi-test.yml']
+permissions:
+  contents: read
+jobs:
+  example:
+    if: github.event.created == false && contains(github.event.head_commit.message, 'Send one multi-figure WeChat digest test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+      SUMMARY_BASE_URL: ${{ secrets.SUMMARY_BASE_URL }}
+      SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML
+      - name: Render saved papers with live DeepSeek, then send once
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          from datetime import datetime, timedelta, timezone
+          import yaml
+          import dpr_wechat_digest as d
+          sidebar = d.Sidebar(Path('docs/_sidebar.md').read_text(encoding='utf-8')).papers
+          config = yaml.safe_load(Path('config.yaml').read_text(encoding='utf-8'))
+          profiles = [p for p in config['subscriptions']['intent_profiles'] if p.get('enabled', True) and p.get('tag')]
+          commit = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          body = d.make_digest({}, sidebar, profiles, commit=commit, online=True)
+          lines = body.splitlines()
+          groups = sum(x.startswith('## ') for x in lines)
+          papers = sum(x.startswith('### ') for x in lines)
+          summaries = sum(x.startswith('**问题：** ') for x in lines)
+          ideas = sum(x.startswith('**核心思想：** ') for x in lines)
+          image_links = sum(x.startswith('[图片加载不出？') for x in lines)
+          figures = sum(x.startswith('![论文配图 ') for x in lines)
+          multi_papers = sum(x.startswith('![论文配图 2]') for x in lines)
+          max_figures = max((int(x.split(']')[0].rsplit(' ',1)[-1]) for x in lines if x.startswith('![论文配图 ')), default=0)
+          print(f'VERIFIED groups={groups} papers={papers} deepseek_briefs={summaries} ideas={ideas} figures={figures} multi_papers={multi_papers} max_figures={max_figures} image_links={image_links}',flush=True)
+          if (groups, papers) != (3, 9) or summaries == 0 or ideas != summaries or image_links != figures:
+              raise SystemExit('Test not sent because the intended fixture or live model output is unavailable.')
+          date = datetime.now(timezone(timedelta(hours=8))).date()
+          d.send(f'论文日报 · {date:%Y-%m-%d}', body)
+          PY
