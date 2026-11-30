@@ -1,0 +1,2099 @@
+Highlights
+DLaR: Dynamic Stochasticity Control for Latent Reasoning in Large Language Models
+Xiaocheng Luo, Peng Xu, Zaifu Zhan, Xiangyu Duan
+• Uniform stochasticity across reasoning steps is suboptimal.
+• Unconstrained perturbations disrupt latent reasoning coherence.
+• DLaR adapts perturbation via confidence-entropy and curriculum decay.
+• DLaR achieves the highest average on math reasoning benchmarks.
+arXiv:2611.33962v1  [cs.LG]  25 Nov 2026
+
+
+DLaR: Dynamic Stochasticity Control for Latent Reasoning in Large
+Language Models
+Xiaocheng Luoa, Peng Xua, Zaifu Zhanb and Xiangyu Duana,∗
+aSchool of Computer Science and Technology, Soochow University, Suzhou, 215006, Jiangsu, PR China
+bDepartment of Electrical and Computer Engineering, University of Minnesota, Minneapolis, 55455, MN, USA
+A R T I C L E I N F O
+Keywords:
+Large Language Models
+Latent Reasoning
+Mathematical Reasoning
+Reinforcement Learning
+A B S T R A C T
+Latent reasoning enables LLMs to operate in continuous embedding space, yet existing methods
+suffer from deterministic inference that precludes exploration of diverse reasoning paths. While
+recent approaches inject stochasticity to restore exploration, we identify two fundamental limitations:
+uniform stochasticity across all steps is suboptimal, and unconstrained perturbations disrupt reasoning
+coherence. We propose Dynamic Stochasticity Control for Latent Reasoning (DLaR), a framework
+with two complementary mechanisms that operate at different temporal granularities within the
+GRPO reinforcement learning framework. At the token level, Adaptive Stochasticity Modulation
+(ASM) dynamically adjusts perturbation intensity at each latent step based on a confidence-entropy
+fusion signal, increasing exploration when the model is uncertain and preserving stability when
+confident. At the training level, Training-Aware Stochasticity Tuning (TAST) progressively decays
+the base stochasticity level following a curriculum schedule. Through this dual-level design, DLaR
+establishes a hierarchical exploration-exploitation strategy that operates at both token and training
+levels. Extensive experiments on four in-distribution and three out-of-distribution mathematical
+reasoning benchmarks demonstrate that DLaR achieves the highest average performance across model
+scales, reaching 27.9%/50.6% Pass@1/Pass@8 on Llama-3.2-1B and 46.8%/68.2% on Qwen2.5-1.5B.
+Code: https://github.com/xiaocen-luo/DLaR.
+1. Introduction
+Large Language Models (LLMs) have demonstrated re-
+markable reasoning capabilities through Chain-of-Thought
+(CoT) prompting (Wei et al., 2022) and reinforcement learning-
+based optimization (Shao et al., 2024; Guo et al., 2025).
+However, discrete token-level reasoning suffers from inher-
+ent information loss, as each step must commit to a single
+token, discarding the rich distributional information encoded
+in the model’s internal states. To address this limitation,
+recent work has shifted toward latent reasoning (Wang
+et al., 2025; Zhang et al., 2025; Wang et al., 2026; Luo et al.,
+2026), where reasoning occurs in continuous embedding
+space, preserving richer semantic information and enabling
+more comprehensive reasoning (Hao et al., 2025).
+Despite these advantages, existing latent reasoning meth-
+ods face a critical limitation: deterministic inference. With-
+out stochastic sampling, the latent reasoning process pro-
+duces an invariant output for a given input, collapsing to
+deterministic trajectories that fail to explore diverse reason-
+ing paths. This lack of exploration significantly hinders the
+model’s ability to discover correct solutions, particularly
+for complex mathematical problems that require multi-step
+reasoning.
+Recent approaches have introduced stochasticity into
+latent reasoning to restore exploratory capacity, employing
+techniques such as Gumbel-Softmax (Zhou et al., 2026;
+Zheng et al., 2025b), Gaussian noise (Butt et al., 2026),
+∗Corresponding author
+xcluo@stu.suda.edu.cn (X. Luo); pxu26@stu.suda.edu.cn (P. Xu);
+zhan8023@umn.edu (Z. Zhan); xiangyuduan@suda.edu.cn (X. Duan)
+ORCID(s):
+or Dirichlet perturbations (Wu et al., 2026). While concep-
+tually appealing, we identify two fundamental limitations
+with existing approaches that inject stochasticity into latent
+reasoning, which critically undermine their effectiveness.
+First, uniform stochasticity across all reasoning steps
+is suboptimal. To examine this, we sample 8 trajectories
+per question on GSM8K using a DLaR-trained Llama-3.2-
+1B model and label each path as correct or incorrect based
+on exact answer match. As shown in Figure 1a, confidence
+remains uniformly high (>0.97) across all latent steps—the
+model is overconfident and lacks inherent exploration. Fig-
+ure 1b further shows that correct paths maintain higher
+entropy than incorrect ones, especially during middle stages,
+suggesting that sustained uncertainty is critical for success-
+ful reasoning. These observations indicate that confidence
+and entropy provide complementary signals for guiding
+adaptive stochasticity control: confidence reveals where the
+model is overconfident, while entropy indicates whether the
+model is on the right track.
+Second, unconstrained perturbations can disrupt
+reasoning coherence across model scales. While the effect
+is particularly pronounced in smaller models due to their
+capacity constraints, we argue that this is a general problem
+affecting models of all sizes. The disruption manifests as
+semantic drift, where injected noise pushes latent represen-
+tations off the semantic manifold, leading to incoherent rea-
+soning paths. Figure 1c contrasts unconstrained perturbation
+injection, which causes significant off-manifold shifts (red
+triangles), with adaptive perturbation (blue square), which
+preserves semantic coherence by adjusting intensity based
+on a confidence-entropy fusion signal.
+: Preprint submitted to Elsevier
+Page 1 of 13
+
+
+0
+5
+10
+15
+20
+25
+30
+0.95
+0.96
+0.97
+0.98
+0.99
+1.00
+1.01
+Mean Confidence
+(a)
+0
+5
+10
+15
+20
+25
+30
+−0.10
+−0.05
+0.00
+0.05
+0.10
+0.15
+0.20
+Overall
+Correct
+Incorrect
+(b)
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+−0.4
+−0.2
+0.0
+0.2
+0.4
+0.6
+0.8
+=
+sin
+y
+1
+5
+result
+log
+solve
+Original Token
+Fixed Noise
+Confidence-Guided
+(c)
+Figure 1: Empirical motivation for dynamic stochasticity control. (a) Confidence remains uniformly high across latent steps.
+(b) Correct paths maintain higher entropy than incorrect ones. (c) Fixed perturbation causes semantic drift, while adaptive
+perturbation preserves coherence.
+These two limitations, if left unaddressed, lead to a
+fundamental dilemma for stochasticity in latent reason-
+ing: uniform perturbation either over-explores on confident
+steps—potentially disrupting stable reasoning—or under-
+explores when exploration is most needed, while uncon-
+strained noise introduces semantic drift that undermines
+reasoning coherence. As a result, existing methods cannot
+fully exploit the potential of latent reasoning, particularly on
+complex mathematical problems where reliable reasoning
+paths are critical.
+To address these limitations, we propose DLaR, a frame-
+work that introduces dynamic stochasticity control for latent
+reasoning. Our framework is built upon two key insights.
+First, different reasoning steps require different levels of ex-
+ploration: confident steps benefit from reduced perturbation,
+while uncertain steps benefit from increased stochasticity.
+Second, the overall perturbation level should follow a cur-
+riculum decay throughout training, enabling broad explo-
+ration in early stages and fine-grained exploitation later as
+reliable reasoning patterns emerge.
+Building on these insights, DLaR comprises two com-
+plementary mechanisms that operate at different tempo-
+ral granularities. At the token level, ASM dynamically
+adjusts perturbation intensity at each latent step based
+on a confidence-entropy fusion signal, increasing explo-
+ration when the model is uncertain and preserving stability
+when confident. At the training level, TAST progressively
+decays the base stochasticity level following a curricu-
+lum schedule. These mechanisms establish a hierarchical
+exploration-exploitation strategy that controls stochasticity
+at both token and training levels. Experiments on four in-
+distribution mathematical reasoning benchmarks and three
+out-of-distribution generalization benchmarks demonstrate
+that DLaR achieves the highest average performance across
+model scales.
+Our contributions are summarized as follows:
+• We identify and systematically analyze two funda-
+mental limitations of existing approaches that inject
+stochasticity into latent reasoning: uniform stochastic-
+ity across all steps is suboptimal, and unconstrained
+perturbations disrupt reasoning coherence.
+• We propose DLaR, a dynamic stochasticity control
+framework with two complementary mechanisms:
+ASM, which modulates perturbation intensity at each
+token step via confidence-entropy fusion, and TAST,
+which progressively decays the base stochasticity
+level throughout training.
+• Extensive experiments on in-distribution and out-
+of-distribution mathematical reasoning benchmarks
+demonstrate that DLaR achieves the highest average
+performance across model scales. Our analysis fur-
+ther reveals that DLaR maintains appropriate entropy
+levels throughout training, enabling sustained explo-
+ration without compromising reasoning quality.
+2. Related Work
+2.1. Latent Reasoning
+Traditional reasoning in Large Language Models relies
+on Chain-of-Thought (Wei et al., 2022), where intermediate
+reasoning steps are expressed as discrete tokens. However,
+this discrete nature introduces information loss, as each step
+must collapse the model’s distributional beliefs into a single
+token.
+Recent work has explored latent reasoning, where rea-
+soning occurs in continuous embedding space rather than
+discrete token space. Hao et al. (2025) propose Coconut,
+which replaces discrete CoT tokens with continuous hid-
+den states, enabling reasoning in a more information-rich
+space. Zhang et al. (2025) introduce Soft Thinking, which
+uses weighted combinations of token embeddings as latent
+representations. Zhu et al. (2025) provide a theoretical anal-
+ysis of latent reasoning, demonstrating its advantages over
+discrete reasoning in terms of information preservation. A
+key limitation of these early methods is deterministic in-
+ference—the reasoning process produces invariant outputs,
+: Preprint submitted to Elsevier
+Page 2 of 13
+
+
+lacking the stochastic exploration necessary for discovering
+diverse reasoning paths.
+2.2. Stochasticity in LLM Reasoning
+To address this limitation, several recent approaches
+have introduced stochasticity into latent reasoning. Wu et al.
+(2026) first demonstrated that stochastic perturbations—via
+Dirichlet noise or Gumbel-Softmax—can enhance LLM rea-
+soning by preventing deterministic collapse. Building on this
+insight, subsequent work has explored various perturbation
+injection strategies.
+Zhou et al. (2026) propose LEPO, which injects con-
+trollable stochasticity via Gumbel-Softmax and optimizes
+the latent policy with reinforcement learning. Zheng et al.
+(2025b) propose Soft-GRPO, which applies Gumbel repa-
+rameterization to logits for soft-thinking policy optimiza-
+tion. Butt et al. (2026) inject Gaussian noise directly into to-
+ken embeddings or logits during rollout. Despite their effec-
+tiveness, these perturbation-based methods apply uniform
+perturbation intensity across all steps and do not adapt to
+the model’s evolving confidence—precisely the limitations
+we address in this work.
+Beyond perturbation injection, Zhu et al. (2026) propose
+Semantic Neighbor Mixing, which constrains perturbations
+to the semantic manifold to prevent semantic drift—a com-
+plementary direction that also relates to reasoning coher-
+ence. However, it requires pre-computed neighbor sets and
+does not adapt to model confidence.
+3. Method
+In this section, we present DLaR, a novel framework that
+introduces dynamic stochasticity control for latent reason-
+ing. Our method is built upon two key insights: (1) different
+reasoning stages require different levels of stochastic explo-
+ration, which can be guided by a confidence-entropy fusion
+signal; and (2) the overall perturbation level should decrease
+progressively during training following a curriculum sched-
+ule.
+As illustrated in Figure 2, DLaR consists of two comple-
+mentary mechanisms operating at different temporal gran-
+ularities: (1) ASM, a local, token-level mechanism that
+dynamically adjusts perturbation intensity at each latent step
+based on a confidence-entropy fusion signal; and (2) TAST,
+a global, training-level mechanism that progressively tunes
+the base stochasticity level throughout training in accordance
+with the model’s learning progress. These components en-
+able fine-grained control over the exploration-exploitation
+trade-off at both the step level and the training level.
+3.1. Preliminaries: Latent Reasoning with
+Stochasticity
+We first review the latent reasoning framework that
+serves as the foundation for our method. Given an input
+query 𝑞, the model generates a sequence of latent tokens
+{𝐳1, … , 𝐳𝐿𝑔} in continuous space, followed by discrete an-
+swer tokens {𝑜𝐿𝑔+1, … , 𝑜𝑇}, where 𝑜𝑡denotes the discrete
+token sampled at step 𝑡.
+At each latent step 𝑡(𝑡≤𝐿𝑔), the model produces a
+vocabulary distribution over the original logits. To enable
+stochastic exploration, existing approaches apply perturba-
+tion injection techniques such as Gumbel-Softmax (Zhou
+et al., 2026), Gaussian noise (Butt et al., 2026), or Dirichlet
+perturbations (Wu et al., 2026). Taking Gumbel-Softmax as
+an example, the stochastic latent token is obtained as:
+𝐳𝑡,𝑘=
+exp((log 𝜋𝑡,𝑘+ 𝜖𝑘)∕𝜏𝑔)
+∑||
+𝑗=1 exp((log 𝜋𝑡,𝑗+ 𝜖𝑗)∕𝜏𝑔)
+,
+(1)
+where 𝜖𝑘∼Gumbel(0, 1) is independent Gumbel noise, 𝜏𝑔is
+the temperature controlling the sharpness of the distribution,
+and 𝜋𝑡is the original vocabulary distribution from the model.
+The input embedding for the next step is computed as the
+expectation over token embeddings:
+𝐄𝑡=
+||
+∑
+𝑘=1
+𝐳𝑡,𝑘⋅𝐞𝑘,
+(2)
+where 𝐞𝑘is the embedding of the 𝑘-th vocabulary token.
+3.2. Adaptive Stochasticity Modulation
+Existing approaches that inject stochasticity into latent
+reasoning apply a fixed perturbation intensity uniformly
+across all latent steps. We argue that this uniform strategy is
+fundamentally suboptimal, as different reasoning stages re-
+quire different levels of exploration. To address this, we pro-
+pose ASM, a local mechanism that dynamically adjusts per-
+turbation intensity at each latent step based on a confidence-
+entropy fusion signal. The core insight is that confidence and
+entropy provide complementary signals: confidence reflects
+the model’s immediate predictive certainty, while entropy
+captures broader distributional uncertainty. Together, they
+enable a principled exploration-exploitation trade-off at the
+token level. ASM consists of two sequential components:
+confidence estimation quantifies the model’s predictive cer-
+tainty, entropy captures distributional uncertainty, and their
+fusion produces a robust modulation signal for stochasticity
+adaptation.
+3.2.1. Confidence Estimation
+At each latent step 𝑡, the model produces the logits vector
+𝐥𝑡∈ℝ||, which is scaled by the sampling temperature 𝜏to
+obtain the vocabulary distribution:
+𝜋𝑡= softmax
+(𝐥𝑡
+𝜏
+)
+,
+(3)
+where 𝜏is the sampling temperature. We define the model’s
+confidence as the maximum probability:
+𝑐𝑡= max
+𝑘
+𝜋𝑡,𝑘∈[0, 1],
+(4)
+To capture distributional uncertainty more comprehen-
+sively, we additionally compute the entropy:
+: Preprint submitted to Elsevier
+Page 3 of 13
+
+
+Figure 2: Overview of the DLaR framework. The rollout stage samples trajectories with adaptive perturbation intensities, while the
+optimization stage computes unified gradients for both latent and discrete tokens. GRPO serves as the underlying RL framework.
+ℎ𝑡= −
+∑
+𝑘
+𝜋𝑡,𝑘log 𝜋𝑡,𝑘,
+(5)
+High confidence (low entropy) indicates the model is
+certain about its current reasoning direction, while low con-
+fidence (high entropy) suggests uncertainty and the need for
+exploration.
+3.2.2. Confidence-Entropy Fusion
+While confidence alone provides a natural signal for
+modulating stochasticity, entropy captures complementary
+distributional information that reflects the model’s broader
+uncertainty. We therefore combine both measures to define
+the ASM modulation signal:
+𝜏(𝑡)
+ASM = 𝛼(1 −𝑐𝑡) + (1 −𝛼)
+ℎ𝑡
+log ||,
+(6)
+where 𝛼∈[0, 1] controls the relative importance of confi-
+dence vs. entropy, and 𝜏(𝑡)
+ASM ∈[0, 1] quantifies the model’s
+uncertainty at step 𝑡, with higher values indicating greater
+need for exploration. When 𝛼= 1, the modulation relies
+solely on confidence; when 𝛼
+=
+0, it relies solely on
+normalized entropy. We evaluate the impact of different 𝛼
+values in our hyperparameter analysis (Appendix 4.5).
+3.3. Training-Aware Stochasticity Tuning
+While ASM provides fine-grained, step-wise stochastic-
+ity adaptation, we additionally introduce TAST, a global
+mechanism that progressively decays the base stochasticity
+level throughout training in accordance with the model’s
+learning progress. This follows the intuition that the model
+requires broad exploration in early training stages when
+prior knowledge is limited, and fine-grained exploitation
+in later stages when reliable reasoning patterns have been
+established. TAST operates at the training level, comple-
+menting ASM’s token-level adaptation to form a hierarchical
+stochasticity control strategy.
+We implement three tuning schedules:
+1. Linear Tuning:
+𝜏(𝑠)
+base = 𝜏start −(𝜏start −𝜏end) ⋅
+𝑠
+𝑆decay
+,
+(7)
+2. Cosine Tuning:
+𝜏(𝑠)
+base = 𝜏end + 1
+2(𝜏start −𝜏end)
+(
+1 + cos
+(
+𝜋
+𝑠
+𝑆decay
+))
+,
+(8)
+3. Step Tuning:
+𝜏(𝑠)
+base =
+⎧
+⎪
+⎨
+⎪⎩
+𝜏start,
+𝑠< 𝑆decay∕3
+𝜏mid,
+𝑆decay∕3 ≤𝑠< 2𝑆decay∕3
+𝜏end,
+𝑠≥2𝑆decay∕3
+, (9)
+where 𝑠denotes the current step within the decay phase,
+𝑆decay is the total number of decay steps, and 𝜏start, 𝜏mid, 𝜏end
+are the start, middle, and end stochasticity levels. These
+schedules offer different annealing profiles: linear tuning
+provides a steady and predictable reduction, cosine tuning
+: Preprint submitted to Elsevier
+Page 4 of 13
+
+
+offers a smooth decay with an initial acceleration, and step
+tuning introduces discrete phase transitions that align with
+distinct training stages. We compare these schedules in our
+experiments (Appendix 4.5).
+3.4. Adaptive Perturbation Intensity
+Combining ASM and TAST, the final perturbation inten-
+sity at step 𝑡of training step 𝑠is:
+𝜏(𝑡,𝑠)
+noise =
+𝜏(𝑠)
+base
+⏟⏟⏟
+TAST
+⋅(1 + 𝜆⋅𝜏(𝑡)
+ASM
+⏟⏟⏟
+ASM
+),
+(10)
+where 𝜏(𝑠)
+base is the base stochasticity level scheduled by
+TAST, 𝜏(𝑡)
+ASM is the modulation signal from Equation (6), and
+𝜆controls the influence of ASM on the final perturbation
+intensity. This dual-level adaptation ensures that stochastic-
+ity is controlled globally (across training steps via TAST)
+and locally (across reasoning steps via ASM), establishing
+a hierarchical exploration-exploitation strategy that operates
+at both token and training levels.
+The resulting 𝜏(𝑡,𝑠)
+noise replaces the fixed temperature 𝜏𝑔in
+Equation (1), so that the latent token at each step is sampled
+as:
+𝐳𝑡,𝑘=
+exp((log 𝜋𝑡,𝑘+ 𝜖𝑘)∕𝜏(𝑡,𝑠)
+noise)
+∑||
+𝑗=1 exp((log 𝜋𝑡,𝑗+ 𝜖𝑗)∕𝜏(𝑡,𝑠)
+noise)
+,
+(11)
+where 𝜖𝑘∼Gumbel(0, 1) is independent Gumbel noise. This
+adaptive sampling formulation allows each latent token to
+be generated with a perturbation intensity that reflects the
+model’s current uncertainty at both the token and training
+levels.
+3.5. Integration with Reinforcement Learning
+We integrate our adaptive stochasticity control mecha-
+nisms into the GRPO (Shao et al., 2024) framework for latent
+reasoning optimization. GRPO eliminates the need for a sep-
+arate value network, reducing memory and computational
+overhead compared to PPO, and has proven effective for
+reasoning tasks (Guo et al., 2025). The overall framework
+consists of a rollout stage and an optimization stage.
+3.5.1. Rollout Stage
+In the rollout stage, we generate 𝐺trajectories for each
+query 𝑞by sampling from the current policy. For each trajec-
+tory 𝑗(𝑗= 1, … , 𝐺), at each latent step 𝑡, the vocabulary dis-
+tribution 𝜋𝑗,𝑡is obtained from the model. We then compute
+the confidence 𝑐𝑗,𝑡and entropy ℎ𝑗,𝑡from this distribution,
+which are used to determine the ASM modulation signal
+𝜏(𝑡)
+ASM for trajectory 𝑗as defined in Equation (6). The final
+perturbation intensity 𝜏(𝑡,𝑠)
+noise is then obtained by scaling with
+the current base stochasticity level 𝜏(𝑠)
+base from TAST, as
+defined in Equation (10). The latent token is sampled via
+Gumbel-Softmax using this adaptive perturbation intensity,
+and the generation proceeds autoregressively. This design
+allows each trajectory to balance exploration and exploita-
+tion autonomously: trajectories with high confidence pro-
+ceed with minimal perturbation to preserve stable reason-
+ing, whereas those with low confidence leverage increased
+stochasticity to explore alternative reasoning paths.
+3.5.2. Optimization Stage
+We adopt the unified optimization objective that super-
+vises both latent and discrete tokens. For each trajectory 𝑗, let
+𝑜𝑗,𝑡denote the discrete token sampled at step 𝑡(for 𝑡> 𝐿𝑔),
+and 𝐳𝑗,𝑡,𝑘denote the 𝑘-th component of the latent token
+sampled at step 𝑡(for 𝑡≤𝐿𝑔). The gradient is computed
+over both types of tokens:
+(𝑗)
+total =
+∑
+𝑡≤𝐿𝑔̂
+𝐴𝑗
+∑
+𝑘
+𝐳𝑗,𝑡,𝑘log 𝜋𝜃,𝑘(𝐪, 𝐄<𝑡)
++
+∑
+𝑡>𝐿𝑔̂
+𝐴𝑗log 𝜋𝜃(𝑜𝑗,𝑡∣𝐪, 𝐄<𝑡),
+(12)
+wherê 𝐴𝑗is the group-relative advantage computed from the
+rewards. The first term provides supervision to latent tokens
+through a soft surrogate objective, while the second term
+applies the standard policy gradient to discrete tokens.
+The overall optimization objective is:
+DLaR(𝜃) = 𝔼
+[
+1
+𝐺
+𝐺
+∑
+𝑗=1
+1
+𝑇𝑗
+(𝑗)
+total
+]
+−𝛽𝔻KL[𝜋𝜃‖𝜋ref], (13)
+where 𝑇𝑗is the length of the 𝑗-th trajectory, 𝜋ref is the
+reference model for KL-divergence regularization, and 𝛽is
+the coefficient controlling the strength of the KL penalty.
+4. Experiments
+4.1. Experimental Setup
+Datasets. We evaluate on four in-distribution math-
+ematical reasoning benchmarks: GSM8K (Cobbe et al.,
+2021), MATH500 (Hendrycks et al., 2021), MinervaMath
+(Lewkowycz et al., 2022), and AMC23 (He et al., 2026).
+For out-of-distribution evaluation, we use ARC-C (Clark
+et al., 2018), GPQA (Rein et al., 2024), and MMLU-STEM
+(Hendrycks et al., 2021). All models are trained on the
+DAPO-Math-17k dataset (Yu et al., 2026).
+Baseline Methods. We compare DLaR against three
+categories of baselines. For discrete reasoning, we include
+GRPO (Shao et al., 2024), which operates on discrete tokens
+without latent reasoning. For training-free latent reasoning,
+we include Soft Thinking (Wu et al., 2026) with both
+Gumbel and Dirichlet noise, applying stochasticity at infer-
+ence time without parameter updates. For RL-trained latent
+reasoning, we include Soft Tokens, Hard Truths (Butt
+et al., 2026), which injects Gaussian noise during rollout, and
+LEPO (Zhou et al., 2026), which applies Gumbel-Softmax
+for controllable stochasticity.
+: Preprint submitted to Elsevier
+Page 5 of 13
+
+
+Model
+GSM8K
+MATH500
+MinervaMath
+AMC23
+Average
+Pass@1 Pass@8 Pass@1 Pass@8 Pass@1 Pass@8 Pass@1 Pass@8 Pass@1 Pass@8
+Llama-3.2-1B
+Discrete Reasoning
+Base Model
+41.1
+76.3
+19.6
+56.2
+4.41
+15.8
+12.5
+25.0
+19.4
+43.3
+GRPO
+44.2
+72.1
+25.8
+53.6
+5.88
+18.8
+10.0
+42.5
+21.5
+46.8
+Training-Free Latent Reasoning
+Soft Thinking (Gumbel)
+41.3
+77.1
+25.4
+54.2
+4.78
+19.1
+5.00
+32.5
+19.1
+45.7
+Soft Thinking (Dirichlet)
+38.6
+74.2
+24.6
+55.4
+2.57
+17.3
+12.5
+35.0
+19.6
+45.5
+RL-Trained Latent Reasoning
+Soft Tokens, Hard Truths (Gaussian)
+41.1
+74.2
+24.0
+56.4
+4.04
+15.1
+10.0
+37.5
+19.8
+45.8
+Soft-GRPO (Gumbel)
+42.5
+75.7
+24.6
+52.8
+5.15
+15.1
+15.0
+35.0
+21.8
+44.7
+LEPO (Gumbel)
+42.3
+75.1
+25.8
+54.4
+4.78
+18.4
+15.0
+37.5
+23.0
+46.4
+DLaR
+50.9
+80.7
+30.0
+59.6
+5.88
+19.5
+25.0
+42.5
+27.9
+50.6
+w/o TAST
+43.4
+74.8
+23.2
+55.6
+5.15
+18.8
+12.5
+30.0
+21.1
+44.8
+w/o ASM
+44.9
+75.9
+25.8
+56.0
+5.51
+19.5
+10.0
+42.5
+22.8
+48.5
+Qwen2.5-1.5B
+Discrete Reasoning
+Base Model
+53.8
+89.5
+40.0
+73.2
+9.19
+29.4
+25.0
+40.0
+32.0
+58.0
+GRPO
+70.9
+91.6
+51.4
+76.6
+15.4
+34.9
+25.0
+50.0
+40.7
+63.3
+Training-Free Latent Reasoning
+Soft Thinking (Gumbel)
+52.5
+89.7
+38.2
+71.4
+9.92
+27.6
+15.0
+47.5
+28.9
+59.0
+Soft Thinking (Dirichlet)
+53.6
+89.9
+37.2
+72.6
+10.3
+29.0
+20.0
+62.5
+30.3
+63.5
+RL-Trained Latent Reasoning
+Soft Tokens, Hard Truths (Gaussian)
+73.2
+89.8
+53.8
+76.6
+19.5
+33.8
+22.5
+65.0
+42.3
+66.3
+Soft-GRPO (Gumbel)
+74.1
+90.4
+54.2
+78.4
+16.2
+34.9
+30.0
+55.0
+43.6
+64.7
+LEPO (Gumbel)
+74.2
+90.4
+57.6
+77.6
+18.0
+34.2
+27.5
+65.0
+44.3
+66.8
+DLaR
+73.6
+92.3
+57.4
+81.4
+18.8
+36.4
+37.5
+62.5
+46.8
+68.2
+w/o TAST
+72.3
+89.7
+55.0
+77.8
+18.8
+36.4
+35.0
+60.0
+45.3
+66.0
+w/o ASM
+73.2
+91.7
+55.2
+79.4
+18.0
+36.8
+22.5
+52.5
+42.2
+65.1
+Table 1
+Main results on four in-distribution mathematical reasoning benchmarks, with ablation variants of DLaR. The best result on each
+metric and dataset is underlined, the best average result is bolded, and the second-best average result is shaded.
+Implementation Details. We use GRPO (Shao et al.,
+2024) with group size 𝐺= 8 and batch size 1. For DLaR,
+we set 𝐿𝑔= 32, 𝜏start = 0.35, 𝜏end = 0.02, 𝜆= 0.5, and 𝛼=
+0.7, using Linear Tuning for the base stochasticity schedule.
+All methods are trained under identical settings—Llama-
+3.2-1B for 1 day and Qwen2.5-1.5B for 1.5 days—with the
+best checkpoint reported. More implementation details are
+provided in Appendix B.2.
+4.2. Results
+Main Results. Table 1 reports the performance of all
+methods on four in-distribution mathematical reasoning
+benchmarks. DLaR achieves the highest average across both
+backbones: 27.9% Pass@1 / 50.6% Pass@8 on Llama-3.2-
+1B, and 46.8% / 68.2% on Qwen2.5-1.5B, with pronounced
+gains on GSM8K (50.9% vs. LEPO’s 42.3% Pass@1) and
+MATH500 (30.0% vs. 25.8%).
+We make three observations. First, on the 1B back-
+bone, all stochastic latent reasoning methods achieve higher
+Pass@8 than GRPO on most benchmarks, confirming that
+stochasticity enhances exploratory capacity. Second, Soft
+Thinking (Gumbel) achieves higher Pass@8 on GSM8K
+but drops substantially on MinervaMath, indicating that
+without training, fixed stochasticity cannot reliably preserve
+reasoning coherence. Third, on the 1B backbone, fixed-
+stochasticity RL-trained methods underperform GRPO on
+Pass@1 despite higher Pass@8—a pattern mitigated on
+Qwen2.5-1.5B, which has undergone mathematical pretrain-
+ing. While individual baselines achieve the best perfor-
+mance on specific benchmark-metric combinations, DLaR
+achieves the highest average across all benchmarks and both
+backbones, demonstrating that adaptive stochasticity control
+remains beneficial regardless of pretraining.
+Ablation Study. We conduct two ablations to isolate
+the contribution of each mechanism (Table 1). On the
+1B backbone, removing TAST (w/o TAST) drops average
+Pass@1 from 27.9% to 21.1% and Pass@8 from 50.6% to
+44.8%, demonstrating that the curriculum decay schedule
+plays a vital role in enabling effective exploration throughout
+training. Removing ASM (w/o ASM) reduces them to
+22.8% and 48.5%, respectively, indicating that confidence-
+entropy fusion provides critical token-level guidance for
+modulating perturbation intensity. On the 1.5B backbone,
+the same pattern holds: both ablations underperform the full
+model (DLaR: 46.8/68.2; w/o TAST: 45.3/66.0; w/o ASM:
+42.2/65.1). These results confirm that ASM and TAST are
+: Preprint submitted to Elsevier
+Page 6 of 13
+
+
+ARC-C
+GPQA
+MMLU-STEM
+Average
+0
+5
+10
+15
+20
+25
+30
+35
+40
+45
+Pass@1 (%)
+21.7
+26.3
+13.8
+20.6
+7.2
+27.3
+7.0
+13.9
+32.7
+25.8
+26.4
+28.3
+GRPO
+LEPO (Fix)
+DLaR (Dynamic)
+ARC-C
+GPQA
+MMLU-STEM
+Average
+0
+10
+20
+30
+40
+50
+60
+70
+80
+90
+Pass@8 (%)
+64.8
+69.7
+51.9
+62.1
+34.7
+80.8
+31.1
+48.9
+70.6
+80.3
+64.7
+71.9
+GRPO
+LEPO (Fix)
+DLaR (Dynamic)
+Figure 3: Out-of-distribution evaluation on ARC-C, GPQA,
+and MMLU-STEM. Left: Pass@1; Right: Pass@8.
+Model
+Math Datasets
+Knowledge Datasets
+GRPO
+0.057 ± 0.010
+0.030 ± 0.002
+LEPO
+0.012 ± 0.004
+0.012 ± 0.002
+DLaR
+0.103 ± 0.021
+0.049 ± 0.002
+Table 2
+PCA shift distances of representation centers across models.
+complementary and both essential for DLaR’s effectiveness
+across model scales.
+4.3. Evaluation on Out-of-Distribution
+Benchmarks
+To assess generalization, we evaluate on ARC-C, GPQA,
+and MMLU-STEM. As shown in Figure 3, DLaR substan-
+tially outperforms both baselines on ARC-C and MMLU-
+STEM, while performing comparably to LEPO on GPQA.
+Unlike GSM8K and MATH, which require multi-step rea-
+soning with diverse solution paths, GPQA is a graduate-level
+multiple-choice benchmark where each question has a single
+correct answer and a relatively deterministic reasoning path,
+making adaptive exploration less beneficial. Despite this,
+DLaR achieves the highest average across all three bench-
+marks, confirming that its overall generalization is supe-
+rior while its benefits are most pronounced on reasoning-
+intensive tasks.
+4.4. Latent Space Shift Analysis
+To quantify how adaptive stochasticity control (DLaR)
+reshapes internal representations compared to fixed stochas-
+ticity (LEPO), we measure the per-layer Euclidean distance
+between the trained and initialized centroids (Zheng et al.,
+2025a; Xu et al., 2026; Huan et al., 2026), 𝑑𝑙,= ‖𝐳(trained)
+𝑙,
+−
+𝐳(init)
+𝑙,‖2, and average it across layers to obtain 𝑑(∗). Figure 4
+visualizes the per-layer trajectories of GRPO, LEPO, and
+DLaR, and Table 2 summarizes the aggregate 𝑑(∗) across
+Math and Knowledge datasets.
+Three observations stand out. First, DLaR exhibits sub-
+stantially larger representational drift than both LEPO and
+GRPO across all datasets (8.6× and 1.8× on Math, respec-
+tively). Second, this pattern is consistent across mathemat-
+ical and knowledge-intensive datasets, indicating that the
+larger drift is a general property of DLaR’s training dy-
+namics rather than a dataset-specific artifact. Third, DLaR
+Config
+GSM8K
+Avg (4 datasets)
+(𝛼/ Schedule / 𝜏start)
+Pass@1
+Pass@8
+Pass@1
+Pass@8
+Confidence Weight (𝛼)
+0.1 / Linear / 0.25
+49.9
+76.9
+22.6
+47.2
+0.3 / Linear / 0.25
+49.9
+76.0
+25.4
+45.9
+0.5 / Linear / 0.25
+49.9
+80.1
+25.4
+49.2
+0.7 / Linear / 0.25
+51.1
+80.7
+25.6
+50.0
+0.9 / Linear / 0.25
+49.9
+79.8
+24.9
+48.7
+Stochasticity Tuning Schedule
+0.7 / Linear / 0.25
+51.1
+80.7
+25.6
+50.0
+0.7 / Cosine / 0.25
+51.3
+76.0
+24.5
+47.7
+0.7 / Step / 0.25
+51.8
+76.5
+25.8
+47.0
+Initial Base Stochasticity (𝜏start)
+0.7 / Linear / 0.25
+51.1
+80.7
+25.6
+50.0
+0.7 / Linear / 0.35
+50.9
+80.7
+27.9
+50.6
+0.7 / Linear / 0.45
+51.8
+75.9
+25.5
+45.6
+Table 3
+Hyperparameter ablation study on GSM8K and averaged
+across four in-distribution benchmarks. Best results are in bold.
+shares a similar depth-dependent pattern with GRPO—both
+exhibit monotonically increasing drift from shallow to deep
+layers—whereas LEPO maintains an unusually small and
+nearly flat drift across all layers.
+We emphasize that this representational drift differs
+fundamentally from the semantic drift in Section 1: the
+latter pushes representations off the semantic manifold and
+breaks reasoning coherence (Figure 1c), whereas the for-
+mer is a directed on-manifold reorganization guided by the
+confidence-entropy signal. Notably, DLaR’s drift pattern
+closely mirrors GRPO’s, while LEPO’s flat drift reflects
+a near-initialization regime. We therefore interpret DLaR’s
+larger drift as evidence that adaptive stochasticity control
+permits the model to reorganize its representation to a degree
+that fixed stochasticity cannot achieve.
+4.5. Hyperparameter Analysis
+We analyze three key hyperparameters using the Llama-
+3.2-1B backbone, and validate the optimal configuration
+across all four in-distribution benchmarks. Table 3 summa-
+rizes the results. Based on these findings, we adopt 𝛼= 0.7,
+Linear Tuning, and 𝜏start = 0.35 as the default configuration
+for DLaR.
+Confidence Weight. For the confidence weight 𝛼, we
+compare 𝛼
+∈
+{0.1, 0.3, 0.5, 0.7, 0.9}. The configuration
+𝛼= 0.7 achieves the best performance on both GSM8K
+and the 4-dataset average, consistently outperforming other
+values. Lower values such as 𝛼= 0.1 and 𝛼= 0.3 perform
+notably worse, confirming that confidence should serve as
+the primary signal while entropy provides complementary
+information.
+Stochasticity Tuning Schedule. We compare the three
+tuning schedules introduced in Section 3.3. Linear Tuning
+achieves the best Pass@8 on both GSM8K (80.7%) and the
+4-dataset average (50.0%), while Cosine and Step Tuning
+achieve slightly higher GSM8K Pass@1 (51.3% and 51.8%
+: Preprint submitted to Elsevier
+Page 7 of 13
+
+
+0.4
+0.2
+0.0
+0.2
+4
+3
+2
+1
+0
+1
+2
+3
+(PC2)
+GSM8K
+04
+8
+12
+15
+Base
+GRPO
+d(*) = 0.05
+0.4
+0.2
+0.0
+0.2
+0.8
+0.6
+0.4
+0.2
+0.0
+0.2
+0.4
+MATH500
+0
+4812
+15
+d(*) = 0.07
+0.4
+0.2
+0.0
+0.2
+1.0
+0.5
+0.0
+0.5
+1.0
+MINERVAMATH
+04
+8
+12
+15
+d(*) = 0.04
+0.4
+0.2
+0.0
+0.2
+1
+0
+1
+2
+3
+AMC23
+0
+4
+8
+12
+d(*) = 0.06
+0.4
+0.2
+0.0
+0.2
+10
+5
+0
+5
+10
+MMLU_STEM
+0
+4
+8
+12
+15
+d(*) = 0.03
+0.4
+0.2
+0.0
+0.2
+3
+2
+1
+0
+1
+2
+3
+ARC_CHALLENGE
+0
+4
+8
+12
+15
+d(*) = 0.03
+0.4
+0.2
+0.0
+0.2
+4
+3
+2
+1
+0
+1
+2
+3
+(PC2)
+04
+8
+12
+15
+Base
+LEPO
+d(*) = 0.01
+0.4
+0.2
+0.0
+0.2
+0.8
+0.6
+0.4
+0.2
+0.0
+0.2
+0.4
+0
+4812
+15
+d(*) = 0.02
+0.4
+0.2
+0.0
+0.2
+1.0
+0.5
+0.0
+0.5
+1.0
+04
+8
+12
+15
+d(*) = 0.01
+0.4
+0.2
+0.0
+0.2
+1
+0
+1
+2
+3
+0
+4
+8
+12
+d(*) = 0.01
+0.4
+0.2
+0.0
+0.2
+10
+5
+0
+5
+10
+0
+4
+8
+12
+15
+d(*) = 0.01
+0.4
+0.2
+0.0
+0.2
+3
+2
+1
+0
+1
+2
+3
+0
+4
+8
+12
+15
+d(*) = 0.01
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+4
+3
+2
+1
+0
+1
+2
+3
+(PC2)
+04
+8
+12
+15
+Base
+DLaR
+d(*) = 0.10
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+0.8
+0.6
+0.4
+0.2
+0.0
+0.2
+0.4
+0
+4812
+15
+d(*) = 0.13
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+1.0
+0.5
+0.0
+0.5
+1.0
+04
+8
+12
+15
+d(*) = 0.07
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+1
+0
+1
+2
+3
+0
+4
+8
+12
+d(*) = 0.11
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+10
+5
+0
+5
+10
+0
+4
+8
+12
+15
+d(*) = 0.05
+0.4
+0.2
+0.0
+0.2
+(PC1) 
+3
+2
+1
+0
+1
+2
+3
+0
+4
+8
+12
+15
+d(*) = 0.05
+Latent Space Shift after GRPO Training
+Latent Space Shift after LEPO Training
+Latent Space Shift after DLaR Training
+Figure 4: Latent space shift of Llama-3.2-1B across six datasets. Gray lines connect the same layer before and after training. 𝑑(∗)
+denotes the average Euclidean distance between pre- and post-training centroids.
+Question:James decides to run 3 sprints 3 times a week. He runs 60 meters each sprint. How many total meters does he run a week?
+To find the total number of meters James runs in week, we need to calculate the distance 
+of each sprint by the number of sprints he week.
+Step 1: Calculate the total distance per sprint Distance per sprint = 60 meters
+Step 2: Multiply the distance per sprint by the number of sprints
+Total distance per week = Distance per sprint x Number of sprints per week
+= 60 meters/sprint x 3 sprints/week 
+= 180 meters/week
+Therefore, James runs a total of 180 meters per week. So, the final answer is 180 meters.
+To find the total number of meters James runs a week, we need to calculate 
+the number of sprints by week by the distance of meters per sprint.
+Number of sprints per week = 3
+Number of meters per sprint = 60
+Total meters per week = Number of sprints per week * Number of meters per 
+sprint= 3 * 60= 180
+So, James runs a total of 180 meters a week.
+The final answer is 180.
+Step 1: Calculate the total distance of one sprint James runs 60 meters in each sprint.
+Step 2: Calculate the total distance of sprints per week James decides to run 3 sprints 3 
+times a week, so the total number of sprints per week is 3 * 3 = 9.
+Step 3: Calculate the total distance run per week
+To find the total distance run per week, multiply the distance of one sprint by the total 
+number of sprints per week: 60 meters/sprint * 9 sprints/week = 540 meters/week.
+The final answer is: 540
+1: {"To"(1.00), -}
+2: {"find"(1.00), -}
+3: {"the"(1.00), -}
+4: {"total"(1.00), -}
+5: {"number"(0.88), "distance"(0.09)}
+6: {"of"(1.00), -}
+...
+Token : Prob Distribution (Top-2)
+1: {"##"(1.00), -}
+2: {"Step"(1.00), -}
+3: {""(1.00), -}
+4: {"1"(1.00), -}
+5: {":"(1.00), "distance"(0.09)}
+6: {"Calculate"(1.00), -}
+...
+Token : Prob Distribution (Top-2)
+GRPO Outputs
+LEPO Outputs
+DLaR Outputs
+❌
+❌
+✅
+Figure 5: Example from GSM8K illustrating common failure patterns of fixed stochasticity baselines and the behavior of DLaR.
+vs. 51.1%). We adopt Linear Tuning as the default, as it
+provides the most consistent performance across metrics and
+benchmarks.
+Initial Base Stochasticity. We evaluate three values of
+𝜏start (0.25, 0.35, and 0.45). On GSM8K, 𝜏start
+= 0.45
+achieves the best Pass@1 (51.8%), while 𝜏start
+=
+0.25
+and 𝜏start = 0.35 tie for the best Pass@8 (80.7%). When
+averaged across all four benchmarks, 𝜏start = 0.35 achieves
+the best performance on both metrics (27.9% Pass@1, 50.6%
+Pass@8), outperforming 𝜏start = 0.25 (25.6% / 50.0%) and
+𝜏start = 0.45 (25.5% / 45.6%). We therefore adopt 𝜏start =
+0.35 as the default, as it provides the best cross-dataset
+generalization while remaining competitive on GSM8K.
+4.6. Case Study
+Figure 5 illustrates a representative example from GSM8K
+that highlights typical failure patterns of fixed stochasticity
+baselines. Both GRPO and LEPO miss the key multiplier
+“3 times per week” and compute 60 × 3 = 180. However,
+their failure modes differ: GRPO produces disorganized
+reasoning with unclear intermediate steps, while LEPO
+follows a clearer logical structure but still omits the critical
+multiplier. In contrast, DLaR correctly identifies the total
+number of sprints as 3 × 3 = 9, yielding 60 × 9 = 540,
+and generates coherent step-by-step reasoning. This case
+suggests that DLaR’s confidence-entropy guided modula-
+tion helps maintain reasoning coherence and mitigates the
+omissions often introduced by fixed stochasticity.
+: Preprint submitted to Elsevier
+Page 8 of 13
+
+
+0
+25
+50
+75
+100
+125
+150
+175
+200
+Training Steps
+0.30
+0.35
+0.40
+0.45
+0.50
+0.55
+0.60
+0.65
+Policy Entropy
+Policy Entropy
+GRPO
+LEPO
+DLaR
+(a)
+0
+25
+50
+75
+100
+125
+150
+175
+200
+Training Steps
+600
+700
+800
+900
+1000
+Mean Completion Length
+Mean Completion Length
+GRPO
+LEPO
+DLaR
+(b)
+0
+25
+50
+75
+100
+125
+150
+175
+200
+Training Steps
+0.800
+0.825
+0.850
+0.875
+0.900
+0.925
+0.950
+0.975
+1.000
+Model Confidence
+Model Confidence
+LEPO
+DLaR
+(c)
+0
+25
+50
+75
+100
+125
+150
+175
+200
+Training Steps
+0.260
+0.262
+0.264
+0.266
+0.268
+Adaptive Perturbation Intensity
+Adaptive Perturbation Intensity
+DLaR
+(d)
+Figure 6: Training dynamics on GSM8K with Llama-3.2-1B. DLaR maintains higher policy entropy throughout training, while its
+adaptive perturbation intensity decreases smoothly following the curriculum schedule.
+4.7. Training Dynamics
+To understand how DLaR’s adaptive stochasticity con-
+trol shapes the learning process, we analyze the training
+dynamics of DLaR, LEPO, and GRPO on GSM8K with the
+Llama-3.2-1B backbone. Figure 6 presents four key metrics:
+policy entropy, mean completion length, model confidence,
+and adaptive perturbation intensity.
+Policy Entropy. DLaR maintains consistently higher
+entropy than GRPO and LEPO throughout training (Fig-
+ure 6a). GRPO’s entropy drops rapidly, indicating prema-
+ture convergence to deterministic policies, while LEPO’s
+entropy declines steadily as fixed noise cannot prevent policy
+collapse. DLaR’s elevated and stable entropy confirms that
+adaptive stochasticity control enables sustained exploration:
+ASM increases perturbation at uncertain steps, while TAST
+reduces base stochasticity for later exploitation.
+Mean Completion Length. DLaR generates the longest
+solutions, GRPO the shortest, and LEPO lies in between
+(Figure 6b). Longer completions reflect more diverse reason-
+ing paths, consistent with the higher entropy observed above.
+GRPO’s shorter completions suggest that without stochastic
+exploration, the model commits to the most direct path and
+terminates early.
+Model Confidence. LEPO maintains consistently high
+confidence throughout training, whereas DLaR stays at sim-
+ilarly high confidence early on and then declines to ∼0.875
+after around step 70 (Figure 6c). This divergence reflects
+ASM’s effect: as TAST reduces the base stochasticity, ASM
+increasingly concentrates perturbation on uncertain steps,
+preventing uniform overconfidence and encouraging the
+model to remain calibrated to genuine uncertainty. DLaR’s
+moderate confidence thus indicates a healthier exploration-
+exploitation balance than LEPO’s fixed overconfidence.
+Adaptive Perturbation Intensity. The adaptive pertur-
+bation intensity in DLaR decreases smoothly over training
+(Figure 6d), following the TAST curriculum schedule—high
+early for broad exploration, decaying later for fine-grained
+exploitation. This demonstrates that ASM and TAST work in
+concert: TAST provides the global trend, while ASM mod-
+ulates step-wise intensity based on confidence and entropy.
+4.8. Computational Cost Analysis
+We analyze the computational overhead of DLaR’s adap-
+tive stochasticity control. DLaR introduces confidence and
+entropy estimation at each latent step, which reuses the
+same logits already computed for token sampling and adds
+no extra forward passes. As shown in Table 4, per-token
+: Preprint submitted to Elsevier
+Page 9 of 13
+
+
+Method
+Inference
+Training
+Acc. (%)
+Latency
+Throughput Lat./Sample Avg. Len
+Time
+Mem
+Rollout
+(ms/tok)
+(tok/s)
+(s)
+(tok)
+(h)
+(GB)
+Overhead
+GRPO
+14.19
+70.48
+3.156
+222.40
+∼38.3
+27.9
+–
+44.2
+LEPO
+14.43
+69.32
+2.786
+193.10
+∼40.4
+27.8
++5.5% / −0.1%
+42.3
+DLaR
+14.29
+70.00
+3.198
+223.86
+∼41.7
+29.8
++8.9% / +7.0%
+50.9
+Table 4
+Computational cost of DLaR compared to GRPO and LEPO on GSM8K (Llama-3.2-1B). Rollout overhead reports wall-clock
+time / peak memory relative to GRPO.
+latency is nearly identical across all methods (14.19–14.43
+ms/tok), confirming that ASM and TAST are confined to
+the rollout stage and incur no inference overhead. Con-
+sequently, differences in per-sample latency stem entirely
+from sequence length: LEPO produces the shortest solu-
+tions (193.10 tokens), while GRPO and DLaR generate
+comparable lengths (222.40 vs. 223.86) with similar per-
+sample latencies (3.156 vs. 3.198 s). Notably, at comparable
+generation length, DLaR outperforms GRPO by 6.7 points,
+indicating that the gain arises from adaptive stochasticity
+rather than longer reasoning chains.
+During training, DLaR incurs 8.9% additional wall-clock
+time and 7.0% additional peak memory over GRPO. Since
+LEPO shares the latent architecture but omits adaptive con-
+trol, this memory increase originates from ASM and TAST
+rather than the latent architecture itself. Given the modest
+overhead and substantial accuracy gain, DLaR provides a
+favorable cost-performance trade-off. All inference experi-
+ments are conducted on a single NVIDIA A100 GPU with
+40GB memory, using a batch size of 1. Latency is measured
+after 5 warmup iterations with CUDA synchronization en-
+abled. Training cost is measured on 2×A100-40GB GPUs
+with DeepSpeed ZeRO-2.
+5. Conclusion
+In this work, we identified two limitations of existing
+stochastic latent reasoning methods: uniform stochasticity
+across all steps is suboptimal, and unconstrained perturba-
+tions disrupt reasoning coherence. To address them, we pro-
+posed DLaR, a framework that introduces dynamic stochas-
+ticity control within GRPO through two complementary
+mechanisms: ASM, which adjusts perturbation intensity at
+each latent step based on a confidence-entropy fusion signal,
+and TAST, which progressively decays the base stochastic-
+ity level following a curriculum schedule. Extensive exper-
+iments on in-distribution and out-of-distribution mathemat-
+ical reasoning benchmarks demonstrate that DLaR achieves
+the highest average performance across model scales. Our
+analysis further reveals that DLaR maintains appropriate
+entropy levels throughout training, enabling sustained explo-
+ration without compromising reasoning quality.
+Limitations
+Our work has several limitations. First, DLaR is cur-
+rently evaluated only on mathematical reasoning bench-
+marks and models up to 1.5B parameters; whether the ob-
+served benefits generalize to larger models (e.g., 7B and
+beyond) and to other reasoning domains such as code genera-
+tion, scientific reasoning, or commonsense question answer-
+ing remains an open question. Second, our hyperparameter
+analysis focuses on the initial base stochasticity 𝜏start, the
+confidence weight 𝛼, and the stochasticity tuning schedule;
+a principled method for automatically selecting these hyper-
+parameters across tasks is left for future work. Third, our
+results on GPQA suggest that adaptive stochasticity control
+is most beneficial when the task requires exploring diverse
+reasoning trajectories, and its advantage is less pronounced
+on knowledge-intensive benchmarks where the reasoning
+path is relatively deterministic; understanding what task
+characteristics determine the magnitude of DLaR’s gains
+requires further investigation.
+Acknowledgments
+This work was supported by the National Natural Sci-
+ence Foundation of China (Grant Nos. 62537001 and 62276179)
+and the Project Funded by the Priority Academic Program
+Development of Jiangsu Higher Education Institutions.
+References
+Butt, N., Kwiatkowski, A., Labiad, I., Kempe, J., & Ollivier, Y. (2026).
+Soft tokens, hard truths. In The Fourteenth International Conference
+on Learning Representations. URL: https://openreview.net/forum?id=
+9JjKTp8Jmy.
+Clark, P., Cowhey, I., Etzioni, O., Khot, T., Sabharwal, A., Schoenick, C.,
+& Tafjord, O. (2018). Think you have solved question answering? try
+arc, the ai2 reasoning challenge. arXiv preprint arXiv:1803.05457, .
+Cobbe, K., Kosaraju, V., Bavarian, M., Chen, M., Jun, H., Kaiser, L.,
+Plappert, M., Tworek, J., Hilton, J., Nakano, R. et al. (2021). Training
+verifiers to solve math word problems. arXiv preprint arXiv:2110.14168,
+.
+Guo, D., Yang, D., Zhang, H., Song, J., Zhang, R., Xu, R., Zhu, Q.,
+Ma, S., Wang, P., Bi, X. et al. (2025).
+Deepseek-r1: Incentivizing
+reasoning capability in llms via reinforcement learning. arXiv preprint
+arXiv:2501.12948, .
+Hao, S., Sukhbaatar, S., Su, D., Li, X., Hu, Z., Weston, J. E., & Tian, Y.
+(2025). Training large language models to reason in a continuous latent
+space. In Second Conference on Language Modeling.
+: Preprint submitted to Elsevier
+Page 10 of 13
+
+
+He, Z., Liang, T., Xu, J., Liu, Q., Chen, X., Wang, Y., Song, L., Yu,
+D., Liang, Z., Wang, W. et al. (2026).
+Deepmath-103k: A large-
+scale, challenging, decontaminated, and verifiable mathematical dataset
+for advancing reasoning.
+In International Conference on Learning
+Representations (pp. 138306–138322). volume 2026.
+Hendrycks, D., Burns, C., Basart, S., Zou, A., Mazeika, M., Song, D., &
+Steinhardt, J. (2021).
+Measuring massive multitask language under-
+standing.
+In International Conference on Learning Representations.
+URL: https://openreview.net/forum?id=d7KBjmI3GmQ.
+Huan, M. Z., Li, Y., Zheng, T., Xu, X., Kim, S., Du, M., Poovendran, R.,
+Neubig, G., & Yue, X. (2026). Does math reasoning improve general
+LLM capabilities? understanding transferability of LLM reasoning. In
+Forty-third International Conference on Machine Learning.
+URL:
+https://openreview.net/forum?id=GbOD25IA88.
+Lewkowycz, A., Andreassen, A., Dohan, D., Dyer, E., Michalewski, H.,
+Ramasesh, V., Slone, A., Anil, C., Schlag, I., Gutman-Solo, T., Wu, Y.,
+Neyshabur, B., Gur-Ari, G., & Misra, V. (2022). Solving quantitative
+reasoning problems with language models. URL: https://arxiv.org/
+abs/2206.14858. arXiv:2206.14858.
+Luo, X., Wang, K., Zhan, Z., Zhou, Y., & Duan, X. (2026).
+Ruplar :
+Efficient latent compression of llm reasoning chains with rule-based
+priors from multi-step to one-step. URL: https://arxiv.org/abs/2605.
+09346. arXiv:2605.09346.
+Rein, D., Hou, B. L., Stickland, A. C., Petty, J., Pang, R. Y., Dirani, J.,
+Michael, J., & Bowman, S. R. (2024). GPQA: A graduate-level google-
+proof q&a benchmark.
+In First Conference on Language Modeling.
+URL: https://openreview.net/forum?id=Ti67584b98.
+Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X., Zhang, H., Zhang,
+M., Li, Y. K., Wu, Y., & Guo, D. (2024).
+Deepseekmath: Pushing
+the limits of mathematical reasoning in open language models. URL:
+https://arxiv.org/abs/2402.03300. arXiv:2402.03300.
+Wang, K., Luo, X., Duan, X., Yao, Y., Zhan, Z., & Zhang, M. (2026).
+Improving latent reasoning in LLMs via soft concept mixing. In The
+2026 Conference on Empirical Methods in Natural Language Process-
+ing. URL: https://openreview.net/forum?id=G7hDDfASW2.
+Wang, X., Wang, D., Ying, W., Bai, H., Gong, N., Dong, S., Liu, K., &
+Fu, Y. (2025).
+Efficient post-training refinement of latent reasoning
+in large language models.
+URL: https://arxiv.org/abs/2506.08552.
+arXiv:2506.08552.
+Wei, J., Wang, X., Schuurmans, D., Bosma, M., Xia, F., Chi, E., Le, Q. V.,
+Zhou, D. et al. (2022). Chain-of-thought prompting elicits reasoning
+in large language models. Advances in neural information processing
+systems, 35, 24824–24837.
+Wu, J., Lu, J., Ren, Z., Hu, G., Wu, Z., Dai, D., & Wu, H. (2026). LLMs
+are single-threaded reasoners: Demystifying the working mechanism of
+soft thinking. In The Fourteenth International Conference on Learning
+Representations. URL: https://openreview.net/forum?id=ASLuOoP78o.
+Xu, X., Yue, X., Liu, Y., Ye, Q., Zheng, H., Hu, P., Du, M., & Hu, H.
+(2026). Unlearning isn’t deletion: Investigating reversibility of machine
+unlearning in LLMs. In Forty-third International Conference on Ma-
+chine Learning. URL: https://openreview.net/forum?id=E5SVowO13b.
+Yu, Q., Zhang, Z., Zhu, R., Yuan, Y., Zuo, X., Yue, Y., Dai, W., Fan, T.,
+Liu, G., Liu, L. et al. (2026). Dapo: An open-source llm reinforcement
+learning system at scale. Advances in Neural Information Processing
+Systems, 38, 113222–113244.
+Zhang, Z., He, X., Yan, W., Shen, A., Zhao, C., & Wang, X. E. (2025).
+Soft thinking: Unlocking the reasoning potential of LLMs in continuous
+concept space.
+In The Thirty-ninth Annual Conference on Neural
+Information Processing Systems.
+Zheng, J., Cai, X., Qiu, S., & Ma, Q. (2025a).
+Spurious forgetting in
+continual learning of language models. In The Thirteenth International
+Conference on Learning Representations.
+URL: https://openreview.
+net/forum?id=ScI7IlKGdI.
+Zheng, Z., Gu, Y., Liu, W., Teh, Y. W., & Lee, W. S. (2025b).
+Soft-
+grpo: Surpassing discrete-token llm reinforcement learning via gumbel-
+reparameterized soft-thinking policy optimization.
+arXiv preprint
+arXiv:2511.06411, .
+Dataset
+Domain
+Size
+Task Type
+DAPO-Math-17k
+Mathematics
+17,000
+Training
+GSM8K
+Grade school math
+1,319
+Numerical answer
+MATH500
+Competition math
+500
+Numerical answer
+MinervaMath
+STEM
+272
+Numerical answer
+AMC23
+Competition math
+40
+Numerical answer
+ARC-C
+Science
+1,172
+Multiple choice
+GPQA
+Graduate-level STEM
+198
+Multiple choice
+MMLU-STEM
+STEM
+3,000
+Multiple choice
+Table 5
+Statistics of the training and evaluation datasets.
+Zhou, Y., Yu, J., Dong, H., Hao, Z., Wang, H., Zhang, J., & Lin, Q.
+(2026). LEPO: Latent reasoning policy optimization for large language
+models. In M. Liakata, V. P. Moreira, J. Zhang, & D. Jurgens (Eds.),
+Findings of the Association for Computational Linguistics: ACL 2026
+(pp. 14416–14427). San Diego, California, United States: Association
+for Computational Linguistics. URL: https://aclanthology.org/2026.
+findings-acl.707/. doi:10.18653/v1/2026.findings-acl.707.
+Zhu, H., Hao, S., Hu, Z., Jiao, J., Russell, S., & Tian, Y. (2025). Reasoning
+by Superposition: A Theoretical Perspective on Chain of Continuous
+Thought. In Advances in Neural Information Processing Systems. URL:
+https://mlanthology.org/neurips/2025/zhu2025neurips-reasoning/.
+Zhu, X., Yu, H., Di, P., & Zhu, L. (2026).
+N-GRPO: Embedding-level
+neighbor mixing for enhanced policy optimization.
+In M. Liakata,
+V. P. Moreira, J. Zhang, & D. Jurgens (Eds.), Findings of the Asso-
+ciation for Computational Linguistics: ACL 2026 (pp. 28893–28908).
+San Diego, California, United States: Association for Computational
+Linguistics. URL: https://aclanthology.org/2026.findings-acl.1443/.
+doi:10.18653/v1/2026.findings-acl.1443.
+A. Datasets Details
+We organize this section into three parts: the training
+dataset, the in-distribution evaluation datasets, and the out-
+of-distribution evaluation datasets. Table 5 summarizes the
+statistics of all datasets used in our experiments.
+A.1. Training Dataset
+DAPO-Math-17k (Yu et al., 2026) is a large-scale math-
+ematical reasoning dataset containing approximately 17,000
+high-quality problems with verifiable numerical answers.
+It covers a wide range of mathematical topics and diffi-
+culty levels, and is specifically designed for reinforcement
+learning with verifiable rewards (RLVR). All models in our
+experiments are trained on this dataset.
+A.2. In-Distribution Evaluation Datasets
+GSM8K (Cobbe et al., 2021) consists of 1,319 grade
+school math word problems, each requiring 2–8 reasoning
+steps to solve. We use the official test split containing 1,319
+problems.
+MATH500 (Hendrycks et al., 2021) is a 500-problem
+subset of the MATH dataset, covering five domains: algebra,
+combinatorics, geometry, number theory, and precalculus.
+Each problem requires multi-step reasoning and is signifi-
+cantly more challenging than GSM8K.
+MinervaMath (Lewkowycz et al., 2022) contains 272
+problems from STEM subjects, including physics, chem-
+istry, and mathematics, curated from undergraduate-level
+: Preprint submitted to Elsevier
+Page 11 of 13
+
+
+Please reason step by step, and put your 
+final answer within \boxed{}.
+{Question}
+Mathematical Reasoning Prompt
+Figure 7: Mathematical reasoning prompt template. The same
+template is used for RL training on DAPO-Math-17k.
+courses. The problems require quantitative reasoning and
+precise numerical answers.
+AMC23 (He et al., 2026) consists of 40 problems from
+the 2023 American Mathematics Competitions (AMC), cov-
+ering algebra, geometry, and combinatorics. These prob-
+lems are designed to test mathematical insight and creative
+problem-solving.
+A.3. Out-of-Distribution Evaluation Datasets
+ARC-C (Clark et al., 2018) contains 1,172 multiple-
+choice science questions at the grade-school level, requiring
+reasoning over scientific knowledge. We use the Challenge
+Set (ARC-C) split.
+GPQA (Rein et al., 2024) is a graduate-level multiple-
+choice question-answering benchmark containing 448 ques-
+tions across biology, chemistry, and physics. The questions
+are designed to be “Google-proof”—difficult for non-experts
+to answer even with web access. We use the Diamond subset
+containing 198 questions.
+MMLU-STEM (Hendrycks et al., 2021) is a subset of
+the MMLU benchmark covering STEM subjects, includ-
+ing mathematics, physics, chemistry, computer science, and
+engineering. We evaluate on the STEM portion containing
+approximately 3,000 multiple-choice questions.
+B. More Experimental Details
+B.1. Prompt Templates
+We describe the prompt templates used for evaluation.
+The training prompt is identical to the mathematical reason-
+ing prompt described below.
+Mathematical Reasoning Prompt. For in-distribution
+mathematical reasoning benchmarks (GSM8K, MATH500,
+MinervaMath, and AMC23), we use the evaluation prompt
+template shown in Figure 7.
+Knowledge-Based Reasoning Prompt. For the knowledge-
+based reasoning benchmarks (ARC-C, GPQA, and MMLU-
+STEM), we use the multiple-choice evaluation prompt tem-
+plate shown in Figure 8.
+B.2. More Implementation Details
+Training. All models are trained for one epoch (approx-
+imately 1 day for Llama-3.2-1B and 1.5 days for Qwen2.5-
+1.5B) with the cosine learning rate scheduler, a warmup
+ratio of 0.03, and a maximum gradient norm of 1.0. We
+Please solve the following multiple-
+choice question. Please show your choice 
+in the answer field with only the choice 
+letter, e.g., "answer": "C".
+{Question}
+Knowledge-Based Reasoning Prompt
+Figure 8: Knowledge-based reasoning prompt template.
+use a learning rate of 1 × 10−6 with AdamW (𝛽1 = 0.9,
+𝛽2 = 0.99) and a weight decay of 0.1. The per-device batch
+size is 1 with a gradient accumulation of 256 steps. The base
+stochasticity level 𝜏(𝑠)
+base follows Linear Tuning (as defined in
+Section 3.3), decaying from 𝜏start = 0.35 to 𝜏end = 0.02 over
+𝑆decay = 1000 steps. Training uses a maximum sequence
+length of 2048 tokens and a maximum prompt length of 1024
+tokens. All training runs use a fixed random seed of 42.
+Latent and Noise Configuration. We set the latent
+length to 𝐿𝑔= 32, the adaptation strength to 𝜆= 0.5,
+and the confidence weight to 𝛼= 0.7 (with entropy weight
+1 −𝛼= 0.3). The final perturbation intensity is clipped
+to [0.01, 0.3] to prevent both deterministic collapse and
+excessive semantic drift.
+Inference. All methods are evaluated under two de-
+coding configurations: (1) standard discrete decoding with
+temperature 0.6, top-𝑝= 0.95, and top-𝑘= 30; and (2) Soft
+Thinking with Gumbel-Softmax at 𝜏𝑔= 0.5. We report the
+best result for each method. All evaluation runs use a fixed
+random seed of 0.
+Infrastructure. All experiments are conducted on two
+NVIDIA A100 GPUs with 40GB memory each, using Deep-
+Speed ZeRO-2.
+B.3. Baseline Configurations
+All baseline methods are reproduced using their offi-
+cial codebases with default hyperparameters. For LEPO,
+we adopt Gumbel-Softmax with temperature 𝜏𝑔
+= 0.5,
+where the soft token is sampled as 𝐳𝑡,𝑘= exp((log 𝜋𝑡,𝑘+
+𝜖𝑘)∕𝜏𝑔)∕∑
+𝑗exp((log 𝜋𝑡,𝑗+ 𝜖𝑗)∕𝜏𝑔) with 𝜖𝑘∼Gumbel(0, 1).
+For Soft Tokens, Hard Truths, we follow its official imple-
+mentation and inject Gaussian noise with standard deviation
+𝜎= 0.05 directly into the soft token embedding, i.e.,̂ 𝐄𝑡=
+𝐄𝑡+(0, 𝜎2𝐼), where 𝐄𝑡denotes the soft token embedding
+defined in Equation (2). For Soft-GRPO, we use its official
+codebase with Gumbel noise and temperature 𝜏𝑔= 0.5. For
+the training-free Soft Thinking variants, we adopt Gumbel-
+Softmax with 𝜏𝑔= 0.5 and Dirichlet resampling with scaling
+parameter 𝛾= 4.0. The latter samples token weights as
+(𝑥1, … , 𝑥||) ∼Dirichlet(𝛾𝜋𝑡) and computes the soft token
+embedding as 𝐄𝑡= ∑
+𝑖𝑥𝑖⋅𝐞𝑖, where 𝜋𝑡is the vocabulary
+distribution defined in Equation (3) and 𝐞𝑖is the embedding
+of the 𝑖-th vocabulary token.
+: Preprint submitted to Elsevier
+Page 12 of 13
+
+
+Algorithm 1 DLaR: Dynamic Stochasticity Control for Latent Reasoning
+Require: Policy model 𝜋𝜃, reference model 𝜋ref, dataset , group size 𝐺, decay steps 𝑆decay, start stochasticity 𝜏start, end
+stochasticity 𝜏end, adaptation strength 𝜆, confidence weight 𝛼
+1: Initialize 𝑠←0, 𝜏(0)
+base ←𝜏start
+2: for each training step 𝑠do
+3:
+Sample batch of queries {𝑞𝑖}𝐵
+𝑖=1
+4:
+Rollout:
+5:
+for each query 𝑞𝑖do
+6:
+for 𝑗= 1 to 𝐺do
+7:
+Generate latent tokens with confidence-entropy guided perturbation:
+8:
+for 𝑡= 1 to 𝐿𝑔do
+9:
+Compute vocabulary distribution 𝜋𝑗,𝑡
+10:
+Compute confidence 𝑐𝑗,𝑡←max 𝜋𝑗,𝑡and entropy ℎ𝑗,𝑡←−∑𝜋𝑗,𝑡log 𝜋𝑗,𝑡
+11:
+Compute ASM signal: 𝜏(𝑡)
+ASM ←𝛼(1 −𝑐𝑗,𝑡) + (1 −𝛼)ℎ𝑗,𝑡∕log ||
+12:
+Compute final perturbation intensity: 𝜏(𝑡,𝑠)
+noise ←𝜏(𝑠)
+base ⋅(1 + 𝜆⋅𝜏(𝑡)
+ASM)
+13:
+Sample latent token 𝐳𝑗,𝑡∼GumbelSoftmax(𝜋𝑗,𝑡, 𝜏(𝑡,𝑠)
+noise)
+14:
+Compute embedding 𝐄𝑗,𝑡←∑
+𝑘𝐳𝑗,𝑡,𝑘⋅𝐞𝑘
+15:
+end for
+16:
+Generate discrete answer tokens
+17:
+Compute reward 𝑟𝑗
+18:
+end for
+19:
+end for
+20:
+Compute group-relative advantageŝ 𝐴𝑗←(𝑟𝑗−mean(𝐫))∕std(𝐫)
+21:
+Optimization:
+22:
+Compute DLaR(𝜃) via Equation (13)
+23:
+Update 𝜃via gradient descent
+24:
+Update base stochasticity level:
+25:
+𝜏(𝑠+1)
+base ←DecaySchedule(𝜏start, 𝜏end, 𝑠, 𝑆decay)
+26: end for
+C. Algorithm Overview
+The complete training procedure is summarized in Al-
+gorithm 1.
+: Preprint submitted to Elsevier
+Page 13 of 13

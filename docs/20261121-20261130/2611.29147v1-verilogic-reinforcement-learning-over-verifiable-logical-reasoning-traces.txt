@@ -1,0 +1,1440 @@
+THE INTELLIGENT MEDIA COMPUTING AND CYBERSECURITY LABORATORY
+PREPRINT
+VeriLogic:
+Reinforcement
+Learning
+over
+Verifiable
+Logical
+Reasoning
+Traces
+ZeLiang Chen*, Yunyao Zhang*, Xinglang Zhang, Wenbing Li, Junqing Yu, Zikai Song†
+Huazhong University of Science and Technology
+*Equal contribution
+†Corresponding author
+ABSTRACT
+Logical reasoning derives conclusions from premises through explicit intermediate inference steps, providing a natural basis for process-
+level verification and supervision. However, existing learning methods often rely on response-level outcome signals, which overlook
+heterogeneous correctness within the reasoning trace: a correct answer may contain invalid reasoning, while valid intermediate steps
+may also appear in an incorrect response. To address this issue, we introduce Reinforcement Learning on Verifiable Logical Reasoning
+(VeriLogic), which turns internal reasoning traces into explicit and verifiable learning objects. Rather than treating a response as an
+indivisible learning unit, VeriLogic decomposes logical reasoning into explicit intermediate judgments, proofs, and final decisions,
+and organizes them into a unified “Grounding - Optimization - Refinement” pipeline: (1) Verification-Grounded Reasoning
+Environment Construction grounds logical reasoning into explicit intermediate states and formally checkable proof obligations,
+making the internal reasoning process accessible to verification and learning; (2) Logical Structured Policy Optimization learns
+from verifier feedback through complementary global and local rewards, jointly optimizing the overall reasoning outcome while
+providing targeted optimization signals to different intermediate reasoning paths; and (3) Verifier-Guided Iterative Refinement acts
+on verifier feedback by leveraging proof states and error messages to iteratively diagnose and repair failed reasoning. Experiments on
+six logical reasoning benchmarks show consistent gains over strong baselines, with average improvements of 6.39% and 5.00% on
+Qwen3 and Llama-3.1. These results highlight the value of making logical reasoning traces verifiable, learnable, and refinable beyond
+final-answer supervision.
+Email: skyesong@hust.edu.cn
+Project Website: https://ai4ss.github.io/VeriLogic/
+1
+Introduction
+Logical reasoning [6, 41] is a fundamental capability of LLMs [15, 26], where a model derives conclusions from given premises
+through valid inference. Unlike many open-ended reasoning tasks [5, 13], logical reasoning is naturally structured: intermediate
+judgments can be decomposed, inference paths can be traced, and their validity can often be explicitly checked. Yet this structure
+remains largely underused. Existing methods mainly improve logical reasoning through prompting [56, 77] or inference-time
+augmentation [54, 65], rather than internalizing it as a trainable model capability. Reinforcement Learning on Logic Reasoning
+offers a promising alternative [55], but a few current attempts [58] predominantly optimize final outputs with response-level
+rewards, overlooking the heterogeneous correctness that may arise across intermediate reasoning paths [57].
+We exploit the potential capability of logical reasoning is to make its internal process both traceable and verifiable. Instead of
+treating reasoning as a single response, we break it into multiple explicit reasoning traces. Each trace follows a distinct reasoning
+path with intermediate judgments that can be examined step by step. More importantly, these traces can be optimized with
+1
+arXiv:2611.29147v1  [cs.LG]  22 Nov 2026
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+(Vanilla)
+x
+response
+reward
+Provide feedback only on the final response.
+(Verilogic)
+x
+Multi-path Reasoning
+positive view
+negative view
+unknown view
+proof
+answer
+reward
+Apply fine-grained supervision to the intermediate reasoning path.
+Case
+views
+proof
+answer
+meaning
+Supervision
+Case 1
+correct
+correct
+Normal success
+reward / encourage
+Case 2
+correct
+correct
+Multi-perspective internal conflict
+reward correct view / suppress wrong view
+Case ……  
+Case n
+error
+correct
+shortcut reasoning
+penalize bad proof / avoid over-reward
+positive
+positive + negative
+error view
+……
+……
+……
+……
+……
+Figure 1. Heterogeneous correctness in logical reasoning. A final answer may conceal errors in intermediate reasoning views or proofs,
+while fine-grained supervision distinguishes and corrects these cases.
+verifier feedback according to their own correctness, rather than sharing a single reward from the final answer. This lets the model
+distinguish different reasoning outcomes—for example, correct reasoning with a wrong answer, wrong reasoning with a correct
+answer, or cases where both succeed or fail. As shown in Figure 1. Motivated by this view, we introduce Reinforcement Learning
+on Verifiable Logical Reasoning (VeriLogic), which turns internal reasoning traces into explicit and verifiable learning objects for
+fine-grained policy optimization.
+Turning traceable and verifiable reasoning into an effective RL framework requires addressing three challenges: (C1) How to
+construct a verifiable reasoning space? Different reasoning paths must be explicitly represented, semantically aligned with
+the original problem, and formally checkable; (C2) How to optimize reasoning at the right granularity? Different reasoning
+paths within the same response may have different correctness states, so a single response-level reward cannot provide sufficiently
+precise optimization signals; (C3) How to make verification actionable after failure? Even after training, a model may still
+produce invalid or incomplete reasoning, requiring verifier feedback to guide iterative revision rather than serving only as a final
+correctness check.
+To address these challenges, VeriLogic organizes logical reasoning into a unified “Grounding - Optimization - Refinement”
+pipeline. (1) Verifiable Reasoning Environment Construction exposes the internal structure of logical reasoning and makes
+each reasoning path formally checkable. It decomposes a problem into complementary reasoning views with explicit intermediate
+judgments and proof obligations, and grounds them into Lean4 for verification. (2) Logical Structured Reasoning Optimization
+optimizes different reasoning states at the granularity they require. It combines global supervision over the complete response with
+path-specific local feedback. The global reward evaluates answer correctness and output structure, while local rewards capture
+path correctness, proof validity, and consistency, dynamically providing finer-grained optimization signals to the corresponding
+reasoning paths. (3) Verifier-Guided Iterative Refinement turns verification failures into actionable signals for further reasoning.
+It feeds proof states, remaining goals, and error messages back to the model, enabling failed reasoning to be diagnosed, revised, and
+re-verified through an iterative loop. We evaluate VeriLogic on six logical reasoning benchmarks across three backbone models.
+VeriLogic consistently improves over the strongest corresponding baselines, with average gains of 1.83%, 6.39%, and 5.00% on
+Qwen3-8B, Qwen3-4B, and Llama-3.1-8B, respectively. Extensive ablations further confirm the the effectiveness of path-specific
+advantage routing and verifier-guided refinement. Overall, these results suggest that the key to improving logical reasoning is not
+only to reward correct answers, but to make the reasoning process itself explicit, verifiable, and optimizable.
+The contributions of this work are summarized as follows:
+• A new RL paradigm for logical reasoning. We deeply integrate reinforcement learning with logical reasoning by making the
+reasoning process both traceable and verifiable. Instead of optimizing only the final answer, VeriLogic exposes multi-path
+reasoning traces and directly optimizes their intermediate states with verifier-grounded feedback, forming a new RL framework
+for process-aware logical reasoning.
+• A unified “Grounding - Optimization - Refinement” RL framework. To address the challenges of exposing reasoning
+structure, optimizing heterogeneous reasoning states, and recovering from reasoning failures, VeriLogic introduces three
+coordinated modules: Verifiable Reasoning Environment Construction to ground reasoning into explicit and checkable
+HUST Media Lab · media.hust.edu.cn
+2
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+traces, Logical Structured Reasoning Optimization to combine global and local rewards for state-dependent optimization,
+and Verifier-Guided Iterative Refinement to diagnose and repair failed reasoning with verifier feedback.
+2
+Background and Related Work
+LLM logical reasoning. Existing work improves LLM reasoning mainly through structured prompting, test-time scaling,
+and symbolic augmentation (see also modular adapter routing [21] for parameter-efficient adaptation). Prompting methods such
+as Chain-of-Thought, Self-Consistency, Tree-of-Thoughts, Least-to-Most, Plan-and-Solve, and Graph-of-Thoughts encourage
+models to generate intermediate reasoning steps, aggregate multiple paths, plan ahead, or decompose complex problems before
+answering [1, 52, 54, 56, 65, 77]. Recent reasoning models further scale this idea with longer reasoning chains, test-time compute,
+and reinforcement learning from outcome correctness [9, 10, 12, 16, 48]. For logical reasoning, prior work introduces more explicit
+structures, including cumulative intermediate conclusions, determinacy-oriented reasoning, logic-augmented contexts, and semiotic-
+square-guided multi-perspective analysis [29, 46, 70, 72]. Another line translates natural-language premises into formal or symbolic
+representations and invokes external solvers, programs, or provers, such as Logic-LM, LINC, SymbCoT, PAL, CLOVER, and Aristotle
+[7, 31–33, 38, 60, 61, 64]. While these methods improve logical reasoning through prompting or inference-time tools, they usually
+do not train the model policy with formally verified feedback from its own generated reasoning.
+Verifier-guided reasoning. Process-supervision methods evaluate intermediate reasoning steps rather than only final answers,
+using learned critics, human step labels, or automatically constructed process supervision [22, 28, 30, 49, 53, 74]. However, such
+signals remain probabilistic and may overlook subtle logical errors. Symbolic verifiers provide stricter feedback by checking
+reasoning against formal semantics [18]. LogicReward uses theorem-prover-based signals for step-wise logical supervision in
+natural-language reasoning [62], while recent Lean-based systems exploit proof-assistant feedback for formal theorem proving
+through informal-to-formal guidance, expert iteration, synthetic proof data, compiler feedback, subgoal decomposition, self-
+correction, copilot-style proof assistance, and reinforcement learning [4, 17, 19, 23–25, 37, 42, 51, 59, 66]. Different from these works,
+our setting focuses on truth-value prediction over natural-language premise sets, where the model must distinguish True, False,
+and Unknown rather than merely produce a complete formal proof. VeriLogic therefore uses Lean4 feedback to verify the Positive
+and Negative Paths, while the Unknown Path receives no proof-verification reward. The resulting local credits are restricted to
+their aligned structured reasoning regions rather than broadcast uniformly across a response.
+Beyond formal deduction, social-intelligence research spans affective stance understanding [76], popularity prediction [50],
+and social simulation [43, 69, 71]. AI preferences may also diverge from real user engagement [67]. Structured reasoning is also
+explored in multi-object tracking [44, 45].
+3
+Methodology
+VeriLogic turns internal logical reasoning into explicit and verifiable learning objects and organizes the overall process into a
+unified “Grounding–Optimization–Refinement” framework. Verifiable Reasoning Environment Construction exposes
+distinct reasoning paths and their proof targets, establishing a formally checkable reasoning space. Logical Structured Reasoning
+Optimization employs Path-Specific Advantage Routing GRPO (PSAR-GRPO) to combine the global outcome advantage
+with local advantages associated with different reasoning traces, allowing distinct correctness states within the reasoning process
+to receive corresponding fine-grained optimization signals. Verifier-Guided Iterative Refinement leverages proof states and error
+messages to diagnose and repair failed reasoning. Figure 2 illustrates the overall VeriLogic pipeline, while Algorithm 1 summarizes
+the complete procedure.
+3.1
+Verifiable Reasoning Environment Construction
+Explicit reasoning paths. We first formulate logical reasoning as a three-way task with explicit reasoning paths. Each input
+example is represented as a triple (𝐶,𝑞,𝑦), where 𝐶is a natural-language context consisting of facts and rules, 𝑞is a queried
+proposition, and 𝑦∈True, False, Unknown denotes the target label. Rather than directly predicting only the final label, we explicitly
+construct three reasoning paths corresponding to the three possible logical states—Positive, Negative, and Unknown—allowing the
+model to reason over each possibility separately.
+HUST Media Lab · media.hust.edu.cn
+3
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+1
+2
+3
+Inference
+Premises + query
+Premises: All cats are mammals.
+Milo is a cat.
+Query:
+Is Milo a mammal?
+Template translation
+Natural language →Lean4
+Shared Lean4 environment
+(Γ, P)
+Positive view
+Milo is a mammal.
+Negative view
+Milo is not a mammal.
+Unknown view
+Cannot be determined.
+K rollouts
+Sample
+K responses
+APSAR =
+AG + λ M AL
+M: local-signal mask
+Global: outcome rewards (across all tokens)
+R₁
+R₂
+Rₖ
+…
+Normalize
+A
+G
+One rollout: correct answer, correct format
+Local: Lean4 checks (view-specific)
+Lean4
+checks
+Positive
+Negative
+Unknown
+Local
+credit
+A
+L
+Each view’s own proof obligation
+Token credit comparison
+Global
+Positive
+A
+A + δ
+Negative
+A
+A − δ
+Unknown
+A
+A + δ
+Answer
+A
+A
+Structured
+Policy update
+Trained
+policy
+Proof attempt
+Generate a formal proof
+with the current policy
+Revise
+Lean4 verifier
+Check proof state /
+remaining goals
+Feedback
+Goals / errors
+Verified output
+Correct answer with
+verified proof
+Fail
+Pass
+Adjusted
+Verifiable Reasoning 
+Environment Construction
+Logical Structured Reasoning Optimization
+Verifier-Guided 
+Iterative Refinement
+Figure 2. Overview of VeriLogic. VeriLogic follows a unified Grounding–Optimization–Refinement pipeline: it constructs explicit and verifiable
+reasoning paths, combines global outcome supervision with path-specific local advantages through PSAR-GRPO, and iteratively repairs unsuccessful
+proofs using Lean4 feedback at inference time.
+Formal grounding and proof targets. To make the provable reasoning paths formally verifiable, we define a mapping 𝜏that
+translates the natural-language problem into a Lean4 premise set and a target proposition:
+𝜏(𝐶,𝑞) = (Γ, 𝑃).
+(1)
+Here, Γ denotes the Lean4 premise set constructed from the context 𝐶, and 𝑃is the formal proposition semantically aligned with
+the query 𝑞. Based on this grounding, the Positive and Negative Paths are associated with the proof targets 𝑃and ¬𝑃, respectively,
+and generate formal proofs aligned with their corresponding reasoning directions. The Unknown Path reasons about why the
+available information is insufficient to support either provable conclusion and therefore does not require a formal proof target.
+This construction decomposes an otherwise implicit logical judgment into multiple reasoning paths with explicit semantics and
+proof targets, allowing different paths to be verified independently and providing the basis for subsequent fine-grained policy
+optimization over different reasoning states. The complete definition is provided in Appendix A.1.
+3.2
+Logical Structured Reasoning Optimization
+Structured on-policy verification. Given the explicit and verifiable reasoning paths constructed above, we further use verifier
+feedback to optimize different reasoning states through structured policy learning. Specifically, we train the policy with Group
+Relative Policy Optimization (GRPO) [40] and integrate Lean4 verification directly into the on-policy rollout loop. For each problem,
+the current policy samples a group of responses, each containing multiple reasoning paths and their corresponding proofs, with
+different reasoning paths represented as separately addressable semantic regions. Lean4 checks the generated proofs, allowing
+reasoning paths and proofs with different correctness states within the same response to be evaluated separately, and the resulting
+verifier feedback is then used to update the current policy. The complete target mapping and output constraints are provided in
+Appendix A.
+Global outcome advantage. To provide task-level supervision over the complete reasoning outcome, we first construct a
+global reward at the response level. For each input, the model explicitly generates three reasoning paths: Positive, Negative, and
+Unknown. The Positive Path consists of reasoning that supports proposition 𝑃together with its corresponding proof, while the
+Negative Path consists of reasoning that supports ¬𝑃and its corresponding proof. The Unknown Path reasons about why the
+available information is insufficient to support either provable conclusion and does not contain a formal proof. After completing
+the three paths, the model synthesizes their reasoning outcomes and autonomously produces the final three-way answer.
+The global reward considers final-answer correctness and structured-output validity. For a prompt 𝑢with rollout group G𝑢, we
+further normalize the response-level rewards within the group to obtain the global advantage:
+𝑅G
+𝑖= 𝜆𝑎𝑅ans(𝑜𝑖,𝑦) + 𝜆𝑓𝑅fmt(𝑜𝑖),
+𝐴G
+𝑖= 𝑅G
+𝑖−𝜇𝑢,𝐺
+𝜎𝑢,𝐺+ 𝜖.
+(2)
+Here, 𝑅ans measures whether the final three-way answer matches the target label, while 𝑅fmt measures whether the complete
+response satisfies the predefined structured-output constraints. 𝜇𝑢,𝐺and 𝜎𝑢,𝐺denote the mean and standard deviation of the global
+rewards within the rollout group, respectively. The resulting global advantage is broadcast to all valid tokens in the response,
+providing a unified task-level optimization signal for the complete reasoning process. Since this shared signal captures only the
+HUST Media Lab · media.hust.edu.cn
+4
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+overall outcome and cannot distinguish correctness differences among the three reasoning paths, we further introduce path-level
+local advantages for fine-grained optimization.
+Path-specific local advantage. While the global advantage supervises the overall outcome of a response, it cannot distinguish
+correctness differences among the reasoning paths within the same response. We therefore introduce Path-Specific Advantage
+Routing GRPO (PSAR-GRPO), which augments the global advantage with an independently constructed local advantage for
+each reasoning path. Let
+R = {pos, neg, unk}
+denote the Positive, Negative, and Unknown Paths, respectively. For path 𝑟in response 𝑖, we define the path-level local reward as
+𝑅L
+𝑖,𝑟= 𝜆𝑝𝑅path(𝑜(𝑟)
+𝑖
+,𝑦) + I[𝑟∈{pos, neg}]𝜆𝑣𝑅ver(𝑜(𝑟)
+𝑖
+) + 𝜆𝑐𝑅cons(𝑜(𝑟)
+𝑖
+,𝑜𝑖),
+(3)
+where 𝑅path measures the correctness of the reasoning state expressed by the current path, 𝑅ver evaluates the validity of the
+corresponding proof in the Positive and Negative Paths according to Lean4 verification, and 𝑅cons measures consistency among the
+path reasoning, proof outcome, and final decision. Since the Unknown Path contains no formal proof, its local reward does not
+include the verification term.
+For a prompt 𝑢with rollout group G𝑢, we further normalize the local rewards independently within each path type to obtain
+path-specific relative advantages:
+𝐴L
+𝑖,𝑟=
+
+
+𝑅L
+𝑖,𝑟−𝜇𝑢,𝑟
+𝜎𝑢,𝑟+ 𝜖,
+𝜎𝑢,𝑟> 0,
+0,
+𝜎𝑢,𝑟= 0,
+(4)
+where 𝜇𝑢,𝑟and 𝜎𝑢,𝑟denote the mean and standard deviation of the local rewards for path 𝑟within the rollout group, respectively.
+Through this path-wise relative normalization, the Positive, Negative, and Unknown Paths can receive independent local optimization
+signals according to their own reasoning correctness, proof validity, and consistency, without being directly determined by the
+correctness states of other paths in the same response. We then combine these path-specific local advantages with the global
+advantage and route them to their corresponding reasoning regions for policy optimization.
+Policy objective. Finally, we combine the global advantage with the path-specific local advantages to construct the token-level
+advantage used for policy optimization. Let 𝑀𝑖,𝑡,𝑟= 1 if and only if token 𝑡belongs to the content span of path 𝑟in response 𝑖. We
+define
+𝐴PSAR
+𝑖,𝑡
+= 𝐴G
+𝑖+ 𝜆
+∑︁
+𝑟∈R
+𝑀𝑖,𝑡,𝑟𝐴L
+𝑖,𝑟,
+(5)
+where 𝐴G
+𝑖is broadcast over the complete response, whereas the path-specific advantage 𝐴L
+𝑖,𝑟acts only on its corresponding reasoning
+region through the path mask. The complete response therefore remains supervised by the global task outcome, while individual
+reasoning paths receive distinct local corrections according to their own correctness states.
+We then use the resulting token-level advantages in the clipped GRPO objective with KL regularization:
+LPSAR-GRPO(𝜃) = −1
+𝐾
+𝐾
+∑︁
+𝑖=1
+1
+|T𝑖|
+∑︁
+𝑡∈T𝑖
+min
+
+𝜌𝑖,𝑡(𝜃)𝐴PSAR
+𝑖,𝑡
+,
+clip 𝜌𝑖,𝑡(𝜃), 1 −𝜖clip, 1 + 𝜖clip
+ 𝐴PSAR
+𝑖,𝑡
+
++ 𝛽𝐷KL(𝜋𝜃∥𝜋ref) ,
+(6)
+where
+𝜌𝑖,𝑡(𝜃) = 𝜋𝜃(𝑜𝑖,𝑡| 𝑥,𝑜𝑖,<𝑡)
+𝜋𝜃old (𝑜𝑖,𝑡| 𝑥,𝑜𝑖,<𝑡) .
+(7)
+Here, T𝑖denotes the set of valid tokens in response 𝑖. Overall, PSAR-GRPO unifies response-level global outcome supervision
+and path-level local feedback within a single policy objective, while routing fine-grained learning signals to their corresponding
+reasoning paths.
+3.3
+Verifier-Guided Iterative Refinement
+Iterative proof refinement. Even after structured policy optimization, the model may still produce invalid or incomplete
+formal proofs at inference time. To make verifier feedback useful not only for judging proof correctness but also for repairing failed
+reasoning, we introduce a verifier-guided iterative refinement mechanism at test time. For a proof rejected by Lean4, the model
+uses the current proof together with the returned error messages and proof state as an updated reasoning context. It then revises
+the proof accordingly and resubmits the updated result to Lean4 for verification.
+HUST Media Lab · media.hust.edu.cn
+5
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+Adaptive decision and fallback. Let 𝑆𝑡denote the reasoning context at refinement step 𝑡. For the Positive and Negative Paths
+that require formal verification, the model selects
+𝑎𝑡∼𝜋𝜃(· | 𝑆𝑡),
+𝑎𝑡∈{Prove(𝑃), Prove(¬𝑃), NoProof}.
+(8)
+For proof actions, let 𝐺(𝑎𝑡) = 𝑃when 𝑎𝑡= Prove(𝑃) and 𝐺(𝑎𝑡) = ¬𝑃when 𝑎𝑡= Prove(¬𝑃). Lean4 verifies the current proof
+attempt and returns
+𝐹𝑡= V(Γ,𝐺(𝑎𝑡),𝑎𝑡) ∈{Success, Progress, Error},
+𝑎𝑡≠NoProof.
+(9)
+Here, Success indicates that the proof is accepted, Progress denotes an incomplete proof with a proof state that can support
+further refinement, and Error indicates a formal error. For an unsuccessful proof attempt, the model updates its reasoning context
+using 𝐹𝑡and continues refinement, allowing up to three additional repairs after the initial attempt. If the model selects NoProof,
+or no valid proof is obtained within the given budget, the system falls back to the final three-way prediction generated from the
+current three reasoning paths.
+3.4
+End-to-End Procedure
+Algorithm 1 summarizes the complete VeriLogic procedure following the unified “Grounding–Optimization–Refinement” framework.
+Natural-language problems are first transformed into verifiable instances with explicit reasoning paths and proof targets. The
+policy is then optimized over on-policy rollouts using global and path-specific advantages, while verifier feedback is further used at
+inference time to iteratively refine unsuccessful proofs.
+Algorithm 1 Overall Procedure of VeriLogic
+Require: Dataset D, policy 𝜋𝜃, verifier V, group size 𝐾, refinement budget 𝑁max
+Ensure: Trained policy 𝜋𝜃and prediction ˆ𝑦
+1: DF ←{(Γ, 𝑃,𝑦) : (Γ, 𝑃) = 𝜏(𝐶,𝑞), (𝐶,𝑞,𝑦) ∈D}
+⊲Grounding
+2: repeat
+3:
+Sample 𝐾responses with Positive, Negative, and Unknown Paths from 𝜋𝜃
+4:
+Verify path proofs with V and compute 𝐴G
+𝑖, 𝐴L
+𝑖,𝑟, and 𝐴PSAR
+𝑖,𝑡
+5:
+Update 𝜋𝜃using Eq. equation 6
+⊲Optimization
+6: until training budget is exhausted
+7: (Γ, 𝑃) ←𝜏(𝐶test,𝑞test); generate three reasoning paths and initialize 𝑆1
+8: for 𝑡= 1, . . . , 𝑁max do
+9:
+Refine unresolved Positive/Negative proofs using Lean4 feedback and update 𝑆𝑡+1
+⊲Refinement
+10: end for
+11: return ˆ𝑦from the refined reasoning paths
+4
+Experiments
+4.1
+Experimental Settings
+Dataset. We evaluate VeriLogic on six logical reasoning benchmarks under a unified True/False/Unknown setting, covering
+diverse forms of rule-based and natural-language logical inference. Dataset preprocessing, split details, and statistics are provided
+in Appendix B.
+Baselines. We compare VeriLogic with Base (the original backbone), GRPO, LogicReward [62], and Logical Phase Transitions
+(LPT) [68], when available for the corresponding backbone (Appendix B.3).
+Settings. We train Qwen3-8B and Qwen3-4B [63], and Llama-3.1-8B [8] using LoRA fine-tuning [14], and report three-way
+answer accuracy. At test time, VeriLogic performs up to three additional feedback-guided repairs for unsuccessful proof attempts.
+Optimization details, decoding parameters, and dataset statistics are provided in Appendix B.
+4.2
+Main Results
+As shown in Table 1, VeriLogic achieves the highest average accuracy across all three backbones, outperforming the strongest
+corresponding baselines by 1.83, 6.39, and 5.00 percentage points on Qwen3-8B, Qwen3-4B, and Llama-3.1-8B, respectively. These
+HUST Media Lab · media.hust.edu.cn
+6
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+Table 1. Main results under the Lean4-formalized setting. Accuracy is reported for each dataset, and Avg. denotes the average over six
+benchmarks. ↑indicates higher is better. Δ reports VeriLogic minus the strongest corresponding baseline in each column. Averages and differences
+are computed before rounding.
+Model
+Method
+MultiLogic
+ProofWriter
+FOLIO
+ProverQA
+LogiQA
+e-SNLI
+Avg. ↑
+Qwen3-8B
+Base
+92.67
+85.33
+88.00
+89.33
+91.67
+93.00
+90.00
+GRPO
+94.67
+88.00
+90.50
+91.00
+95.67
+96.33
+92.70
+LogicReward
+95.67
+92.67
+92.50
+94.33
+96.00
+97.00
+94.70
+LPT
+96.00
+89.33
+90.50
+90.67
+96.33
+98.00
+93.47
+VeriLogic (ours)
+96.67
+96.67
+94.50
+95.33
+96.67
+99.33
+96.53
+Δ
++0.67
++4.00
++2.00
++1.00
++0.34
++1.33
++1.83
+Llama-3.1
+8B
+Base
+55.33
+45.67
+57.00
+48.33
+58.67
+74.00
+56.50
+GRPO
+59.67
+49.33
+61.00
+52.67
+63.33
+80.33
+61.06
+LogicReward
+56.33
+52.33
+64.00
+60.67
+60.00
+81.00
+62.39
+LPT
+60.33
+51.67
+60.50
+57.67
+61.33
+77.67
+61.53
+VeriLogic (ours)
+61.00
+60.67
+68.00
+62.67
+64.67
+87.33
+67.39
+Δ
++0.67
++8.33
++4.00
++2.00
++1.33
++6.33
++5.00
+Qwen3-4B
+Base
+81.67
+69.67
+73.50
+69.33
+83.67
+82.33
+76.70
+GRPO
+85.67
+74.33
+77.50
+74.33
+88.00
+86.33
+81.03
+LPT
+88.00
+79.67
+80.00
+78.00
+90.00
+88.67
+84.06
+VeriLogic (ours)
+92.33
+94.00
+88.00
+82.67
+93.67
+92.00
+90.44
+Δ
++4.33
++14.33
++8.00
++4.67
++3.67
++3.33
++6.39
+Figure 3. Component ablation of VeriLogic on Qwen3-8B. Macro-averaged accuracy over six logical reasoning datasets under formalization,
+GRPO, PSAR-GRPO, verifier-guided refinement, and full VeriLogic configurations, together with matched controls.
+results demonstrate consistent gains across different model families and scales. The Non-CoT evaluation in Appendix C also yields
+average improvements, although the gains vary across datasets.
+4.3
+Ablation Study
+Ablation setup. We isolate the contributions of verifiable formalization, PSAR-GRPO, and verifier-guided iterative refinement
+on Qwen3-8B. The ablation follows the dependency structure of the framework, with test-time refinement evaluated only on
+formalized inputs. All settings use the same 1,700-example evaluation set as the main experiments: 300 examples per dataset, except
+FOLIO with 200. We report macro-averaged accuracy over the six datasets.
+Component analysis. Figure 3 summarizes the results on Qwen3-8B. Formalization provides the largest single-component
+gain, increasing average accuracy from 80.70% to 90.00%. Formalization + GRPO reaches 92.70% with the same formalized
+inputs and global response-level reward, whereas the matched random-reward control reaches 91.94%. PSAR-GRPO further
+HUST Media Lab · media.hust.edu.cn
+7
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+improves performance to 93.67%, showing that path-specific local advantages over the Positive, Negative, and Unknown Paths
+provide finer-grained optimization beyond the global outcome advantage. Verifier-guided refinement reaches 92.64% with Lean4
+feedback. The complete VeriLogic system achieves 96.53%, a 2.86-point gain over the strongest incomplete configuration, further
+demonstrating the complementarity of the three components.
+4.4
+Analysis
+We further analyze complexity robustness, reward validity, path-specific credit assignment, and iterative verifier feedback.
+Figure 4. LoCM complexity curves.
+Q1: Complexity–accuracy robustness. Following the
+LoCM definition of Zhang et al. [68], we partition test instances
+into eight complexity quantile bins and report the average ac-
+curacy in each bin. Figure 4 shows how performance changes
+as problem complexity increases. We conduct this analysis on
+the test set provided by LoCM, rather than the test set used in
+our main experiments.
+All methods exhibit noticeable accuracy drops as LoCM
+increases, indicating that more complex logical operator com-
+positions and longer reasoning chains remain challenging. Ver-
+iLogic achieves the highest or tied-highest accuracy in every
+complexity bin and maintains comparatively more stable per-
+formance in the higher-complexity regions where degradation is more pronounced.
+Q2: Task-grounded global reward. Under the same formalized inputs, initialization, sampling setup, and optimization budget,
+Formalization + GRPO uses the task-grounded global response-level reward, while Formalization + Random GRPO replaces
+it with independently sampled rewards ˜𝑅𝑖∼𝑈[0, 1]. As shown in Figure 3, the two settings achieve 92.70% and 91.94% average
+accuracy, respectively, a difference of 0.76 percentage points. This comparison shows higher accuracy with task-grounded global
+rewards in the reported setting, suggesting that the improvement comes not only from policy optimization itself, but also from
+reward signals that are aligned with the target task. Although the margin is modest, it consistently favors task-grounded supervision
+under the matched training setup.
+Table 2. Different routing strategies.
+Routing
+Avg. (%)
+Δ
+Base (GRPO)
+92.70
+–
+Swapped
+72.75
+−19.95
+Full-response
+90.76
+−1.94
+Random-region
+86.86
+−5.84
+Correct routing (ours)
+93.67
++0.97
+Q3: Path-specific advantage routing. We compare the correct path-specific
+advantage routing in VeriLogic with several alternative assignments. Figure 3 places
+the routing result within the overall component ablation, while Table 2 further
+compares different routing strategies. All settings share the same structured outputs,
+reward definitions, and training budget. Correct routing applies the local advantages
+of the Positive, Negative, and Unknown Paths to their corresponding reasoning paths.
+Swapped routing exchanges the local advantages of the Positive and Negative
+Paths, full-response broadcast applies each path-level local advantage to the entire
+response, and random-region routing assigns each local advantage to a random
+token span with the same length as its intended path.
+As shown in Table 2, correct routing achieves 93.67% average accuracy, compared with 90.76% for full-response broadcast, 86.86%
+for random-region routing, and 72.75% for swapped routing. These results indicate that local advantages must not only provide
+finer-grained supervision, but also be correctly aligned with their corresponding reasoning paths.
+Figure 5. Verifier feedback by repair round.
+Q4: Iterative verifier feedback. As shown in Figure 5, the formalization pass
+rate increases from 58.0% to 99.6% across verifier-guided repair rounds, while the
+proof pass rate rises from 42.3% to 76.4%. The two curves measure formalization
+validity and successful proof construction, respectively. Lean4 error messages and
+proof states are fed back to guide subsequent repairs, yielding consistent gains
+at both stages. Formalization mainly requires correcting declarations, types, and
+target statements, and therefore saturates quickly. Proof construction remains more
+challenging, as the model must further resolve remaining goals and synthesize
+HUST Media Lab · media.hust.edu.cn
+8
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+a complete proof. The gap between the two curves shows that verifier feedback
+supports both formalization repair and proof refinement while exposing distinct
+failure modes.
+5
+Conclusion
+This study introduces VeriLogic, a reinforcement learning framework that connects natural-language logical reasoning with
+Lean4 verification. VeriLogic uses Verifiable Reasoning Environment Construction to turn internal reasoning into explicit
+and verifiable reasoning paths, Logical Structured Reasoning Optimization to combine global supervision over the complete
+response with path-specific local feedback, and Verifier-Guided Iterative Refinement to iteratively repair unsuccessful proofs
+using Lean4 proof states and error feedback. Experiments on six logical reasoning benchmarks and three backbone models show
+consistent improvements in reasoning accuracy, demonstrating the effectiveness of explicit verifiable reasoning, fine-grained
+path-level optimization, and verifier-guided refinement.
+Reproducibility Statement
+All information necessary to reproduce our experiments can be found in Appendices A–D and the supplementary material.
+AI Use Statement
+Generative AI tools were used to convert natural-language logical problems into Lean4 formalizations and to generate candidate
+reasoning and proof steps for dataset construction. Training and test instances were retained after Lean4 formalization checks,
+with an additional proof check for True and False instances. AI tools were also used to assist with writing and language polishing;
+detailed usage is described in the paper.
+References
+[1] Maciej Besta, Nils Blach, Ales Kubicek, Robert Gerstenberger, Michal Podstawski, Lukas Gianinazzi, Joanna Gajda, Tomasz Lehmann, Hubert Niewiadomski, Piotr
+Nyczyk, et al. 2024. Graph of thoughts: Solving elaborate problems with large language models. In Proceedings of the AAAI conference on artificial intelligence,
+Vol. 38. 17682–17690.
+[2] Andrea Brunello, Cristian Curaba, Luca Geatti, Michele Mignani, Angelo Montanari, and Nicola Saccomanno. 2026. Fixing FOLIO and MALLS: Verified Annotations
+and an LLM-assisted Framework to Focus Human Relabeling. arXiv preprint arXiv:2606.02837 (2026).
+[3] Oana-Maria Camburu, Tim Rocktäschel, Thomas Lukasiewicz, and Phil Blunsom. 2018. e-snli: Natural language inference with natural language explanations.
+Advances in neural information processing systems 31 (2018).
+[4] Luoxin Chen, Jinming Gu, Liankai Huang, Wenhao Huang, Zhicheng Jiang, Allan Jie, Xiaoran Jin, Xing Jin, Chenggang Li, Kaijing Ma, et al. 2025. Seed-prover:
+Deep and broad reasoning for automated theorem proving. arXiv preprint arXiv:2507.23726 (2025).
+[5] Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, et al.
+2021. Training verifiers to solve math word problems. arXiv preprint arXiv:2110.14168 (2021).
+[6] Herbert B Enderton. 2001. A mathematical introduction to logic. Elsevier.
+[7] Luyu Gao, Aman Madaan, Shuyan Zhou, Uri Alon, Pengfei Liu, Yiming Yang, Jamie Callan, and Graham Neubig. 2023. Pal: Program-aided language models. In
+International conference on machine learning. PMLR, 10764–10799.
+[8] Aaron Grattafiori, Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha Letman, Akhil Mathur, Alan Schelten, Alex
+Vaughan, et al. 2024. The llama 3 herd of models. arXiv preprint arXiv:2407.21783 (2024).
+[9] Xinyu Guan, Li Lyna Zhang, Yifei Liu, Ning Shang, Youran Sun, Yi Zhu, Fan Yang, and Mao Yang. 2025. rStar-Math: Small LLMs can master math reasoning with
+self-evolved deep thinking. arXiv preprint arXiv:2501.04519 (2025).
+[10] Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang, Shirong Ma, Xiao Bi, et al. 2025. Deepseek-r1: Incentivizing
+reasoning capability in llms via reinforcement learning. arXiv preprint arXiv:2501.12948 (2025).
+[11] Simeng Han, Hailey Schoelkopf, Yilun Zhao, Zhenting Qi, Martin Riddell, Wenfei Zhou, James Coady, David Peng, Yujie Qiao, Luke Benson, et al. 2024. Folio:
+Natural language reasoning with first-order logic. In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing. 22017–22031.
+[12] Jujie He, Jiacai Liu, Chris Yuhao Liu, Rui Yan, Chaojie Wang, Peng Cheng, Xiaoyu Zhang, Fuxiang Zhang, Jiacheng Xu, Wei Shen, et al. 2025. Skywork open
+reasoner 1 technical report. arXiv preprint arXiv:2505.22312 (2025).
+[13] Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song, and Jacob Steinhardt. 2021. Measuring mathematical problem
+solving with the math dataset. arXiv preprint arXiv:2103.03874 (2021).
+[14] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. 2021. Lora: Low-rank adaptation of large
+language models. arXiv preprint arXiv:2106.09685 (2021).
+[15] Jie Huang and Kevin Chen-Chuan Chang. 2023. Towards reasoning in large language models: A survey. In Findings of the association for computational linguistics:
+ACL 2023. 1049–1065.
+[16] Aaron Jaech, Adam Kalai, Adam Lerer, Adam Richardson, Ahmed El-Kishky, Aiden Low, Alec Helyar, Aleksander Madry, Alex Beutel, Alex Carney, et al. 2024.
+Openai o1 system card. arXiv preprint arXiv:2412.16720 (2024).
+[17] Xingguang Ji, Yahui Liu, Qi Wang, Jingyuan Zhang, Yang Yue, Rui Shi, Chenxi Sun, Fuzheng Zhang, Guorui Zhou, and Kun Gai. 2025. Leanabell-prover-v2:
+Verifier-integrated reasoning for formal theorem proving via reinforcement learning. arXiv preprint arXiv:2507.08649 (2025).
+HUST Media Lab · media.hust.edu.cn
+9
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+[18] Lin-Han Jia, Wen-Chao Hu, Jie-Jing Shao, Lan-Zhe Guo, and Yu-Feng Li. 2025. Verification Learning: Make Unsupervised Neuro-Symbolic System Feasible.
+In Proceedings of the 42nd International Conference on Machine Learning (Proceedings of Machine Learning Research, Vol. 267). PMLR, 27292–27306.
+https:
+//proceedings.mlr.press/v267/jia25c.html
+[19] Albert Q Jiang, Sean Welleck, Jin Peng Zhou, Wenda Li, Jiacheng Liu, Mateja Jamnik, Timothée Lacroix, Yuhuai Wu, and Guillaume Lample. 2022. Draft, sketch,
+and prove: Guiding formal theorem provers with informal proofs. arXiv preprint arXiv:2210.12283 (2022).
+[20] Zhijing Jin, Yuen Chen, Felix Leeb, Luigi Gresele, Ojasv Kamal, Zhiheng Lyu, Kevin Blin, Fernando Gonzalez Adauto, Max Kleiman-Weiner, Mrinmaya Sachan,
+et al. 2023. Cladder: Assessing causal reasoning in language models. Advances in Neural Information Processing Systems 36 (2023), 31038–31065.
+[21] Wenbing Li, Zikai Song, Hang Zhou, Junqing Yu, Yunyao Zhang, and Wei Yang. 2026. Lora-mixer: Coordinate modular lora experts through serial attention
+routing. In International Conference on Learning Representations, Vol. 2026. 14694–14716.
+[22] Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. 2024. Let’s
+verify step by step. In International Conference on Learning Representations, Vol. 2024. 39578–39601.
+[23] Haohan Lin, Zhiqing Sun, Sean Welleck, and Yiming Yang. 2025. Lean-star: Learning to interleave thinking and proving. In International Conference on Learning
+Representations, Vol. 2025. 66041–66062.
+[24] Yong Lin, Shange Tang, Bohan Lyu, Jiayun Wu, Hongzhou Lin, Kaiyu Yang, Jia Li, Mengzhou Xia, Danqi Chen, Sanjeev Arora, et al. 2025. Goedel-prover: A frontier
+model for open-source automated theorem proving. arXiv preprint arXiv:2502.07640 (2025).
+[25] Yong Lin, Shange Tang, Bohan Lyu, Ziran Yang, Jui-Hui Chung, Haoyu Zhao, Lai Jiang, Yihan Geng, Jiawei Ge, Jingruo Sun, et al. 2026. Goedel-prover-v2: Scaling
+formal theorem proving with scaffolded data synthesis and self-correction. In International Conference on Learning Representations, Vol. 2026. 11793–11818.
+[26] Hanmeng Liu, Zhizhang Fu, Mengru Ding, Ruoxi Ning, Chaoli Zhang, Xiaozhang Liu, and Yue Zhang. 2025. Logical reasoning in large language models: A survey.
+arXiv preprint arXiv:2502.09100 (2025).
+[27] Jian Liu, Leyang Cui, Hanmeng Liu, Dandan Huang, Yile Wang, and Yue Zhang. 2020. Logiqa: A challenge dataset for machine reading comprehension with logical
+reasoning. arXiv preprint arXiv:2007.08124 (2020).
+[28] Jiacai Liu, Chaojie Wang, Chris Liu, Liang Zeng, Rui Yan, Yiwen Sun, and Yang Liu. 2026. DAPO: Improving multi-step reasoning abilities of large language models
+with direct advantage-based policy optimization. Advances in Neural Information Processing Systems 38 (2026), 71445–71477.
+[29] Tongxuan Liu, Wenjiang Xu, Weizhe Huang, Yuting Zeng, Jiaxing Wang, Xingyu Wang, Hailong Yang, and Jing Li. 2025. Logic-of-thought: Injecting logic into
+contexts for full reasoning in large language models. In Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the Association for Computational
+Linguistics: Human Language Technologies (Volume 1: Long Papers). 10168–10185.
+[30] Liangchen Luo, Yinxiao Liu, Rosanne Liu, Samrat Phatale, Meiqi Guo, Harsh Lara, Yunxuan Li, Lei Shu, Yun Zhu, Lei Meng, et al. 2024. Improve mathematical
+reasoning in language models by automated process supervision. arXiv preprint arXiv:2406.06592 (2024).
+[31] Ye Mo, Chuan Zhou, Fengxiang Cheng, Jialin Yu, Liangming Pan, Fenrong Liu, Sheng Zhou, Haoxuan Li, Zhouchen Lin, and Philip Torr. 2026. Open-World LLM
+Logical Reasoning. In Proceedings of the 43rd International Conference on Machine Learning. https://github.com/OpenIKLR/OpenIKLR
+[32] Theo Olausson, Alex Gu, Ben Lipkin, Cedegao Zhang, Armando Solar-Lezama, Joshua Tenenbaum, and Roger Levy. 2023. LINC: A neurosymbolic approach for
+logical reasoning by combining language models with first-order logic provers. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language
+Processing. 5153–5176.
+[33] Liangming Pan, Alon Albalak, Xinyi Wang, and William Wang. 2023. Logic-lm: Empowering large language models with symbolic solvers for faithful logical
+reasoning. In Findings of the Association for Computational Linguistics: EMNLP 2023. 3806–3824.
+[34] Mihir Parmar, Nisarg Patel, Neeraj Varshney, Mutsumi Nakamura, Man Luo, Santosh Mashetty, Arindam Mitra, and Chitta Baral. 2024. Logicbench: Towards
+systematic evaluation of logical reasoning ability of large language models. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers). 13679–13707.
+[35] Nisarg Patel, Mohith Kulkarni, Mihir Parmar, Aashna Budhiraja, Mutsumi Nakamura, Neeraj Varshney, and Chitta Baral. 2024. Multi-logieval: Towards evaluating
+multi-step logical reasoning ability of large language models. In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing. 20856–20879.
+[36] Chengwen Qi, Ren Ma, Bowen Li, Binyuan Hui, Jinwang Wu, Yuanjun Laili, Conghui He, et al. 2025. Large language models meet symbolic provers for logical
+reasoning evaluation. In International Conference on Learning Representations, Vol. 2025. 54186–54205.
+[37] ZZ Ren, Zhihong Shao, Junxiao Song, Huajian Xin, Haocheng Wang, Wanjia Zhao, Liyue Zhang, Zhe Fu, Qihao Zhu, Dejian Yang, et al. 2025. Deepseek-prover-v2:
+Advancing formal mathematical reasoning via reinforcement learning for subgoal decomposition. arXiv preprint arXiv:2504.21801 (2025).
+[38] Hyun Ryu, Gyeongman Kim, Hyemin S Lee, and Eunho Yang. 2025. Divide and translate: Compositional first-order logic translation and verification for complex
+logical reasoning. In International Conference on Learning Representations, Vol. 2025. 24935–24964.
+[39] Abulhair Saparov and He He. 2022. Language models are greedy reasoners: A systematic formal analysis of chain-of-thought. arXiv preprint arXiv:2210.01240
+(2022).
+[40] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li, Yang Wu, et al. 2024. Deepseekmath: Pushing
+the limits of mathematical reasoning in open language models. arXiv preprint arXiv:2402.03300 (2024).
+[41] Peter Smith. 2003. An introduction to formal logic. Cambridge University Press.
+[42] Peiyang Song, Kaiyu Yang, and Anima Anandkumar. 2024. Lean copilot: Large language models as copilots for theorem proving in lean. arXiv preprint
+arXiv:2404.12534 (2024).
+[43] Zikai Song, Xiajie Li, Yunyao Zhang, Xinglang Zhang, Wei Yang, and Junqing Yu. 2026. Social Intelligence Modeling: A Comprehensive Survey from Social
+Perception to Social Simulation. ResearchGate preprint. doi:10.13140/RG.2.2.21157.87528 Preprint available on ResearchGate.
+[44] Zikai Song, Run Luo, Lintao Ma, Ying Tang, Yi-Ping Phoebe Chen, Junqing Yu, and Wei Yang. 2025. Temporal coherent object flow for multi-object tracking. In
+Proceedings of the AAAI Conference on Artificial Intelligence, Vol. 39. 6978–6986.
+[45] Zikai Song, Junqing Yu, Yi-Ping Phoebe Chen, Wei Yang, and Xinchao Wang. 2026. Hypergraph-state collaborative reasoning for multi-object tracking. arXiv
+preprint arXiv:2604.12665 (2026).
+[46] Hongda Sun, Weikai Xu, Wei Liu, Jian Luan, Bin Wang, Shuo Shang, Ji-Rong Wen, and Rui Yan. 2024. Determlr: Augmenting llm-based logical reasoning from
+indeterminacy to determinacy. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers). 9828–9862.
+[47] Oyvind Tafjord, Bhavana Dalvi, and Peter Clark. 2021. ProofWriter: Generating implications, proofs, and abductive statements over natural language. In Findings
+of the association for computational linguistics: ACL-IJCNLP 2021. 3621–3634.
+[48] Kimi Team, Angang Du, Bofei Gao, Bowei Xing, Changjiu Jiang, Cheng Chen, Cheng Li, Chenjun Xiao, Chenzhuang Du, Chonghua Liao, et al. 2025. Kimi k1. 5:
+Scaling reinforcement learning with llms. arXiv preprint arXiv:2501.12599 (2025).
+[49] Jonathan Uesato, Nate Kushman, Ramana Kumar, Francis Song, Noah Siegel, Lisa Wang, Antonia Creswell, Geoffrey Irving, and Irina Higgins. 2022. Solving math
+word problems with process-and outcome-based feedback. arXiv preprint arXiv:2211.14275 (2022).
+[50] Dali Wang, Yunyao Zhang, Junqing Yu, Yi-Ping Phoebe Chen, Chen Xu, and Zikai Song. 2026. Seeing Further and Wider: Joint Spatio-Temporal Enlargement for
+Micro-Video Popularity Prediction. arXiv:2604.20311 [cs.MM] https://arxiv.org/abs/2604.20311
+[51] Haiming Wang, Mert Unsal, Xiaohan Lin, Mantas Baksys, Junqi Liu, Marco Dos Santos, Flood Sung, Marina Vinyes, Zhenzhe Ying, Zekai Zhu, et al. 2025.
+Kimina-prover preview: Towards large formal reasoning models with reinforcement learning. arXiv preprint arXiv:2504.11354 (2025).
+HUST Media Lab · media.hust.edu.cn
+10
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+[52] Lei Wang, Wanyu Xu, Yihuai Lan, Zhiqiang Hu, Yunshi Lan, Roy Ka-Wei Lee, and Ee-Peng Lim. 2023. Plan-and-solve prompting: Improving zero-shot chain-of-
+thought reasoning by large language models. In Proceedings of the 61st annual meeting of the association for computational linguistics (volume 1: Long papers).
+2609–2634.
+[53] Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui. 2024. Math-shepherd: Verify and reinforce llms step-by-step
+without human annotations. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers). 9426–9439.
+[54] Xuezhi Wang, Jason Wei, Dale Schuurmans, Quoc Le, Ed Chi, Sharan Narang, Aakanksha Chowdhery, and Denny Zhou. 2022. Self-consistency improves chain of
+thought reasoning in language models. arXiv preprint arXiv:2203.11171 (2022).
+[55] Zilong Wang, Jiongda Wang, Xiaoyong Chen, Meng Wang, Ming Ma, ZhiPeng Wang, Zhenyu Zhou, Tianming Yang, and Wang-Zhou Dai. 2025. From End-to-end to
+Step-by-step: Learning to Abstract via Abductive Reinforcement Learning. In Proceedings of the Thirty-Fourth International Joint Conference on Artificial Intelligence.
+International Joint Conferences on Artificial Intelligence Organization, 6515–6523. doi:10.24963/ijcai.2025/725
+[56] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny Zhou, et al. 2022. Chain-of-thought prompting elicits reasoning in
+large language models. Advances in neural information processing systems 35 (2022), 24824–24837.
+[57] Wen-Da Wei, Xiao-Wen Yang, Jie-Jing Shao, and Lan-Zhe Guo. 2025. Curriculum Abductive Learning for Mitigating Reasoning Shortcuts. In Proceedings of
+the Thirty-Fourth International Joint Conference on Artificial Intelligence. International Joint Conferences on Artificial Intelligence Organization, 6533–6541.
+doi:10.24963/ijcai.2025/727
+[58] Tian Xie, Zitian Gao, Qingnan Ren, Haoming Luo, Yuqian Hong, Bryan Dai, Joey Zhou, Kai Qiu, Zhirong Wu, and Chong Luo. 2025. Logic-rl: Unleashing llm
+reasoning with rule-based reinforcement learning. arXiv preprint arXiv:2502.14768 (2025).
+[59] Huajian Xin, Daya Guo, Zhihong Shao, Zhizhou Ren, Qihao Zhu, Bo Liu, Chong Ruan, Wenda Li, and Xiaodan Liang. 2024. Deepseek-prover: Advancing theorem
+proving in llms through large-scale synthetic data. arXiv preprint arXiv:2405.14333 (2024).
+[60] Jundong Xu, Hao Fei, Meng Luo, Qian Liu, Liangming Pan, William Yang Wang, Preslav Nakov, Mong-Li Lee, and Wynne Hsu. 2025. Aristotle: Mastering logical
+reasoning with a logic-complete decompose-search-resolve framework. In Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers). 3052–3075.
+[61] Jundong Xu, Hao Fei, Liangming Pan, Qian Liu, Mong-Li Lee, and Wynne Hsu. 2024. Faithful logical reasoning via symbolic chain-of-thought. In Proceedings of the
+62nd annual meeting of the association for computational linguistics (volume 1: Long papers). 13326–13365.
+[62] Jundong Xu, Hao Scofield Fei, Huichi Zhou, Xin Quan, Qijun Huang, Shengqiong Wu, William Wang, Mong-Li Lee, and Wynne Hsu. 2026. Logicreward:
+Incentivizing llm reasoning via step-wise logical supervision. In International Conference on Learning Representations, Vol. 2026. 43490–43511.
+[63] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, et al. 2025. Qwen3 technical
+report. arXiv preprint arXiv:2505.09388 (2025).
+[64] Haocheng Yang, Fengxiang Cheng, Tianjun Yao, Mengyue Yang, Jiajun Chai, Xiaohan Wang, Guojun Yin, Wei Lin, Soummya Kar, Fenrong Liu, Haoxuan Li, and
+Yisen Wang. 2026. MAD-Logic: Multi-Agent Debate Enhances Symbolic Translation and Reasoning. In Proceedings of the International Conference on Learning
+Representations. https://openreview.net/forum?id=rdE9qxGfIv
+[65] Shunyu Yao, Dian Yu, Jeffrey Zhao, Izhak Shafran, Tom Griffiths, Yuan Cao, and Karthik Narasimhan. 2023. Tree of thoughts: Deliberate problem solving with
+large language models. Advances in neural information processing systems 36 (2023), 11809–11822.
+[66] Huaiyuan Ying, Shuo Zhang, Linyang Li, Zhejian Zhou, Yunfan Shao, Zhaoye Fei, Yichuan Ma, Jiawei Hong, Kuikun Liu, Ziyi Wang, et al. 2024. Internlm-math:
+Open math large language models toward verifiable reasoning. arXiv preprint arXiv:2402.06332 (2024).
+[67] Xinglang Zhang, Yuanmeng Xiang, Yunyao Zhang, Zeliang Chen, Junqing Yu, and Zikai Song. 2026. Too Good to Be Real? Diagnosing and Reducing the Gap
+Between AI Preference and Real User Engagement. arXiv preprint arXiv:2609.18282 (2026).
+[68] Xinglang Zhang, Yunyao Zhang, ZeLiang Chen, Junqing Yu, Wei Yang, and Zikai Song. 2026. Logical phase transitions: Understanding collapse in llm logical
+reasoning. In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers). 18836–18860.
+[69] Yunyao Zhang, Yihao Ai, Zuocheng Ying, Qirui Mi, Junqing Yu, Wei Yang, and Zikai Song. 2026. Coupling Macro Dynamics and Micro States for Long-Horizon
+Social Simulation. arXiv preprint arXiv:2604.05516 (2026).
+[70] Yifan Zhang, Jingqin Yang, Yang Yuan, and Andrew Chi-Chih Yao. 2023. Cumulative reasoning with large language models. arXiv preprint arXiv:2308.04371 (2023).
+[71] Yunyao Zhang, Zuocheng Ying, Xinglang Zhang, Junqing Yu, Peng Fang, Xu Chen, Wei Yang, and Zikai Song. 2026. IntervenSim: Intervention-Aware Social
+Network Simulation for Opinion Dynamics. arXiv:2604.06600 [cs.SI] https://arxiv.org/abs/2604.06600
+[72] Yunyao Zhang, Xinglang Zhang, Junxi Sheng, Wenbing Li, Junqing Yu, Yi-Ping Phoebe Chen, Wei Yang, and Zikai Song. 2026. Semantic-aware logical reasoning
+via a semiotic framework. In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers). 18349–18374.
+[73] Hongyu Zhao, Kangrui Wang, Mo Yu, and Hongyuan Mei. 2023. Explicit planning helps language models in logical reasoning. In Proceedings of the 2023 Conference
+on Empirical Methods in Natural Language Processing. 11155–11173.
+[74] Congmin Zheng, Jiachen Zhu, Zhuoying Ou, Yuxiang Chen, Kangning Zhang, Rong Shan, Zeyu Zheng, Mengyue Yang, Jianghao Lin, Yong Yu, et al. 2025. A
+survey of process reward models: From outcome signals to process supervisions for large language models. arXiv preprint arXiv:2510.08049 (2025).
+[75] Zi’ou Zheng, Christopher Malon, Martin Renqiang Min, and Xiaodan Zhu. 2024. Exploring the role of reasoning structures for constructing proofs in multi-step
+natural language reasoning with large language models. In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing. 15299–15312.
+[76] Zhenyan Zheng, Yunyao Zhang, Junxi Sheng, Junqing Yu, and Zikai Song. 2026. Surfacing the Unsaid: CUE-Bench for Affective Stance in Chinese Discourse. arXiv
+preprint arXiv:2608.10810 (2026).
+[77] Denny Zhou, Nathanael Schärli, Le Hou, Jason Wei, Nathan Scales, Xuezhi Wang, Dale Schuurmans, Claire Cui, Olivier Bousquet, Quoc Le, et al. 2022. Least-to-most
+prompting enables complex reasoning in large language models. arXiv preprint arXiv:2205.10625 (2022).
+HUST Media Lab · media.hust.edu.cn
+11
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+Appendix
+Appendix Overview
+A. Methodological Derivations
+B. Experimental Details
+C. Additional Analysis
+D. Case Study and Prompts
+A
+Methodological Derivations
+This appendix supplements the Grounding–Optimization–Refinement pipeline of VeriLogic. It clarifies the three reasoning paths,
+the separation of global and local feedback, and the interpretation of verifier-guided refinement, using the notation of the main text.
+A.1
+Formal Grounding and Three-Path Semantics
+The mapping 𝜏(𝐶,𝑞) = (Γ, 𝑃) in Eq. equation 1 represents the natural-language premises and query in Lean4. The template specifies
+entities, predicates, facts, and rules; auxiliary declarations supply the types and definitions required for elaboration. The Positive
+and Negative Paths share this premise context and use the respective proof targets 𝑃and ¬𝑃. The Unknown Path reasons about
+insufficient support for either conclusion and has no formal proof target.
+Under the consistent-premise convention, the intended label semantics are
+𝑦=
+
+
+True,
+Γ ⊢𝑃,
+False,
+Γ ⊢¬𝑃,
+Unknown,
+Γ ⊬𝑃∧Γ ⊬¬𝑃.
+(10)
+These semantics distinguish a logical state from the outcome of a particular proof attempt. Lean4 acceptance certifies the submitted
+proposition under Γ; a rejected or incomplete proof does not establish non-derivability. In particular, two unsuccessful proof
+attempts do not certify Unknown. Verification also depends on the fidelity of 𝜏: checking a formal proof alone does not establish that
+the premises faithfully translate the natural-language input.
+Structured-output contract. A response contains exactly one Positive, Negative, and Unknown Path, in that order, followed
+by one final answer ˆ𝑦𝑖∈{True, False, Unknown}. Each path contains its reasoning and an explicit binary verdict 𝑧𝑖,𝑟indicating
+whether it endorses its associated label, with 𝑦pos = True, 𝑦neg = False, and 𝑦unk = Unknown. Positive and Negative Paths each
+contain a separately extractable proof field, which may be empty when that path does not claim derivability; a claim of derivability
+requires a nonempty proof field. The Unknown Path has no proof field. Path boundaries must be unambiguous and nonoverlapping.
+Missing, duplicated, out-of-order, or unparseable required fields make the format invalid. These structural checks do not require
+the verdicts to agree with one another or with the final answer: such disagreements are evaluated by the local consistency reward.
+A.2
+Global and Path-Level Feedback
+The global reward in Eq. equation 2 evaluates the final answer and the validity of the response structure. Its components are
+𝑅ans(𝑜𝑖,𝑦) = I[ ˆ𝑦𝑖= 𝑦],
+𝑅fmt(𝑜𝑖) = I[𝑜𝑖∈Ovalid],
+(11)
+where Ovalid is defined by the structured-output contract in Appendix A.1. Format validity concerns the response structure; proof
+correctness is evaluated separately.
+The local reward in Eq. equation 3 distinguishes three sources of feedback. 𝑅path evaluates the logical state expressed by a
+path against the target label, 𝑅ver evaluates its submitted proof, and 𝑅cons evaluates agreement among the path’s reasoning, proof
+outcome, and final decision. For 𝑟∈{pos, neg}, write
+𝑉𝑖,𝑟= I[V(Γ,𝐺𝑟, 𝜋𝑖,𝑟) = Success],
+𝐺pos = 𝑃,
+𝐺neg = ¬𝑃,
+(12)
+where 𝜋𝑖,𝑟is the proof submitted in that path. A missing, incomplete, or rejected proof supplies no successful verification evidence.
+The Unknown Path receives path-correctness and consistency feedback but no verification reward. Thus, correctness of the final
+HUST Media Lab · media.hust.edu.cn
+12
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+answer does not by itself determine the local rewards, and failure to prove either polarity is not treated as a verified Unknown
+judgment.
+Binary scoring specification. To make the reward terms explicit, define the gold path indicator 𝑧★
+𝑟= I[𝑦= 𝑦𝑟] and the
+answer-induced indicator ˆ𝑧𝑖,𝑟= I[ ˆ𝑦𝑖= 𝑦𝑟]. A binary realization of the local reward components is
+𝑅path(𝑜(𝑟)
+𝑖
+,𝑦) = I[𝑧𝑖,𝑟= 𝑧★
+𝑟],
+𝑅ver(𝑜(𝑟)
+𝑖
+) = 𝑉𝑖,𝑟,
+𝑟∈{pos, neg},
+𝑅cons(𝑜(𝑟)
+𝑖
+,𝑜𝑖) = I[𝑧𝑖,𝑟= ˆ𝑧𝑖,𝑟] 𝐶𝑖,𝑟,
+𝐶𝑖,𝑟=
+
+
+I[𝑧𝑖,𝑟= 𝑉𝑖,𝑟],
+𝑟∈{pos, neg},
+1,
+𝑟= unk.
+(13)
+Thus, endorsing the gold path or rejecting a non-gold path earns path-correctness credit. A positive derivability claim is proof-
+consistent only with an accepted proof; an accepted proof contradicts a negative derivability verdict. A negative verdict with
+no accepted proof is merely non-conflicting, not certified non-derivability: its correctness is assessed separately against the
+gold label. The Unknown verdict is checked against the final answer for consistency and against the gold label for correctness,
+without any proof reward. These checks operate on explicit verdicts and proof outcomes; they do not independently verify every
+natural-language reasoning step.
+For example, if 𝑦= True, ˆ𝑦𝑖= True, and 𝑧𝑖,pos = 1 but its proof fails, the Positive Path receives 𝑅path = 1, 𝑅ver = 0, and 𝑅cons = 0.
+This separates a correct judgment from an unsupported proof claim. For an unparseable path, its local reward components and
+token mask are set to zero; an unparseable final answer receives zero answer and consistency rewards. Format violations always
+receive 𝑅fmt = 0.
+A.3
+Path-Specific Normalization and Routing
+For a rollout group G𝑢of size 𝐾> 1, the statistics for each path 𝑟∈{pos, neg, unk} are
+𝜇𝑢,𝑟= 1
+𝐾
+∑︁
+𝑗∈G𝑢
+𝑅L
+𝑗,𝑟,
+𝜎𝑢,𝑟=
+√︄
+1
+𝐾−1
+∑︁
+𝑗∈G𝑢
+(𝑅L
+𝑗,𝑟−𝜇𝑢,𝑟)2.
+(14)
+Global statistics are computed in the same way from 𝑅G
+𝑗. Normalization compares rewards across responses within the same path
+type, rather than pooling different paths. As in Eq. equation 4, a path with zero reward variance receives zero local advantage.
+The mask 𝑀𝑖,𝑡,𝑟in Eq. equation 5 selects the content tokens of path 𝑟, including its associated proof when present. The final-
+answer tokens and other tokens outside the path spans receive only 𝐴G
+𝑖. Consequently, local feedback changes the update within its
+corresponding path while global supervision remains active across the complete response. If 𝜆= 0, or all local advantages vanish,
+the update reduces to the global-only objective with the same response-level reward.
+The resulting token advantages are inserted directly into the clipped, KL-regularized objective in Eq. equation 6. Rewards,
+normalization statistics, and masks are held fixed during each policy update. This routing controls where local credit is applied; it
+does not imply independent model parameters or independent reasoning paths.
+A.4
+Verifier-Guided Refinement and Final Prediction
+Following Section 3.3, inference allows one initial proof attempt and up to three additional repairs. For an unsuccessful Positive or
+Negative proof, the next context includes the current attempt together with Lean4’s error messages, remaining goals, and available
+hypotheses:
+𝑆𝑡+1 = Concat(𝑆𝑡,𝑎𝑡, 𝐹𝑡).
+(15)
+The statuses Success, Progress, and Error retain the meanings given in Eq. equation 9. Only Success supplies an accepted proof;
+the other statuses provide information for revision.
+An accepted proof supports the corresponding Positive or Negative conclusion. If the model selects NoProof, or the repair
+budget is exhausted without a valid proof, the final three-way prediction is generated from the current reasoning paths, as in
+Algorithm 1. Neither condition automatically implies Unknown. Final-answer accuracy and successful formal verification therefore
+measure distinct aspects of the output.
+HUST Media Lab · media.hust.edu.cn
+13
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+B
+Experimental Details
+This section summarizes the experimental settings used in our main experiments. It covers dataset preprocessing and splits, dataset
+statistics, optimization and generation settings, and baseline sources.
+B.1
+Datasets, Preprocessing, and Splits
+We evaluate on six logical reasoning datasets: MultiLogic, which covers diverse logical forms and rule combinations [35]; ProofWriter,
+which evaluates rule-based natural language reasoning with facts, rules, and proof structures [47]; FOLIO, which provides natural
+language reasoning examples with first-order logic annotations [11]; ProverQA, a large-scale first-order logic reasoning dataset
+constructed with the assistance of symbolic provers [36]; LogiQA, a reading-comprehension-style logical reasoning benchmark
+derived from examination scenarios [27]; and e-SNLI, a natural-language reasoning dataset with entailment, contradiction, and
+neutral labels [3]. For FOLIO, we additionally refer to the verified annotation resources released by Brunello et al. [2], which address
+annotation issues in the original dataset. These datasets are also connected to a broader line of logical-reasoning benchmarks
+and analyses that test proof planning, rule application, multi-step proof construction, negation, and systematic logical patterns
+[20, 34, 39, 73, 75].
+Label normalization. All datasets are normalized into a unified three-way reasoning format:
+premises + question →{True, False, Unknown}.
+For datasets whose original label space does not explicitly include Unknown, we use a stronger model to assist label normalization.
+This step separates refutable False cases from underdetermined Unknown cases, reducing the risk of mixing unverifiable or
+underspecified examples into the False class.
+Splits and retention. All six datasets are used for both training and evaluation, with randomly sampled training and evaluation
+subsets constructed from each dataset. Dataset statistics after preprocessing are shown in Table 3.
+Training and evaluation use the same retention criteria: all instances must pass Lean4 formalization checks; True and False
+instances additionally require an accepted proof of 𝑃and ¬𝑃, respectively, while Unknown instances are retained after formalization.
+B.2
+Training Configuration
+Optimization. The full VeriLogic model is optimized with PSAR-GRPO using LoRA fine-tuning on 2 H100 GPUs. Table 3
+summarizes the dataset statistics and main training hyperparameters.
+Table 3. Dataset statistics and training details of VeriLogic.
+(a) Dataset sizes after preprocessing.
+Dataset
+e-SNLI
+FOLIO
+LogiQA
+MultiLogic
+ProofWriter
+ProverQA
+Total
+Training examples
+458
+351
+527
+380
+1,727
+2,533
+5,976
+Test examples
+300
+200
+300
+300
+300
+300
+1,700
+(b) Training details.
+Item
+Setting
+Backbone models
+Qwen3-8B and Qwen3-4B; Llama-3.1-8B
+Training algorithm
+PSAR-GRPO with LoRA fine-tuning
+LoRA configuration
+Rank 16 / alpha 32 for all three backbones
+LoRA target modules
+All linear modules
+Precision
+bfloat16
+Group size
+8 sampled completions per prompt
+Effective batch size
+32
+Optimization
+3 epochs, learning rate 1 × 10−5, 𝛽= 0.04
+Generation
+Temperature 0.7, maximum sequence length 8192, maximum completion length 4096
+HUST Media Lab · media.hust.edu.cn
+14
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+B.3
+Baseline Details
+Base denotes the original backbone model without fine-tuning. LogicReward uses publicly released weights when available. LPT is
+reproduced under our experimental setting. Missing baseline entries are omitted when no comparable checkpoint or setting is
+available for the corresponding backbone.
+C
+Additional Analysis
+This section evaluates whether the improvements from Lean4-guided training remain visible when explicit reasoning traces
+are removed from the model output. In the Non-CoT setting, the model directly generates the final three-way answer without
+generating intermediate reasoning traces.
+Table 4. Main results under the Lean4-formalized Non-CoT setting. Accuracy is reported for each dataset, and Avg. is the average over the
+six reported benchmarks. ↑indicates that higher values are better. Δ reports VeriLogic minus the strongest baseline for each column.
+Model
+Method
+MultiLogic
+ProofWriter
+FOLIO
+ProverQA
+LogiQA
+e-SNLI
+Avg. ↑
+Qwen3-8B
+Base
+65.33
+64.67
+63.50
+59.67
+72.00
+89.00
+69.03
+GRPO
+68.33
+68.00
+67.00
+63.00
+75.67
+92.67
+72.44
+LogicReward
+69.67
+65.67
+67.00
+63.00
+78.00
+93.67
+72.83
+LPT
+68.67
+67.33
+67.50
+62.67
+76.00
+92.67
+72.47
+VeriLogic (ours)
+68.67
+73.67
+67.00
+63.33
+76.00
+93.00
+73.61
+Δ
+-1.00
++5.67
+-0.50
++0.33
+-2.00
+-0.67
++0.78
+Llama-3.1
+8B
+Base
+29.67
+46.33
+39.50
+40.67
+33.00
+51.67
+40.14
+GRPO
+32.33
+50.67
+43.00
+44.67
+36.33
+55.00
+43.67
+LogicReward
+39.67
+57.33
+50.50
+48.33
+37.00
+66.67
+49.92
+LPT
+40.33
+54.00
+44.50
+45.33
+33.00
+63.67
+46.81
+VeriLogic (ours)
+40.67
+58.00
+49.50
+46.67
+38.67
+68.00
+50.25
+Δ
++0.33
++0.67
+-1.00
+-1.67
++1.67
++1.33
++0.33
+Qwen3-4B
+Base
+62.33
+59.67
+60.50
+53.33
+72.33
+84.67
+65.47
+GRPO
+66.67
+63.67
+64.50
+57.33
+77.00
+88.00
+69.53
+LPT
+67.33
+63.67
+65.50
+58.67
+75.33
+87.67
+69.69
+VeriLogic (ours)
+66.00
+67.00
+67.00
+59.67
+75.33
+87.67
+70.44
+Δ
+-1.33
++3.33
++1.50
++1.00
+-1.67
+-0.33
++0.75
+As shown in Table 4, VeriLogic achieves the best average accuracy for all three backbones in the Non-CoT setting, improving
+over the strongest corresponding baselines by 0.78, 0.33, and 0.75 points for Qwen3-8B, Llama-3.1-8B, and Qwen3-4B, respectively.
+These results show small average gains under answer-only evaluation, with larger improvements in the CoT setting where the
+model can express its structured reasoning.
+D
+Case Study and Prompts
+This appendix presents a compact formalization case and a simplified prompt template aligned with the Positive, Negative, and
+Unknown Paths of VeriLogic. The output fields follow Appendix A.1.
+D.1
+Compact End-to-End Lean4 Verification Case
+This case study connects natural-language premises, the two Lean4 proof targets, and the three-path judgment leading to a final
+answer.
+Compact End-to-End Lean4 Verification Case
+Natural-language problem. Elian appreciates culture. Anyone who appreciates culture travels extensively. Anyone who travels extensively becomes
+experienced. If Elian is experienced, then he cannot both lack refinement and be sophisticated. Elian is sophisticated. Elian either lacks refinement or has
+good taste. Elian cannot have both good taste and bad taste.
+Question. Is the statement “Elian has bad taste” true, false, or unknown?
+Polarity targets.
+𝑃:= 𝑏𝑎𝑑𝑇𝑎𝑠𝑡𝑒(𝐸𝑙𝑖𝑎𝑛),
+𝐺+ = 𝑃,
+𝐺−= ¬𝑃.
+Lean4 instance and proof of the negative target.
+axiom Entity : Type
+HUST Media Lab · media.hust.edu.cn
+15
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+axiom Elian : Entity
+axiom appreciatesCulture : Entity -> Prop
+axiom travelsExtensively : Entity -> Prop
+axiom becomesExperienced : Entity -> Prop
+axiom lacksRefinement : Entity -> Prop
+axiom isSophisticated : Entity -> Prop
+axiom goodTaste : Entity -> Prop
+axiom badTaste : Entity -> Prop
+axiom elianAppreciatesCulture :
+appreciatesCulture Elian
+axiom cultureToTravel :
+(x : Entity) -> appreciatesCulture x -> travelsExtensively x
+axiom travelToExperienced :
+(x : Entity) -> travelsExtensively x -> becomesExperienced x
+axiom experiencedExclusive :
+becomesExperienced Elian ->
+¬ (lacksRefinement Elian ∧isSophisticated Elian)
+axiom elianSophisticated :
+isSophisticated Elian
+axiom refinementOrGoodTaste :
+lacksRefinement Elian ∨goodTaste Elian
+axiom tasteExclusive :
+¬ (goodTaste Elian ∧badTaste Elian)
+theorem elian_not_bad_taste : ¬ badTaste Elian := by
+have hExp : becomesExperienced Elian :=
+travelToExperienced Elian
+(cultureToTravel Elian elianAppreciatesCulture)
+have hNoLack : ¬ lacksRefinement Elian := by
+intro hLack
+exact experiencedExclusive hExp
+⟨hLack, elianSophisticated⟩
+have hGood : goodTaste Elian := by
+cases refinementOrGoodTaste with
+| inl hLack =>
+exact False.elim (hNoLack hLack)
+| inr hGood =>
+exact hGood
+intro hBad
+exact tasteExclusive ⟨hGood, hBad⟩
+Three-path interpretation. The Positive Path is unsupported: the premises entail the negation of the query. The Negative Path is supported, with the
+proof above establishing ¬𝑃. The Unknown Path is unsupported, since a definite negative conclusion is available. The empty Positive proof field does not
+itself establish non-derivability; the negative conclusion is supported by the constructed proof.
+Final answer. The proof derives the negative target:
+Γ ⊢¬𝑏𝑎𝑑𝑇𝑎𝑠𝑡𝑒(𝐸𝑙𝑖𝑎𝑛).
+Thus the original statement 𝑏𝑎𝑑𝑇𝑎𝑠𝑡𝑒(𝐸𝑙𝑖𝑎𝑛) is False:
+𝑦= False .
+D.2
+GRPO Prompt Template
+The following simplified template specifies the three-path response structure used in the main text; it is not a verbatim training
+prompt. Each path states whether its associated label is supported. Proofs are nested within the Positive and Negative Paths, while
+the Unknown Path contains no proof field. The final answer is generated after considering all three paths.
+Simplified Three-Path GRPO Prompt Template
+System instruction.
+You reason over a Lean4 premise context and a query P.
+Assess three paths before producing a final answer:
+- Positive: whether the premises support P (True).
+- Negative: whether the premises support Not P (False).
+- Unknown: whether neither conclusion is supported (Unknown).
+HUST Media Lab · media.hust.edu.cn
+16
+
+
+VeriLogic: Reinforcement Learning over Verifiable Logical Reasoning Traces
+For each path, write a short explanation and one verdict:
+supported | unsupported
+The verdict endorses or rejects that path's associated label.
+A failed proof attempt alone does not establish Unknown.
+Proof requirements:
+- Place each proof inside its own Positive or Negative Path.
+- A supported Positive/Negative verdict requires a nonempty
+proof field targeting P/Not P, respectively.
+- An unsupported Positive/Negative verdict may have an empty
+proof field. Never put a proof field in the Unknown Path.
+- Use only the supplied premises and complete Lean4 proofs.
+Do not introduce additional axioms or use sorry or admit.
+- Do not treat an unsuccessful attempt as verified evidence.
+Output exactly one positive, negative, and unknown block,
+in that order, followed by one answer. Replace placeholders
+and choose one verdict and one final label; do not print the
+alternative lists literally. Generate the final label by
+considering the three paths and the available proof evidence.
+<think>
+<positive>
+<verdict>supported | unsupported</verdict>
+[Brief reasoning about P]
+<proof>[Lean4 proof of P, or empty]</proof>
+</positive>
+<negative>
+<verdict>supported | unsupported</verdict>
+[Brief reasoning about Not P]
+<proof>[Lean4 proof of Not P, or empty]</proof>
+</negative>
+<unknown>
+<verdict>supported | unsupported</verdict>
+[Brief reasoning about whether neither conclusion is supported]
+</unknown>
+</think>
+<answer>{"label":"True" | "False" | "Unknown"}</answer>
+User prompt.
+Premise context:
+<LEAN4_DECLARATIONS_AND_PREMISES>
+Positive theorem statement: <POSITIVE_THEOREM_NAME> : <P>
+Negative theorem statement: <NEGATIVE_THEOREM_NAME> : Not (<P>)
+Assess the Positive, Negative, and Unknown Paths using this
+shared context. Return the required structured response and
+one final three-way answer. Complete a theorem with := by
+and its proof when claiming that the corresponding goal is
+supported.
+HUST Media Lab · media.hust.edu.cn
+17

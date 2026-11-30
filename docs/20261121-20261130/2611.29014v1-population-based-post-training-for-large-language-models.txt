@@ -1,0 +1,2202 @@
+Population-Based Post-Training for Large
+Language Models
+Yixuan Even Xu1,∗, Aleksei Petrenko2, Raja Giryes2, Jackson Hamburger2, Kevin Chen2, Fei Fang1,
+J. Zico Kolter1, Philipp Krähenbühl2
+1Carnegie Mellon University, 2Apple
+∗Work performed during an internship at Apple.
+Reinforcement learning with verifiable rewards (RLVR) has brought us reasoning models, coding LLMs, and embod-
+ied vision-and-language agents. RLVR typically trains a single model under hyperparameters chosen ahead of training,
+while researchers tune hyperparameters across consecutive runs. We introduce Population-Based Post-Training (PBPT),
+which trains several models in parallel and lets the training process do the tuning through population-based training. PBPT
+periodically evaluates models on a validation set. The process duplicates high performers and perturbs their hyperparam-
+eters to explore new configurations. Low performers stop training in favor of high performers. On reasoning benchmarks
+(Enigmata, Nemotron) and interactive tool-use environments (Gaia2, AppWorld), PBPT produces stronger agents than
+compute-matched groups of independent RLVR learners. Furthermore, PBPT recovers from poor initial hyperparameters,
+automatically discovering better settings over the course of training.
+Correspondence: Yixuan Even Xu: yixuanx@cs.cmu.edu
+1
+Introduction
+Reinforcement learning with verifiable rewards (RLVR) elicits strong reasoning behavior from a pretrained
+large language model (LLM) without supervised reasoning traces (Guo et al., 2025). However, RLVR training
+can be unstable: a collapsed learner may not recover through continued training alone (Zheng et al., 2025).
+Moreover, standard RLVR fixes training configurations before training begins, even though effective hyper-
+parameters may change over time. Population-based training (PBT) (Jaderberg et al., 2017) addresses both
+problems: it trains multiple agents concurrently, periodically copies the best-performing agents’ weights to
+weaker peers, and perturbs their hyperparameters. As a result, PBT restarts stagnating learners from peers
+that are still improving and adapts configurations over training. Despite its success in deep reinforcement
+learning, PBT has seen little use in LLM post-training (Castanyer et al., 2026).
+This work provides one of the first systematic studies of PBT for a population of LLM learners trained with
+RLVR on the same task. We introduce PBPT (Population-Based Post-Training), a decentralized framework
+that adds an outer loop for online hyperparameter optimization to parallel RLVR training. See Figure 1 for an
+overview. Concretely, PBPT uses a shared filesystem as a lightweight communication medium that exposes
+the state of the population to all learners. Individual learners train asynchronously and periodically query
+this shared state. When underperforming, a learner may reinitialize from a stronger peer through a selection
+mechanism. An additional mutation mechanism perturbs training configurations, allowing the population to
+continue exploring the hyperparameter space while successful configurations propagate through selection.
+We evaluate PBPT on reasoning and multi-turn agentic tool-use benchmarks: Enigmata (Chen et al., 2025),
+Nemotron (NVIDIA, 2025), Gaia2 (Froger et al., 2026), and AppWorld (Trivedi et al., 2024). Across all four,
+PBPT outperforms independent RLVR with the same base model, number of learners, and total compute
+budget. Further experiments on Enigmata show that PBPT recovers and keeps improving from suboptimal
+initial configurations where independent RLVR degrades substantially.
+1
+arXiv:2611.29014v1  [cs.CL]  21 Nov 2026
+
+
+RLVR
+Fixed config
+LR
+Loss type
+Other configs
+RL update
+Train model weights
+PBPT
+Adaptive config
+LR
+Loss type
+Other configs
+RL update
+Train model weights
+PBPT decision
+Using fitness
+Fitness
+Training time
+B
+C
+D
+A
+B
+A
+Selection
+Mutation
+A copies B 's weights
+B keeps training
+LR: 5e-5 → 4e-5
+GSPO → RLOO
+(a) Population-based post-training
+(b) PBPT decisions in a population
+Figure 1 PBPT enables parallel RLVR learners to share progress while adapting their training configurations online.
+Unlike independent RLVR with a fixed configuration, PBPT adds an outer optimization loop guided by validation
+fitness, as shown in Subfigure (a). Two mechanisms, selection and mutation, coordinate this joint optimization, as
+illustrated separately in Subfigure (b). Selection copies weights from the higher-fitness learner B to A. Mutation
+changes A’s configuration while preserving its weights, allowing A to overtake B through subsequent training.
+2
+Related Work
+Reinforcement learning with verifiable rewards (RLVR) post-trains LLMs using automatically verifi-
+able rewards and elicits reasoning without supervised solution traces (Guo et al., 2025). GRPO is a widely
+used foundation for reasoning-oriented RLVR, estimating advantages from groups of sampled responses with-
+out a learned critic (Shao et al., 2024). Related objectives include REINFORCE-style estimators such as
+RLOO (Ahmadian et al., 2024) and sequence-level clipped objectives such as GSPO (Zheng et al., 2025). Sub-
+sequent variants target training stability, credit assignment, and data or compute efficiency, such as DAPO,
+VinePPO, VAPO, and PODS (Yu et al., 2025; Kazemnejad et al., 2025; Yue et al., 2025; Xu et al., 2026).
+PBPT complements these methods: rather than introducing a new optimization objective, it orchestrates a
+population of independent RLVR learners that continuously adapt their hyperparameter configurations. In
+this work, PBPT uses GSPO and RLOO as its underlying RL objectives, although it supports any set of
+RLVR objectives and can switch between them during training.
+Population-based training (PBT) jointly optimizes model parameters and hyperparameter schedules by
+replacing weak learners with perturbed copies of stronger ones (Jaderberg et al., 2017). In game-playing tasks,
+PBT has achieved human-level performance in Quake III Capture the Flag and grandmaster-level play in
+StarCraft II (Jaderberg et al., 2019; Vinyals et al., 2019). Subsequent work generalizes PBT through flexible
+asynchronous frameworks and Bayesian search over mixed hyperparameter spaces and network architectures
+(Li et al., 2019; Parker-Holder et al., 2021; Wan et al., 2022). Recent population-oriented LLM methods train
+interacting policies through cooperative or collective reinforcement learning (Ma et al., 2024; Yuan et al.,
+2025; Zhao et al., 2026) or evolve model weights without gradient updates (Zhang et al., 2026c).
+These
+settings differ from ours because they either assign manually designed roles to population members or do
+not employ RLVR updates. In LLM post-training literature, PopuLoRA (Castanyer et al., 2026) is closest
+to our setting. It co-evolves asymmetric teacher and student LoRA populations for reasoning self-play rather
+than training homogeneous RLVR learners. Algorithmically, PBPT is closest to DexPBT, which also lets
+independent RL learners make selection and mutation decisions without a central coordinator (Petrenko et al.,
+2023). PBPT adapts this decentralized framework to the LLM post-training setting.
+Prompt and harness optimization. Prompt evolution methods use evaluation or trajectory feedback
+to search over textual candidates while keeping model weights fixed (Yang et al., 2024; Guo et al., 2024;
+Fernando et al., 2024; Agrawal et al., 2026b; Tao et al., 2026; Agrawal et al., 2026a).
+Related methods
+search over executable agent designs and harnesses, including ADAS, DGM, and TTHE (Hu et al., 2025;
+2
+
+
+Zhang et al., 2026a; Nie et al., 2026).
+Recent joint optimization methods such as E-SPL, INSPO, P 2O,
+and WHALE are able to optimize prompts or executable harnesses alongside an updating LLM policy
+(Zhang et al., 2026b; Zhou et al., 2025; Lu et al., 2026; Kim et al., 2026).
+Mutation in PBPT may simi-
+larly include non-parametric harness optimization, placing it within this broader literature, although such
+optimization is not the focus of this work.
+Agentic control. Recent work, including Autofinetune, PostTrainBench, AutoTrainess, and EvoTrainer,
+studies LLM agents that use experimental feedback to guide LLM post-training (Wei, 2026; Rank et al., 2026;
+Yu et al., 2026; Chen et al., 2026). PBPT also adapts training configurations based on evaluation feedback,
+but coordinates parallel learners through selection and hyperparameter mutation rather than asking an LLM
+agent to decide on the training changes.
+3
+Preliminaries
+Autoregressive language models factorize a distribution pθ (x | c) = QT
+t=1 pθ (xt | c, x1:t−1) over a gen-
+erated sequence x = (x1, . . . , xT ) ∈VT given its context c ∈V∗. Here, θ denotes the parameters of the
+language model, and V is its vocabulary.
+Reinforcement learning with verifiable rewards (RLVR) samples a response or tool-use trajectory x ∼
+pθ (· | c) from a context c of a task distribution T . A verifier then automatically assigns each sample a terminal
+reward R (c, x).
+The objective is to maximize J (θ) = Ec∼T ,x∼pθ(·|c)[R (c, x)].
+Policy gradient methods
+such as REINFORCE leave-one-out (RLOO) (Ahmadian et al., 2024), group-relative policy optimization
+(GRPO) (Shao et al., 2024), and group sequence policy optimization (GSPO) (Zheng et al., 2025) optimize
+this objective using sample-based advantage estimates. RLVR relies on a well-chosen set of hyperparameters
+h: the RL objective, learning rate, trust-region clipping, rollout budget, etc. Poor configurations can cause
+training to stall or collapse.
+Population-based training.
+PBT optimizes hyperparameters and stabilizes training by maintaining a popula-
+tion P = {(θi, hi)}n
+i=1 of concurrent learners, where θi denotes model parameters and hi denotes training
+hyperparameters (Jaderberg et al., 2017). Each member alternates between several optimization steps under
+its current hyperparameters and population updates based on available evaluation scores. Three terms are
+useful for describing this process: fitness, selection, and mutation.
+Fitness fitnessi = Eval (θi) of member i is a scalar-valued evaluation score for its current checkpoint. Higher
+values indicate a better checkpoint. Unlike the RLVR reward R (c, x) for an individual trajectory, fitnessi
+compares checkpoints during population updates. Standard PBT compares members at their latest wall-clock
+checkpoints (Jaderberg et al., 2017), while DexPBT compares historical checkpoints at equal environment
+steps (Petrenko et al., 2023). In LLM post-training, hyperparameter changes alter per-step compute and
+iteration times by orders of magnitude. PBPT instead compares peers at matched accumulated compute
+rather than equal steps or wall-clock time.
+Selection replaces a lower-fitness member i (the recipient) with a higher-fitness member j (the donor). The
+recipient copies the donor’s model parameters, optimizer state, and hyperparameters. Standard PBT changes
+hyperparameters only when it replaces weights (Jaderberg et al., 2017). DexPBT mutates middle-ranked
+learners in-place and replaces the bottom fraction by rank alone (Petrenko et al., 2023). Replacing LLM
+weights too often reduces population diversity. PBPT instead uses fitness-gap thresholds to choose between
+in-place mutation and donor replacement.
+Mutation changes a member’s hyperparameters during training through a mutation operator Mutate (hi).
+Standard PBT multiplies a hyperparameter by 0.8 or 1.2 or resamples it from a prior (Jaderberg et al., 2017),
+while DexPBT scales hyperparameters by a random factor (Petrenko et al., 2023). PBPT applies crossover
+and mutation to both continuous and discrete RLVR settings, including the RL objective, rollout budgets,
+trust-region clipping, and task sampling.
+3
+
+
+Algorithm 1. Population-Based Post-Training (PBPT)
+Input: Initial population {statei}n
+i=1, training and validation data, per-member budget
+Output: Trained population {statei}n
+i=1
+1: S ←∅
+▷Shared record set (state, fitness, time)
+2: parallel for member i ∈{1, . . . , n} do
+▷Asynchronously
+3:
+for evaluation k = 1, 2, . . . do
+▷Until training budget is reached
+4:
+statei ←Train (statei)
+▷RLVR until evaluation k
+5:
+fitnessi,k ←Eval (statei)
+▷Validation fitness
+6:
+S ←S ∪
+
+(statei, fitnessi,k, timei,k)
+|
+{z
+}
+Si,k
+	
+▷With cumulative job runtime timei,k
+7:
+Ci,k ←
+n
+most recenttimej,ˆk≤timei,k Sj,ˆk
+ j ∈{1, . . . , n}
+o
+▷Compute-matched peers
+8:
+(action, donor) ←Decide (i, Ci,k, S)
+9:
+if action = replace then
+▷Copy donor weights, crossover config
+10:
+(θi, ωi) ←(θdonor, ωdonor) and Crossover (hi, hdonor)
+11:
+if action ∈{replace, perturb} then
+▷Mutate configuration
+12:
+Mutate (hi)
+13: return {statei}n
+i=1
+4
+Population-Based Post-Training
+Population-Based Post-Training (Algorithm 1) trains n LLM policies in parallel. Each member i has a
+training state statei = (θi, ωi, hi) that contains its policy parameters θi, optimizer state ωi, and hyperpa-
+rameters hi (such as the learning rate, rollouts per task, and RL objective). Between evaluations, member
+i collects rollouts and updates its policy with RLVR (Train (statei)). At evaluation k, member i evaluates
+its checkpoint on the validation split (Eval (statei)), writes the record Si,k = (statei, fitnessi,k, timei,k) at
+cumulative job runtime timei,k to shared storage S, and builds a peer comparison set Ci,k ⊆S. Using Ci,k,
+Decide chooses one of three actions (Algorithm 2 in Section A.3): keep leaves the state unchanged, perturb
+mutates hi in-place, and replace copies a donor’s weights and optimizer state, crosses over hi with hdonor,
+then mutates hi.
+PBPT faces three main challenges.
+First, PBPT trains all its LLM policies in parallel, and completely
+asynchronously. Second, RLVR, and thus PBPT, operates on noisy evaluations of the fitness function. Third,
+RLVR presents a complex search space with many interacting hyperparameters, including both continuous
+and discrete choices.
+Asynchronous execution and compute-matched peer comparisons.
+Different policies in PBPT train at different
+rates, depending on cluster configurations, hyperparameters, or simply noise in the training and rollout
+generation. For example, policies with smaller batch sizes train faster than policies with larger batch sizes
+or bigger rollout buffers.
+Rollouts with higher temperatures may lead to more diverse batches, but can
+also lead to longer rollouts and thus slower rollout collection and gradient updates. Comparing the latest
+checkpoints, as in standard asynchronous PBT, favors members that use more compute rather than those that
+use compute more efficiently. Synchronizing iterations across hyperparameter settings is nearly impossible.
+PBPT instead designs its fitness and selection criteria to be compute-dependent. Specifically, each member
+makes population decisions on its own using records in shared storage S, without a central coordinator. PBPT
+matches peers with a clock timei,k that measures active job runtime (including training and evaluation while
+active, and pausing while stopped). At evaluation k, member i builds Ci,k from each peer j’s most recent
+record Sj,ˆk ∈S with timej,ˆk ≤timei,k. To ignore stalled jobs, member i excludes any peer whose latest
+eligible record is more than 2 hours behind in both runtime and wall-clock time (Section A.3). When a
+member copies a donor checkpoint during replace, it keeps its own clock timei.
+This compute-matched
+peer comparison allows PBPT to fairly compare, select, and donate weights across multiple asynchronously
+training policies.
+4
+
+
+Selection and state transfer.
+Validation scores in LLM RLVR are noisy. To keep the computation between
+training and validation balanced, validation runs are often quite small, and randomness in sampling of rollouts
+easily influences their verifiable reward. PBPT thus uses a much stricter replacement strategy compared to
+regular population-based training. We only mutate the bottom-25% of policies at any given time, compared
+to their compute-matched peers. If a member’s fitnessi,k lags behind its best-performing peer by more than
+τmut, its hyperparameters are perturbed. If a member’s fitnessi,k lags behind its best-performing peer by more
+than τsel > τmut, it is replaced. The replacement operation chooses uniformly at random from a donor pool
+D of current best-performing peers (top 30%) and up to 10 historical records matching or outperforming
+the best peer. Crossover merges the donor’s hyperparameters with the current member’s, sampling each
+with probability 1/2. Any replaced member is also mutated. PBPT selection ensures only members that lag
+significantly behind are replaced. Low-performing members close to top-performers maintain their chances
+to improve with perturbed hyperparameters.
+Configuration mutation.
+PBPT represents a configuration of d mutable hyperparameters as h = (h1, . . . , hd) ∈
+H = H1 ×· · ·×Hd, where each hyperparameter hq has a declared type and valid range Hq. Hyperparameters
+include optimization algorithms, rollout collection, trust-region clipping, task sampling, and scenario replay
+(Section A.2).
+Mutate changes each hyperparameter hq ∈h independently with probability pmut.
+For
+numeric hyperparameters, Mutate samples µ ∼Uniform[µmin, µmax] and s ∼Uniform({−1, +1}), scales hq
+by µs, and clips the result to Hq. For Boolean and categorical hyperparameters, Mutate samples uniformly
+from Hq \ {hq} (Section A.3). Before training starts, PBPT also applies Mutate to a subset of members to
+create different initial configurations.
+5
+Experiments
+In this section, we conduct experiments to evaluate the effectiveness of PBPT in LLM post-training. We
+focus on reasoning and agentic tool-use tasks, using compute-matched independent RLVR runs as the main
+baseline. We also show that PBPT adapts from suboptimal initial RL configurations and use ablations to
+establish that mutation is needed for PBPT to achieve its full gains.
+Benchmarks.
+We consider four benchmarks spanning reasoning and agentic tool use: Enigmata, Nemotron,
+Gaia2, and AppWorld.
+Enigmata (Chen et al., 2025) consists of 36 puzzle families covering constraint satisfaction, search, symbolic
+reasoning, and logic. We train on a cleaned version of the benchmark, correcting invalid problems and filtering
+out selected malformed task categories; see Section A.1 for details. We generate training instances using the
+official script, hold out a shuffled subset for validation, and sample the test set from Enigmata-Eval. After
+this cleanup, the resulting splits contain 161,213 training, 229 validation, and 998 test instances across 35
+families.
+Nemotron (NVIDIA, 2025) refers to NVIDIA’s Nemotron-3-Nano RL training blend. We use 6 task subsets
+covering STEM multiple-choice questions, competition mathematics, instruction following, structured JSON
+generation, and competitive programming. We split the data into disjoint sets, using 81,725 tasks for training
+and 512 tasks each for validation and test.
+Gaia2 (Froger et al., 2026) evaluates multi-turn agents on personal-assistant tasks involving applications such
+as email, calendar, contacts, and files. We use its 800 public scenarios across five capability categories: exe-
+cution, search, adaptability, time, and ambiguity. We split the data by universe, an application environment
+with its own user data, to keep the underlying application data disjoint across splits. This gives 458 training,
+153 validation, and 189 test scenarios.
+AppWorld (Trivedi et al., 2024) evaluates interactive coding agents that complete everyday tasks by writing
+and executing code against application APIs. We use the 90 training tasks and 55 of the 57 development
+tasks for validation, excluding 2 development tasks with bugs in their definitions. We evaluate on 168 normal
+and 417 challenge test tasks.
+5
+
+
+0
+20
+40
+60
+0.60
+0.65
+0.70
+0.75
+0.80
+Accuracy
+Enigmata validation
+0
+20
+40
+60
+0.60
+0.65
+0.70
+0.75
+0.80
+Enigmata test
+0
+20
+40
+60
+0.2
+0.3
+0.4
+0.5
+0.6
+Accuracy
+Nemotron validation
+0
+20
+40
+60
+0.2
+0.3
+0.4
+0.5
+0.6
+Nemotron test
+0
+20
+40
+60
+80
+0.30
+0.35
+0.40
+0.45
+0.50
+0.55
+0.60
+Goal completion
+Gaia2 validation
+0
+20
+40
+60
+80
+0.30
+0.35
+0.40
+0.45
+0.50
+0.55
+0.60
+Gaia2 test
+0
+20
+40
+60
+0.7
+0.8
+0.9
+1.0
+Goal completion
+AppWorld validation
+0
+20
+40
+60
+0.7
+0.8
+0.9
+1.0
+AppWorld test-normal
+0
+20
+40
+60
+0.45
+0.50
+0.55
+0.60
+0.65
+0.70
+0.75
+AppWorld test-challenge
+Training time (hours)
+Training time (hours)
+Training time (hours)
+Training time (hours)
+PBPT
+RLVR
+Figure 2 Comparison of PBPT and independent RLVR on Enigmata, Nemotron, Gaia2, and AppWorld. The x-axis
+shows accumulated training time per learner.
+The y-axis shows accuracy on Enigmata and Nemotron, and task
+goal completion on Gaia2 and AppWorld. Scatter points show subsampled evaluation results, and solid lines show
+smoothed means of the latest available evaluation from each population member or independent seed. The shared
+point at zero training time reports a separate evaluation of the base model. Compared with independent RLVR,
+PBPT achieves higher mean validation and test performance under matched training budgets.
+Algorithms.
+We compare a PBPT population of 8 learners with 8 independent RLVR runs. Both methods
+start from the same base model and use the same per-learner training resources. For the main experiments,
+we manually tuned each benchmark’s initial RL configuration over successive trial training runs. Learners
+use different random seeds and share an RL configuration before PBPT’s initial mutation. PBPT may also
+change this configuration during training. Section A.1 describes the training rewards, and Section A.2 gives
+the initial RL configurations and PBPT search spaces.
+Evaluation.
+We use the training split for RLVR updates, the validation split for population decisions, and
+the test split only for reporting. We report accuracy on Enigmata and Nemotron and task goal completion
+6
+
+
+0
+20
+40
+60
+0.0
+0.2
+0.4
+0.6
+0.8
+Accuracy
+Enigmata validation
+0
+20
+40
+60
+0.0
+0.2
+0.4
+0.6
+0.8
+Enigmata test
+Training time (hours)
+PBPT
+RLVR
+Figure 3 Comparison of PBPT and independent RLVR on Enigmata with a suboptimal initial configuration. The axes,
+points, and lines follow the same convention as in Figure 2. Over the course of training, PBPT continues to improve
+while independent RLVR loses its early gains.
+on Gaia2 and AppWorld, defined as the fraction of tasks completed successfully. Success requires all task
+checks to pass. Section A.1 provides data and evaluation details.
+Implementation.
+We use Qwen3.5-4B for Enigmata, Nemotron, and AppWorld, and Qwen3.5-9B for Gaia2.
+We use low-rank adaptation (LoRA) (Hu et al., 2022) with rank 8 and scaling factor 16. We use Accelerate
+(Gugger et al., 2022) for distributed training and vLLM (Kwon et al., 2023) for rollout generation. Each
+learner uses 4 NVIDIA B200 GPUs for training, rollout generation, and evaluation. We compare the methods
+over the first 66 hours of training per learner on Enigmata, Nemotron, and AppWorld, and 90 hours on Gaia2.
+We measure training time as each learner’s accumulated training-iteration time, including rollout collection
+and policy updates but excluding startup and intervals when training is stopped (see Section A.3 for additional
+details).
+5.1
+Performance Against Compute-Matched Independent RLVR
+We present the training curves of PBPT and independent RLVR in Figure 2. Across all four benchmarks,
+PBPT achieves higher mean validation and test performance than independent RLVR under matched training
+budgets. PBPT maintains its advantage through the later stages of training.
+The gains extend from validation to the held-out test splits, which do not inform population decisions.
+Therefore, coordinating parallel learners with PBPT can improve RLVR post-training across reasoning and
+multi-turn tool-use tasks under matched training budgets. Section B.2 reports an additional comparison on
+Nemotron with Qwen3.5-9B.
+5.2
+Adaptation from Suboptimal RL Configurations
+RL hyperparameters can be difficult to tune. Seemingly reasonable choices may lead to overly aggressive
+updates or unstable training (Yu et al., 2025; Zheng et al., 2025). We therefore evaluate whether PBPT can
+adapt from a plausible but suboptimal initial configuration. On Enigmata, we manually choose values within
+PBPT’s search ranges, including a higher learning rate, wider clipping bounds, more optimization epochs per
+iteration, and a smaller minibatch than in the well-tuned initial configuration (Section A.2.2). We compare
+8 independent RLVR runs with 8 PBPT learners, all starting from this configuration with the same base
+model and per-learner resources.
+Figure 3 shows that independent RLVR initially improves but then degrades substantially as training contin-
+ues and never recovers. In contrast, PBPT continues to improve, maintaining its gains throughout training.
+These results show that PBPT can sustain policy improvement by searching for effective configurations during
+training, even when starting from a suboptimal initial configuration.
+7
+
+
+0
+20
+40
+60
+0.60
+0.65
+0.70
+0.75
+0.80
+Test accuracy
+Tuned initial config
+0
+20
+40
+60
+0.0
+0.2
+0.4
+0.6
+0.8
+Suboptimal initial config
+Training time (hours)
+RLVR
+PBPT
+PBPT w/o mutation
+Figure 4 Effect of mutation on Enigmata test performance under tuned and suboptimal initial configurations. The
+axes, points, and lines follow the same convention as in Figure 2. PBPT without mutation underperforms full PBPT
+under the suboptimal configuration, but performs comparably under the tuned configuration. Both PBPT variants
+outperform independent RLVR.
+Table1 Enigmata test accuracy (%) under tuned and suboptimal initial RL configurations, averaged over the evaluation
+results in the final 20% of the training budget. Avg. test weights all 8 members equally. Best-val. test and Worst-val.
+test report the test means of the members with the highest and lowest validation means, respectively. Bold marks the
+highest value in each column.
+Tuned initial configuration
+Suboptimal initial configuration
+Method
+Avg.
+test
+Best-val.
+test
+Worst-val.
+test
+Avg.
+test
+Best-val.
+test
+Worst-val.
+test
+RLVR
+75.40
+78.00
+73.03
+40.87
+45.86
+26.70
+PBPT w/o mutation
+77.73
+77.76
+77.54
+70.07
+70.47
+69.68
+PBPT
+77.59
+78.12
+77.03
+76.40
+76.74
+75.79
+5.3
+The Role of Mutation
+PBPT combines selection with hyperparameter mutation. To isolate the contribution of mutation, we eval-
+uate a selection-only variant, PBPT without mutation, which disables mutation both at initialization and
+throughout training.
+We compare full PBPT, PBPT without mutation, and independent RLVR on Enigmata under both the tuned
+initial configuration from Section 5.1 and the suboptimal initial configuration from Section 5.2. Each method
+uses 8 learners with the same base model and per-learner resources.
+As shown in Figure 4, the effect of mutation depends on the initial configuration. With the tuned configu-
+ration, selection-only PBPT performs comparably to full PBPT, and both outperform independent RLVR.
+With the suboptimal configuration, selection alone also prevents the large degradation observed in indepen-
+dent RLVR, but reaches a lower test accuracy than full PBPT. We therefore see that mutation is necessary
+for PBPT’s full gains from suboptimal initial configurations.
+5.4
+Population-Level and Individual Performance
+We summarize in Table 1 the Enigmata runs with both tuned and suboptimal initial configurations over the
+final 20% of the training budget. We first average each member’s validation and test evaluations within this
+window. We then report the mean test accuracy across all 8 members and the test means of the members
+with the highest and lowest validation means.
+As shown in Table 1, PBPT improves mean test accuracy and the test performance of both the highest- and
+lowest-ranked members under both initial configurations. Notably, PBPT achieves these gains on Enigmata
+even under the tuned initialization, where the independent RLVR baseline is already particularly strong and
+carefully tuned, leaving relatively little headroom for improvement. We observe that the gap between PBPT
+8
+
+
+0
+20
+40
+60
+0.2
+0.3
+0.4
+0.5
+0.6
+Accuracy
+Nemotron validation
+0
+20
+40
+60
+0.2
+0.3
+0.4
+0.5
+0.6
+Nemotron test
+Training time (hours)
+PBPT
+RLVR
+RLVR (transfer config)
+Figure 5 Training with transferred configurations on Nemotron. Independent RLVR starts from the base model using
+a single fixed configuration aggregated from the final PBPT population. The axes, points, and lines follow the same
+convention as in Figure 2. The transferred configuration improves mean validation and test performance over the
+original RLVR baseline, but does not match PBPT.
+and RLVR is larger on the other environments.
+Under the tuned initialization, PBPT still improves all three measures. The smaller gap for the highest-
+ranked member reflects the fact that an occasional well-behaved RLVR trajectory can already reach high
+performance when initialized from a well-tuned configuration. PBPT’s advantage is therefore most visible in
+the population as a whole: it raises average performance and improves the lower end of the population while
+retaining strong top-performing members.
+The advantage becomes much larger under the suboptimal initialization. Here, PBPT substantially outper-
+forms independent RLVR across all three measures, showing that mutation enables the population to move
+away from a poor initial configuration while selection propagates successful learners.
+5.5
+Training with Transferred Configurations
+We next study whether PBPT’s improvement over RLVR can be explained solely by finding better initial
+hyperparameters. On Nemotron, we aggregate the final configurations of the PBPT population into a single
+fixed configuration, taking the median for real-valued settings, the lower median for integer settings, and a
+majority vote for Boolean and categorical settings. We use this configuration to train 8 independent RLVR
+learners from the base model, denoted RLVR (transfer config). We compare these learners with PBPT and
+the original RLVR baseline. Each method trains 8 Qwen3.5-4B learners for the same duration, and all transfer
+learners use the same configuration throughout training, differing only in their random seeds.
+As shown in Figure 5, RLVR with the aggregated configuration outperforms the original RLVR baseline on
+both validation and test splits, showing that PBPT’s final population provides better initial hyperparameters.
+However, these learners still fall behind PBPT, so its gains cannot be explained solely by finding a better
+starting configuration. Together with the online-mutation-only ablation in Section B.3, these results support
+the importance of transferring successful training states during population optimization.
+5.6
+PBPT Behavior Analysis
+Figure 6 shows how PBPT explores and adapts training configurations over the course of the Enigmata run
+from Figure 2. Figure 6a shows emergent schedules for selected hyperparameters: the learning rate rises
+early and then decreases, while the number of rollouts per scenario tends to increase later in training. The
+population also continues to explore both GSPO and RLOO throughout training rather than converging to
+a single loss family (Figure 6b).
+To visualize PBPT’s hyperparameter search, Figure 6c maps configurations onto two axes formed from
+weighted combinations of hyperparameters (Section A.4 and Table 5). The horizontal axis captures opti-
+mization aggressiveness and increases with factors such as larger learning rates and looser GSPO clipping.
+The vertical axis captures the tradeoff between cheaper, noisier updates and more precise, expensive gradient
+estimates, increasing with larger batch sizes, more rollouts per scenario, and more on-policy updates as in
+9
+
+
+0
+24
+48
+72
+2.5
+5.0
+7.5
+param. value
+learning rate (×10−5)
+0
+24
+48
+72
+4
+8
+12
+rollouts per scenario
+median
+best
+(a) Hyperparameter value evolution during training
+0
+24
+48
+72
+training time (h)
+0
+4
+8
+num. agents
+gspo
+rloo
+(b) Number of members using each RL loss
+small  ←  step size  →  big
+noisy  ←  gradient  →  precise
+initial config
+best config
+loss → RLOO; tasks per iteration ⇈
+loss → GSPO
+a:
+b:
+0.68
+0.74
+0.80
+fitness
+(c) Hyperparameter path to the best checkpoint
+Figure 6 Evolution of the training configurations in the PBPT population on Enigmata. Subfigure (a) shows the
+learning rate and rollouts per scenario for individual members in gray, their range as a shaded band, and the population
+median in blue. Dashed lines mark initial values. Subfigure (b) shows the number of members using each RL loss.
+Subfigure (c) maps explored configurations to two interpretable axes, with points colored by the best fitness recorded
+under each configuration.
+The orange paths in Subfigures (a) and (c) trace the training history leading to the
+checkpoint with the highest fitness. In Subfigure (c), the circle and star mark the initial and best configurations.
+RLOO. The best lineage follows a highly non-monotonic path through this space, repeatedly moving between
+distinct training regimes through mutation.
+Overall, PBPT tends to favor larger optimization steps and cheaper, noisier gradients earlier in training for
+faster wall-time iteration. It shifts toward more conservative, lower-variance, and more on-policy updates
+later in training, when useful learning signal becomes sparser.
+6
+Discussion and Conclusion
+We introduced PBPT, a decentralized framework that integrates online hyperparameter optimization with
+parallel RLVR post-training by mutating hyperparameters and transferring learned weights from stronger to
+weaker learners. We demonstrated that, on reasoning and tool-use benchmarks, PBPT produces stronger
+agents than compute-matched independent RLVR. Additionally, PBPT automatically discovers better con-
+figurations and recovers from suboptimal ones during training.
+While our experiments focused on PBPT with parametric mutations (i.e., mutations of numeric hyperparam-
+eters and discrete training choices), the PBPT framework can also accommodate non-parametric mutations,
+such as changes to an agent’s system prompt or execution harness. In this setup, an LLM agent can make
+population decisions, selections, and mutations in place of fixed rules. This is closely related to autonomous
+experimentation systems such as Autoresearch (Karpathy, 2026), which uses an LLM agent to propose and
+evaluate changes to training code. Our preliminary experiments with this extension suggest that current
+systems remain fragile and highly sensitive to prompting, agent choice, and the representation of candidate
+modifications. As agents improve in reliability and long-horizon reasoning, integrating them into PBPT could
+become a powerful avenue for more autonomous adaptation and an exciting direction for future work.
+References
+Lakshya A. Agrawal, Donghyun Lee, Shangyin Tan, Wenjie Ma, Karim Elmaaroufi, Sanjit A. Seshia, Koushik Sen,
+Dan Klein, Ion Stoica, Joseph E. Gonzalez, et al. optimize_anything: A universal API for optimizing any text
+10
+
+
+parameter. In ACM Conference on AI and Agentic Systems, 2026a.
+Lakshya A. Agrawal, Shangyin Tan, Dilara Soylu, Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi,
+Herumb Shandilya, Michael J. Ryan, Meng Jiang, et al.
+GEPA: Reflective prompt evolution can outperform
+reinforcement learning. In International Conference on Learning Representations, 2026b.
+Arash Ahmadian, Chris Cremer, Matthias Gallé, Marzieh Fadaee, Julia Kreutzer, Olivier Pietquin, Ahmet Üstün,
+and Sara Hooker. Back to basics: Revisiting REINFORCE-style optimization for learning from human feedback in
+LLMs. In Annual Meeting of the Association for Computational Linguistics, 2024.
+Roger Creus Castanyer, Geoffrey Bradway, Lorenz Wolf, Maxwill Lin, Augustine N. Mavor-Parker, and Matthew J.
+Sargent. PopuLoRA: Co-evolving LLM populations for reasoning self-play. arXiv preprint arXiv:2605.16727, 2026.
+Guhong Chen, Yingcheng Shi, Yongbin Li, Binhua Li, Xander Xu, Hu Wei, Shiwen Ni, Min Yang, and Jieping Ye.
+EvoTrainer: Co-evolving LLM policies and training harnesses for autonomous agentic reinforcement learning. arXiv
+preprint arXiv:2606.03108, 2026.
+Jiangjie Chen, Qianyu He, Siyu Yuan, Aili Chen, Zhicheng Cai, Weinan Dai, Hongli Yu, Jiaze Chen, Xuefeng Li,
+Qiying Yu, et al. Enigmata: Scaling logical reasoning in large language models with synthetic verifiable puzzles. In
+Advances in Neural Information Processing Systems, 2025.
+Chrisantha Fernando, Dylan Banarse, Henryk Michalewski, Simon Osindero, and Tim Rocktäschel. Promptbreeder:
+Self-referential self-improvement via prompt evolution. In International Conference on Machine Learning, 2024.
+Romain Froger, Pierre Andrews, Matteo Bettini, Amar Budhiraja, Ricardo Silveira Cabral, Virginie Do, Emilien
+Garreau, Jean-Baptiste Gaya, Hugo Laurençon, Maxime Lecanu, et al.
+Gaia2: Benchmarking LLM agents on
+dynamic and asynchronous environments. In International Conference on Learning Representations, 2026.
+Sylvain Gugger, Lysandre Debut, Thomas Wolf, Philipp Schmid, Zachary Mueller, Sourab Mangrulkar, Marc Sun,
+and Benjamin Bossan. Accelerate: Training and inference at scale made simple, efficient and adaptable. https:
+//github.com/huggingface/accelerate, 2022.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang, Shirong
+Ma, Xiao Bi, et al. DeepSeek-R1 incentivizes reasoning in LLMs through reinforcement learning. Nature, 645(8081):
+633–638, 2025.
+Qingyan Guo, Rui Wang, Junliang Guo, Bei Li, Kaitao Song, Xu Tan, Guoqing Liu, Jiang Bian, and Yujiu Yang.
+Connecting large language models with evolutionary algorithms yields powerful prompt optimizers. In International
+Conference on Learning Representations, 2024.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In International Conference on Learning Representations,
+2022.
+Shengran Hu, Cong Lu, and Jeff Clune. Automated design of agentic systems. In International Conference on Learning
+Representations, 2025.
+Max Jaderberg, Valentin Dalibard, Simon Osindero, Wojciech M. Czarnecki, Jeff Donahue, Ali Razavi, Oriol Vinyals,
+Tim Green, Iain Dunning, Karen Simonyan, et al. Population based training of neural networks. arXiv preprint
+arXiv:1711.09846, 2017.
+Max Jaderberg, Wojciech M. Czarnecki, Iain Dunning, Luke Marris, Guy Lever, Antonio Garcia Castañeda, Charles
+Beattie, Neil C. Rabinowitz, Ari S. Morcos, Avraham Ruderman, et al. Human-level performance in 3D multiplayer
+games with population-based reinforcement learning. Science, 364(6443):859–865, 2019.
+Andrej Karpathy. Autoresearch: AI agents running research on single-GPU nanochat training automatically. https:
+//github.com/karpathy/autoresearch, 2026. GitHub repository.
+Amirhossein Kazemnejad, Milad Aghajohari, Eva Portelance, Alessandro Sordoni, Siva Reddy, Aaron C. Courville,
+and Nicolas Le Roux. VinePPO: Refining credit assignment in RL training of LLMs. In International Conference
+on Machine Learning, 2025.
+Haechan Kim, Yoonho Lee, Gisang Lee, Chelsea Finn, and Kangwook Lee.
+WHALE: A simple recipe for joint
+harness-weight optimization. arXiv preprint arXiv:2609.00196, 2026.
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph Gonzalez, Hao Zhang,
+and Ion Stoica. Efficient memory management for large language model serving with PagedAttention. In ACM
+Symposium on Operating Systems Principles, 2023.
+11
+
+
+Ang Li, Ola Spyra, Sagi Perel, Valentin Dalibard, Max Jaderberg, Chenjie Gu, David Budden, Tim Harley, and
+Pramod Gupta. A generalized framework for population based training. In ACM SIGKDD International Conference
+on Knowledge Discovery and Data Mining, 2019.
+Xinyu Lu, Kaiqi Zhang, Jinglin Yang, Boxi Cao, Yaojie Lu, Hongyu Lin, Min He, Xianpei Han, and Le Sun. P 2O:
+Joint policy and prompt optimization. arXiv preprint arXiv:2603.21877, 2026.
+Hao Ma, Tianyi Hu, Zhiqiang Pu, Boyin Liu, Xiaolin Ai, Yanyan Liang, and Min Chen. Coevolving with the other
+you: Fine-tuning LLM with sequential cooperative multi-agent reinforcement learning.
+In Advances in Neural
+Information Processing Systems, 2024.
+Jun Nie, Yonggang Zhang, Jun Song, Qianshu Cai, Dahai Yu, Yike Guo, Xinmei Tian, and Bo Han. TTHE: Test-time
+harness evolution. arXiv preprint arXiv:2607.08124, 2026.
+NVIDIA. Nemotron 3 Nano: Open, efficient mixture-of-experts hybrid Mamba-Transformer model for agentic reason-
+ing. arXiv preprint arXiv:2512.20848, 2025.
+Jack Parker-Holder, Vu Nguyen, Shaan Desai, and Stephen J. Roberts. Tuning mixed input hyperparameters on the
+fly for efficient population based AutoRL. In Advances in Neural Information Processing Systems, 2021.
+Aleksei Petrenko, Arthur Allshire, Gavriel State, Ankur Handa, and Viktor Makoviychuk.
+DexPBT: Scaling up
+dexterous manipulation for hand-arm systems with population based training. In Robotics: Science and Systems,
+2023.
+Aleksei Petrenko, Ben Lipkin, Kevin Chen, Erik Wijmans, Marco Cusumano-Towner, Raja Giryes, and Philipp
+Krähenbühl. Entropy-preserving reinforcement learning. In International Conference on Learning Representations,
+2026.
+Ben Rank, Hardik Bhatnagar, Ameya Prabhu, Shira Eisenberg, Karina Nguyen, Matthias Bethge, and Maksym
+Andriushchenko. PostTrainBench: Can LLM agents automate LLM post-training? arXiv preprint arXiv:2603.08640,
+2026.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K.
+Li, Y. Wu, et al. DeepSeekMath: Pushing the limits of mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024.
+Wangcheng Tao, Han Wu, and Weng-Fai Wong. SePO: Self-evolving prompt agent for system prompt optimization.
+arXiv preprint arXiv:2606.04465, 2026.
+Harsh Trivedi, Tushar Khot, Mareike Hartmann, Ruskin Manku, Vinty Dong, Edward Li, Shashank Gupta, Ashish
+Sabharwal, and Niranjan Balasubramanian. AppWorld: A controllable world of apps and people for benchmarking
+interactive coding agents. In Annual Meeting of the Association for Computational Linguistics, 2024.
+Oriol Vinyals, Igor Babuschkin, Wojciech M. Czarnecki, Michaël Mathieu, Andrew Dudzik, Junyoung Chung, David H.
+Choi, Richard Powell, Timo Ewalds, Petko Georgiev, et al. Grandmaster level in StarCraft II using multi-agent
+reinforcement learning. Nature, 575(7782):350–354, 2019.
+Xingchen Wan, Cong Lu, Jack Parker-Holder, Philip J. Ball, Vu Nguyen, Binxin Ru, and Michael A. Osborne. Bayesian
+generational population-based training. In International Conference on Automated Machine Learning, 2022.
+Wei Wei. Autonomous llm post-training with tunix on tpus. Google Developers Blog, September 2026. URL https:
+//developers.googleblog.com/en/autonomous-llm-post-training-with-tunix-on-tpus/. Accessed: 2026-09-
+15.
+Yixuan Even Xu, Yash Savani, Fei Fang, and J. Zico Kolter. Not all rollouts are useful: Down-sampling rollouts in
+LLM reinforcement learning. Transactions on Machine Learning Research, 2026.
+Chengrun Yang, Xuezhi Wang, Yifeng Lu, Hanxiao Liu, Quoc V. Le, Denny Zhou, and Xinyun Chen. Large language
+models as optimizers. In International Conference on Learning Representations, 2024.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Juncai Liu, et al. DAPO: An open-source LLM reinforcement learning system at scale. In Advances in Neural
+Information Processing Systems, 2025.
+Zhaojian Yu, Penghao Yin, Shuzheng Gao, Shilin He, Kai Cai, and Xiao-Ping Zhang. AutoTrainess: Teaching language
+models to improve language models autonomously. arXiv preprint arXiv:2606.31551, 2026.
+12
+
+
+Wenzhen Yuan, Shengji Tang, Weihao Lin, Jiacheng Ruan, Ganqu Cui, Bo Zhang, Tao Chen, Ting Liu, Yuzhuo
+Fu, Peng Ye, et al. Wisdom of the crowd: Reinforcement learning from coevolutionary collective feedback. arXiv
+preprint arXiv:2508.12338, 2025.
+Yu Yue, Yufeng Yuan, Qiying Yu, Xiaochen Zuo, Ruofei Zhu, Wenyuan Xu, Jiaze Chen, Chengyi Wang, TianTian
+Fan, Zhengyin Du, et al. VAPO: Efficient and reliable reinforcement learning for advanced reasoning tasks. arXiv
+preprint arXiv:2504.05118, 2025.
+Jenny Zhang, Shengran Hu, Cong Lu, Robert T. Lange, and Jeff Clune. Darwin Gödel Machine: Open-ended evolution
+of self-improving agents. In International Conference on Learning Representations, 2026a.
+Lunjun Zhang, Ryan Chen, and Bradly C. Stadie. Evolutionary system prompt learning for reinforcement learning
+in LLMs. arXiv preprint arXiv:2602.14697, 2026b.
+Yiqun Zhang, Peng Ye, Xiaocui Yang, Shi Feng, Shufei Zhang, Lei Bai, Wanli Ouyang, and Shuyue Hu. Nature-inspired
+population-based evolution of large language models. In Annual Meeting of the Association for Computational
+Linguistics, 2026c.
+Yujie Zhao, Lanxiang Hu, Yang Wang, Minmin Hou, Hao Zhang, Ke Ding, and Jishen Zhao. Stronger-MAS: Multi-
+agent reinforcement learning for collaborative LLMs. In International Conference on Learning Representations,
+2026.
+Chujie Zheng, Shixuan Liu, Mingze Li, Xiong-Hui Chen, Bowen Yu, Chang Gao, Kai Dang, Yuqiong Liu, Rui Men,
+An Yang, et al. Group sequence policy optimization. arXiv preprint arXiv:2507.18071, 2025.
+Han Zhou, Xingchen Wan, Ivan Vulić, and Anna Korhonen. Agentic policy optimization via instruction-policy co-
+evolution. arXiv preprint arXiv:2512.01945, 2025.
+13
+
+
+A
+Experimental Details
+A.1
+Benchmarks and Evaluation
+We describe each benchmark’s data, evaluation, and rewards, using the term scenario to denote a task
+instance. The decoding settings below give the initial values for each method. Both methods always sample
+training rollouts at temperature 1, without top-p, top-k, or min-p filtering.
+PBPT may mutate the evaluation temperature without affecting training rollouts. On Gaia2 and AppWorld,
+the per-message generation limit is also mutable for training and evaluation. Validation and test use each
+member’s current settings, whereas independent RLVR keeps these settings fixed. Within each benchmark,
+the total evaluation budget per task is fixed across PBPT and independent RLVR checkpoints, regardless of
+these changes.
+Evaluation schedule.
+Each learner saves one checkpoint per training iteration. Evaluation proceeds in passes,
+and each pass selects one checkpoint. The selected checkpoint is the newest finished checkpoint that is at least
+1 and at most 20 iterations (Enigmata, Nemotron) or 10 iterations (Gaia2, AppWorld) after the previously
+selected one. Evaluation therefore skips checkpoints when training outpaces it. A pass evaluates the selected
+checkpoint on the validation split if the pass index is a multiple of pval and on test if it is a multiple of ptest. A
+pass on which neither split is due evaluates nothing and skips its checkpoint. The spacing between evaluated
+checkpoints therefore depends on evaluation speed, and we report measured spacings for each benchmark
+below.
+Compute.
+In all experiments, each PBPT member and each independent RLVR seed runs on one node with
+4 B200 GPUs. The learner measures its peak memory use and gives the remaining GPU memory to the
+vLLM inference servers. Evaluation runs concurrently as a separate process on the same node, using these
+inference servers. The same GPUs host policy updates, rollout generation, evaluation, and, on Gaia2, the
+LLM judges, with no separate evaluation allocations. Concurrent evaluation slows training iterations and
+therefore contributes to the training-time clock.
+For the 8-learner comparisons, each method has a nominal training budget of 8 × 4 × 66 = 2,112 GPU-hours
+on Enigmata, Nemotron, and AppWorld, and 8×4×90 = 2,880 GPU-hours on Gaia2. These budgets exclude
+overhead outside training time, such as cluster queueing and preemptions.
+Curve aggregation and smoothing.
+For each metric, we first construct a population mean over evaluation time.
+At each evaluation time appearing in any learner’s trajectory, we average the most recent available score from
+every learner that has already been evaluated. If a learner stops early, its final score continues to contribute
+to the mean.
+For visualization (see Figures 2 to 4), we smooth the resulting mean curve with a Gaussian kernel that uses
+observations both before and after each plotted time. At training time t hours, the kernel standard deviation
+is 0.75 min{1, max{0.05, t/12}} hours. We subsample scatter points only for readability, targeting 150 points
+per method and panel (100 on AppWorld); this does not affect the mean curves. Table 1 instead reports
+unsmoothed evaluations within its stated averaging window.
+A.1.1
+Enigmata
+Data.
+Enigmata (Chen et al., 2025) contains 36 puzzle families across 7 reasoning categories, including
+Minesweeper, Sudoku, and Countdown. We train and evaluate on a significantly modified version of Enigmata
+with bug fixes (see “Benchmark corrections and improvements” below).
+Each task requires a single response without tool use. We generate instances using the official Enigmata script
+and construct the validation set by shuffling the generated data and holding out a subset. The remaining
+instances form the training set, and we sample the test set from Enigmata-Eval.
+After the corrections
+described below, the splits comprise 161,213 training, 229 validation, and 998 test instances over 35 families.
+Task identifiers are unique across the pooled splits. We also checked task families for overlap between training
+and evaluation. In the crossword family, 84.8% of evaluation clue–answer pairs appeared verbatim in training,
+14
+
+
+contributing to its removal. No regenerated fifteen-puzzle evaluation board matches or is one move away from
+a training board.
+Evaluation.
+We sample 2 rollouts per validation task and 1 per test task. A rule-based verifier scores each
+response as 1 if correct and 0 otherwise, and we report the mean over all rollouts. The initial evaluation
+temperature is 0.6, with top-p set to 0.95 and top-k to 20. We do not use multi-token prediction. We allow
+48,000 context tokens and up to 24,576 generated tokens per response. Both methods use pval = 2. In the
+main comparison, PBPT uses ptest = 4 and independent RLVR uses ptest = 6. The baseline’s evaluation
+passes also include additional held-out splits not reported here. In the reported runs, consecutive validated
+checkpoints are a median of 2 training iterations (0.4 hours) apart for PBPT and 4 iterations (0.55 hours)
+for independent RLVR. Consecutive test evaluations are a median of 5 iterations (0.8 hours) apart for PBPT
+and 14 iterations (2.3 hours) for independent RLVR. In the suboptimal-configuration experiments, all three
+methods use ptest = 4, and validated checkpoints are a median of 2 to 3 iterations apart.
+Reward.
+The task-specific verifier checks the extracted answer against the reference solution or the puzzle’s
+constraints. The training reward is 1 for a correct response and 0 otherwise, with no length, format, or other
+penalty terms. We score only the text after the final </think> tag, which marks the end of the reasoning
+trace.
+A response with an unclosed reasoning trace scores 0.
+The verifier rejects missing or malformed
+answers with a score of 0, as well as any response on which it raises an exception. Responses truncated at the
+generation limit therefore score 0, and we keep them as training examples. We exclude only system-cancelled
+rollouts from gradient steps. The system prompt states the remaining token budget.
+Benchmark corrections and improvements.
+We corrected defects in the original data and verifiers that affected
+training rewards or evaluation scores.
+• We removed 13,664 duplicate training instances and 498 training and 1 validation function-induction
+instances whose examples did not determine a unique answer.
+• We removed the crossword family, whose puzzles were machine-assembled from a pool of clues with
+fabricated filler letters. Counting an entry as a word if its wordfreq Zipf frequency is at least 1.0, only
+2.8% of the training crosswords had solutions in which every entry was a word. In addition, 84.8% of the
+clue–answer pairs in the evaluation splits appeared verbatim in training.
+• The fifteen-puzzle generator’s solvability test contained two sign errors, so it admitted 3,070 unsolvable
+boards among 6,024. Always answering “no solution” therefore earned about half of the family’s score.
+We replaced these boards with boards generated by walking back from the solved state. For depths up to
+14, an exhaustive breadth-first search certifies the optimal solution length. For deeper boards, iterative
+deepening A∗verifies the target distance.
+• We rewrote prompts and regenerated instances for 5 families whose stated rules did not match their
+verifiers. For countdown, we removed a rule that intermediate results be positive integers, which 27.2%
+of reference solutions violate. For light up, we added the missing requirement that every empty cell be lit.
+For magic square, we stated that all entries are distinct. For minesweeper, we asked for all determinable
+cells. For slant, we corrected the diagonal-symbol descriptions.
+• We fixed verifier defects in 13 families. For magic square, the verifier rejected negative entries, so it rejected
+48.8% of its own reference answers. For the two Hamiltonian path families, the verifier never accepted
+a “no path” answer. For light up and natural-language navigation, the verifier required an exact match
+to one stored solution although other solutions are valid. For car painting, the reference answer used a
+suboptimal heuristic that better solutions can beat. For the four sliding-puzzle families, the generator
+never derived solvability from the board. For minesweeper, the verifier compared answers against an
+incomplete reference and often rejected correct solutions that identified more mines. For countdown and
+game24, the verifier accepted operators outside +, −, ×, ÷ contradicting the task definition and enabling
+reward hacking.
+The fixed verifiers check the puzzle constraints directly.
+We remove the reasoning
+trace before verification and assign a score of 0 to responses that exhaust the generation budget before
+completing the trace.
+15
+
+
+0
+20
+40
+60
+0.4
+0.5
+0.6
+0.7
+0.8
+Accuracy
+Enigmata validation
+0
+20
+40
+60
+0.4
+0.5
+0.6
+0.7
+0.8
+Enigmata test
+Training time (hours)
+RLVR (original data)
+RLVR (corrected data)
+Figure 7 Enigmata results before and after the benchmark corrections of Section A.1.1. We compare independent
+RLVR learners trained on the original and corrected data. We reweight original-data scores to match the corrected
+splits’ family composition, without re-evaluating checkpoints. Scatter points show subsampled evaluation results, and
+solid lines show smoothed means of the latest available score from each learner.
+All other task instances not mentioned above are unchanged. Figure 7 compares independent RLVR learners
+trained on the original and corrected Enigmata data. To make the original-data results more comparable to
+the corrected split, we recompute their aggregate accuracy from the recorded per-family accuracies, weighting
+each family by its number of tasks in the corrected split and excluding crosswords (since bug fixes and filtering
+slightly changed the task distribution). This only changes how we aggregate the existing family-level results;
+we do not re-evaluate the original checkpoints on the corrected tasks or verifiers, so this comparison is
+approximate.
+A.1.2
+Nemotron
+Data.
+Nemotron (NVIDIA, 2025) is NVIDIA’s Nemotron-3-Nano RL training blend of 93,244 instances across
+7 task subsets. We use the 6 single-turn subsets: STEM multiple-choice questions, competition mathematics
+from DAPO-Math-17k and Skywork-OR1, instruction following, JSON generation against a supplied schema,
+and competitive programming. The programming tasks contain up to 50 tests each. We exclude the multi-
+turn workplace-assistant subset, as Gaia2 and AppWorld already cover multi-turn tool use. The released
+blend omits the mathematics prompts, so we restore the missing 22,056 prompts from the source datasets.
+We construct training, validation, and test sets with no shared prompts. We select validation tasks from
+instances whose prompts do not occur in the training pool, and we remove test tasks drawn from the training
+pool together with all copies of their prompts. The splits contain 81,725 training tasks and 512 tasks each for
+validation and test. Validation and test contain the same number of tasks from each subset. Each evaluation
+split contains 160 multiple-choice, 139 instruction-following, 97 Skywork, 43 JSON, 39 programming, and 34
+DAPO tasks.
+Evaluation.
+We use task-specific rule-based verifiers without an LLM judge. Multiple-choice answers must
+match the supplied answer patterns, and a symbolic verifier grades mathematical answers.
+Instruction-
+following responses must satisfy all listed constraints, JSON responses must validate against their supplied
+schemas, and programming responses must pass all tests. We score only the text after the final </think>
+tag, which marks the end of the reasoning trace. A response with an unclosed reasoning trace scores 0. We
+sample 2 rollouts per task on both the validation and test splits and report mean accuracy over all rollouts. A
+correct response scores 1, and an incorrect response scores 0. Responses that exhaust the generation budget
+without an answer or cannot be graded by the verifier also score 0 rather than being excluded. The initial
+evaluation temperature is 0.6, with top-p set to 0.95 and top-k to 20. We do not use multi-token prediction.
+We fix the context and generation limits at 48,000 and 32,768 tokens, respectively. Validation and test use
+the member’s current evaluation temperature. After a PBPT action, the evaluation process restarts with the
+new configuration and evaluates only checkpoints trained after that action. Population decisions use only
+validation accuracy as fitness.
+We use pval = 2 and ptest = 6 under the evaluation schedule above. Selection resets the pass counter, so
+the schedule need not remain periodic across population decisions. Within the plotted interval, successive
+16
+
+
+validation evaluations are a median of 3 training iterations apart for PBPT and 4 for independent RLVR,
+compared with 11 and 15 for test.
+Reward.
+We use the same task-specific verifier to assign a binary training reward: 1 for an accepted response
+and 0 otherwise. Programming tasks receive no partial credit for passing only some tests. If the verifier cannot
+grade a response, we assign 0 and retain the rollout in its group. There are no additional length or format
+penalties. We grade and retain responses truncated at the generation limit, and exclude cancelled rollouts
+from policy updates. The system prompt states the generation budget available for the task.
+A.1.3
+Gaia2
+Data.
+Gaia2 (Froger et al., 2026) uses the Mobile environment of Meta’s ARE simulator, with email, chat,
+calendar, and contacts. Agents complete user requests by interacting with its 101 APIs. We use the public
+validation split, which contains 800 scenarios across the 5 capability categories listed in Section 5. We split
+these scenarios into training, validation, and test sets by universe, keeping the underlying application data
+disjoint. Universes 21, 23, 26, 27, 28, and 30 provide 458 training scenarios, universes 24 and 29 provide 153
+validation scenarios, and universes 22 and 25 provide 189 test scenarios. All splits use the same applications
+and tools.
+Evaluation.
+We use Qwen3.5-9B for all LLM judges. The judge is the base model without the policy’s LoRA
+adapter, served on the learner’s own inference servers. The judges use thinking mode and temperature 0.5.
+Each judge call generates one response of up to 16,384 tokens. We sample 2 rollouts per validation scenario
+and 1 per test scenario. We report task goal completion, the fraction of successful rollouts. The initial policy
+evaluation temperature is 0.5, without top-p or top-k filtering. Each policy call may initially generate up
+to 6,000 tokens, and PBPT mutates this limit within [4,000, 10,000]. We do not use multi-token prediction.
+Each rollout has a maximum of 200 steps, matching the original benchmark configuration. We use pval = 1
+and ptest = 4, so every pass includes validation. Because Gaia2 evaluation is slow, consecutive validated
+checkpoints are a median of 3 training iterations (about 1.1 hours) apart, and test evaluations about 11
+iterations (about 5 hours) apart, for both methods.
+Judging procedure.
+We use ARE’s per-event judge to compare the agent’s actions against the task’s reference
+(oracle) events. For each turn, the number of calls to each tool must match the oracle’s, except that the agent
+may send one additional message to the user. The judge then matches each oracle event to a distinct agent
+event. A match requires the agent event to fall within a timing window relative to the events it depends on
+and to pass deterministic checks on its arguments. It must also pass LLM-based checks of properties such
+as content, plausibility, and tone. The judge must also match each oracle event on which it depends to an
+earlier agent event. A rollout succeeds if and only if the agent matches every oracle event of every turn.
+Each LLM-based check receives the agent’s and the oracle’s action arguments with task context and returns
+a Boolean verdict with a rationale. If no verdict parses within 3 attempts, the judge scores the rollout as a
+failure and we retain it for training.
+We handle policy-side timeouts the same way: a generation stall of 300 seconds, or a total generation time or
+rollout wall-clock time of 1,800 seconds, ends the rollout as a failure. Tool errors returned by the simulated
+applications are ordinary observations. We discard without a reward only rollouts affected by infrastructure
+failures, namely judge connection errors or timeouts and rollout processes killed after 2,400 seconds.
+Reward.
+The training reward is binary: 1 for success and 0 for failure. Training and evaluation use the
+same judging procedure and settings. They differ only in the policy’s sampling temperature, the number of
+rollouts per scenario, and the number of concurrent scenario runners.
+Versions and modifications.
+We use a fork of ARE and the public Gaia2 scenarios released on Hugging Face as
+meta-agents-research-environments/gaia2. Relative to upstream, our fork makes the following changes:
+• LLM judges return schema-validated tool-call verdicts with 1 rather than 3 votes to reduce cost.
+17
+
+
+• We recover verdicts from judge text and strip reasoning traces before subtask extraction.
+• LLM-based checks run in parallel where possible for performance reasons.
+• The agent uses native tool calling rather than a text ReAct loop.
+• The agent’s system prompt clarifies reporting to the user and waiting for notifications.
+• We truncate observations and add wall-clock caps.
+• We classify judge infrastructure failures separately from judge verdicts.
+• We apply the configured step limit.
+A.1.4
+AppWorld
+Data.
+AppWorld (Trivedi et al., 2024) evaluates personal-assistant agents in a simulator with 10 applications,
+including Amazon, Spotify, Venmo, and Gmail. Each task consists of a user request, such as transferring
+money or gathering listening statistics. The agent fulfills the request through successive Python code execu-
+tions that call application APIs. We use version 0.1.3 of the appworld package. We use the train split with
+90 tasks for training. For validation, we use 55 of the 57 tasks in the dev split, excluding tasks 3ab5b8b_3
+and 37a8675_1 because of bugs in their task definitions. We report results separately on test_normal with
+168 tasks and test_challenge with 417 tasks.
+Evaluation.
+We sample 2 rollouts per validation task and 1 per task in each test split. A task succeeds only
+if all required checks on the response and final application state pass. We report task goal completion, the
+fraction of successful rollouts. The initial evaluation temperature is 0.1, without top-p or top-k filtering,
+with a context limit of 65,536 tokens and a generation limit of 8,192 tokens per policy call. We allow up to
+30 interactions with the Python interpreter during training and 50 during evaluation. We use pval = 1 and
+ptest = 3, so every pass includes validation. Consecutive validated checkpoints are a median of 1 training
+iteration (0.45 hours for PBPT and 0.6 hours for independent RLVR) apart, and test evaluations 3 to 4
+iterations (about 1.5 to 1.8 hours) apart. There is no wall-clock limit on the policy. The environment returns
+any error in the agent’s own code to the agent as an observation. Infrastructure errors, such as a failed or
+timed-out call to the AppWorld server (100 seconds per call), restart the server and rerun the episode from
+scratch, up to 5 attempts. If all attempts fail, we abort the training iteration or evaluation pass rather than
+silently drop the rollout.
+Reward.
+At the end of each rollout, the training reward is the fraction of task-specific checks passed. For
+example, passing 3 of 4 checks earns 0.75 but does not count as success in evaluation. We also score rollouts
+that exhaust interaction or context budgets, with no extra penalty.
+A.2
+RL Configurations and Search Spaces
+Within each comparison, all methods use the same configuration before initial mutation. The initial values
+in the tables below are launch values, identical for every member and seed. PBPT applies an initial mutation
+to 5 of its 8 members in the main experiments and to 6 of 8 in the suboptimal-configuration experiment.
+The initial mutation uses the same mutation probability and scaling range as later mutations. Independent
+RLVR and PBPT without mutation do not apply an initial mutation.
+A.2.1
+Main Experiments
+Shared settings.
+Tables 2 and 3 give the initial configurations and PBPT search ranges for the reasoning
+and agentic tool-use benchmarks, respectively.
+PBPT uses pmut = 0.2 and numeric scaling factors µ ∼
+Uniform[1.1, 1.5]. Section A.3 describes the mutation operator.
+18
+
+
+Table 2 Initial RL configurations and PBPT search ranges for the reasoning benchmarks.
+Values precede initial
+mutation, “fixed” means not mutated, and “—” denotes inapplicable settings.
+Enigmata (4B)
+Nemotron (4B)
+Hyperparameter
+Initial value
+Search range
+Initial value
+Search range
+Optimization
+Learning rate
+5 × 10−5
+[10−8, 10−3]
+5 × 10−5
+[10−8, 10−3]
+Weight decay
+0.01
+[10−5, 0.02]
+0.01
+[10−5, 0.02]
+RL core
+RL objective
+GSPO
+{RLOO, GSPO}
+GSPO
+{RLOO, GSPO}
+Epochs per iteration
+2
+[1, 4]
+2
+[1, 4]
+Rollouts per scenario
+8
+[3, 16]
+8
+[3, 16]
+Scenarios per iteration
+40
+[8, 96]
+40
+[8, 96]
+Minibatch size
+64
+[8, 256]
+64
+[8, 256]
+Max gradient norm
+0.1
+[10−6, 1]
+0.1
+[10−6, 1]
+Trust region
+Lower clipping parameter ϵlow
+3 × 10−4
+[2 × 10−4, 0.01]
+3 × 10−4
+[2 × 10−4, 0.01]
+Upper clipping parameter ϵhigh
+4 × 10−4
+[2 × 10−4, 0.01]
+4 × 10−4
+[2 × 10−4, 0.01]
+Truncated importance sampling c
+2
+[1, 10]
+2
+[1, 10]
+Clip log-prob grads at −ϵ
+on
+{on, off}
+on
+{on, off}
+Entropy
+REPO-R rescaling
+off
+{on, off}
+off
+{on, off}
+REPO-R βmax
+0.05
+[0.01, 0.2]
+0.05
+[0.01, 0.2]
+Rollout sampling
+Non-zero-advantage fraction
+0.25
+[0.1, 0.5]
+0.25
+[0.1, 0.5]
+Rollouts fraction
+0.9
+[0.1, 0.99]
+0.9
+[0.1, 0.99]
+Rollouts-per-scenario fraction
+0.66
+[0.1, 0.99]
+0.66
+[0.1, 0.99]
+Scenario replay
+Scenario replay
+off
+fixed
+on
+{on, off}
+Replay fraction
+—
+—
+0.3
+[0.05, 0.9]
+Replay max fail streak
+—
+—
+5
+[2, 20]
+Evaluation
+Evaluation temperature
+0.6
+[0.05, 0.75]
+0.6
+[0.05, 0.75]
+Concurrency
+Training scenario runners
+80
+[20, 200]
+80
+fixed
+Evaluation scenario runners
+200
+[50, 400]
+200
+fixed
+Generation budget
+Maximum training sequence length
+48,000
+fixed
+48,000
+fixed
+Maximum generated tokens
+24,576
+fixed
+32,768
+fixed
+Task curriculum
+Per-family sampling weight
+1.0 (unset)
+[0.05, 20]
+—
+—
+Benchmark-specificsettings.
+Enigmata disables scenario replay and includes 35 mutable task-family sampling
+weights and 2 mutable scenario-runner counts. The other benchmarks initially enable scenario replay and do
+not mutate task-family weights or scenario-runner counts.
+Fixed RL settings.
+All experiments use AdamW with (β1, β2) = (0.9, 0.95) and ϵ = 10−15. The learning rate is
+constant between PBPT actions, without warm-up or decay. Training uses bfloat16 and LoRA adapters with
+rank 8, scaling factor 16, and no dropout on all attention, feed-forward, and linear-attention projections. We
+clip gradients to the configured maximum norm. Advantages use a leave-one-out baseline without normaliza-
+tion. There is no Kullback–Leibler (KL) penalty and no entropy bonus. Under GSPO, each iteration runs
+the configured number of epochs over minibatches, with sequence-level clipping to [1 −ϵlow, 1 + ϵhigh]. Under
+RLOO, training is strictly on-policy with a single epoch, a single optimizer step, and no GSPO clipping. In
+that case, the stored epoch count, minibatch size, and clipping bounds have no effect. Truncated importance
+sampling, used under both objectives, corrects for numerical differences between the vLLM sampler and
+the trainer. Let pψ denote the token probabilities reported by the vLLM sampler, and let pθold denote the
+19
+
+
+Table 3 Initial RL configurations and PBPT search ranges for the agentic tool-use benchmarks. Values precede initial
+mutation, and “fixed” means not mutated.
+Gaia2 (9B)
+AppWorld (4B)
+Hyperparameter
+Initial value
+Search range
+Initial value
+Search range
+Optimization
+Learning rate
+5 × 10−5
+[10−8, 10−3]
+5 × 10−5
+[10−8, 10−3]
+Weight decay
+0.01
+[10−5, 0.02]
+0.01
+[10−5, 0.02]
+RL core
+RL objective
+GSPO
+{RLOO, GSPO}
+GSPO
+{RLOO, GSPO}
+Epochs per iteration
+2
+[1, 4]
+2
+[1, 4]
+Rollouts per scenario
+6
+[3, 16]
+6
+[3, 16]
+Scenarios per iteration
+32
+[8, 96]
+64
+[8, 96]
+Minibatch size
+64
+[8, 256]
+128
+[8, 256]
+Max gradient norm
+0.1
+[10−6, 1]
+0.1
+[10−6, 1]
+Trust region
+Lower clipping parameter ϵlow
+3 × 10−4
+[2 × 10−4, 0.01]
+3 × 10−4
+[2 × 10−4, 0.01]
+Upper clipping parameter ϵhigh
+4 × 10−4
+[2 × 10−4, 0.01]
+4 × 10−4
+[2 × 10−4, 0.01]
+Truncated importance sampling c
+2
+[1, 10]
+2
+[1, 10]
+Clip log-prob grads at −ϵ
+on
+{on, off}
+on
+{on, off}
+Entropy
+REPO-R rescaling
+off
+{on, off}
+off
+{on, off}
+REPO-R βmax
+0.05
+[0.01, 0.2]
+0.05
+[0.01, 0.2]
+Rollout sampling
+Non-zero-advantage fraction
+0.25
+[0.1, 0.5]
+0.25
+[0.1, 0.5]
+Rollouts fraction
+0.9
+[0.1, 0.99]
+0.9
+[0.1, 0.99]
+Rollouts-per-scenario fraction
+0.66
+[0.1, 0.99]
+0.66
+[0.1, 0.99]
+Scenario replay
+Scenario replay
+on
+{on, off}
+on
+{on, off}
+Replay fraction
+0.3
+[0.05, 0.9]
+0.3
+[0.05, 0.9]
+Replay max fail streak
+5
+[2, 20]
+5
+[2, 20]
+Evaluation
+Evaluation temperature
+0.5
+[0.1, 0.75]
+0.1
+[0.05, 0.75]
+Concurrency
+Training scenario runners
+16
+fixed
+24
+fixed
+Evaluation scenario runners
+36
+fixed
+64
+fixed
+Generation budget
+Maximum training sequence length
+80,000
+fixed
+65,536
+[48,000, 65,536]
+Maximum generated tokens
+6,000
+[4,000, 10,000]
+8,192
+[4,000, 9,000]
+probabilities recomputed by the trainer with its parameters at the start of the iteration. We multiply each
+output token xt’s loss term by the fixed weight min{pθold(xt | c, x<t)/pψ(xt | c, x<t), c}. GSPO computes its
+sequence-level importance ratio relative to pθold rather than pψ. Nemotron uses fully sharded data parallelism
+across 4 GPUs, and updates exclude rollouts with absolute advantage below 0.01. Nemotron aborts iterations
+with absolute estimated KL divergence above 20. Nemotron uses no frequency penalty and a replay buffer
+of up to 20,000 scenarios.
+Implementation-specific parameters.
+The REPO-R entropy regularizer (Petrenko et al., 2026) replaces each
+rollout’s leave-one-out advantage A with a per-token advantage that depends on the detached token log-
+probability log pt. If A > 0, then At = max{0, A(1−β log pt)}, and if A < 0, then At = min{0, A(1+β log pt)}.
+Starting from β = 10−3, the regularizer doubles or halves β once per iteration to steer the estimated token
+entropy toward its value at iteration 0. Its sign changes when |β| falls below 10−4, and |β| ≤βmax. βmax has
+no effect while REPO-R is off.
+Log-probability gradient clipping stops gradients through token log-probabilities of at least −ϵ, where ϵ is the
+float32 machine epsilon. This works around numerical issues for near-certain tokens.
+20
+
+
+The rollout collection target, rollouts, equals scenarios per iteration times rollouts per scenario. A scenario’s
+group is eligible for collection once at least max{2, round(frps ·rollouts per scenario)} of its rollouts complete,
+where frps is the rollouts-per-scenario fraction. Collection stops once eligible groups contain at least fr·rollouts
+completed rollouts, where fr is the rollouts fraction. At least fnz · rollouts of these must come from groups
+with non-zero advantage, where fnz is the non-zero-advantage fraction. The collector then cancels unfinished
+rollouts. Each completed group with zero advantages triggers sampling of a replacement scenario, up to
+10 · rollouts collected rollouts. Updates exclude zero-advantage rollouts.
+Scenario replay stores task instances whose last group contains both successful and failed rollouts. Each
+scenario draw comes from the buffer with probability equal to the replay fraction.
+Instances leave after
+a fully successful group or the maximum failure streak, measured in consecutive fully failed groups. On
+AppWorld, a rollout counts as solved only if all checks pass.
+The scenario-runner counts are the numbers of concurrent rollout workers. For training, the count is per
+learner process, with 4 processes per learner. For evaluation, it is the total count. All workers share the
+learner’s vLLM servers.
+Enigmata uses task-family sampling weights wf to draw family f with probability wf/ P
+g wg, then samples
+an instance uniformly within that family. Setting all weights to 1 samples families uniformly, not individual
+instances.
+A.2.2
+Adaptation from Suboptimal RL Configurations
+Table 4 gives the suboptimal initial configuration used in Sections 5.2 and 5.3.
+We choose these values
+manually within PBPT’s search ranges to represent plausible choices before careful hyperparameter tuning.
+All methods start from this configuration, and only PBPT applies an initial mutation as described above. For
+these experiments, PBPT uses pmut = 0.3 and numeric scaling factors µ ∼Uniform[1.1, 2.5]. PBPT without
+mutation uses the same selection rule but no mutation during training. All other population-decision settings
+match the main experiments (Section A.3).
+21
+
+
+Table 4 Initial RL configuration and PBPT search ranges for the suboptimal-configuration experiments on Enigmata
+in Sections 5.2 and 5.3. The context limit (48,000 tokens) and generation limit (24,576 tokens) are fixed. “Final”
+summarizes the PBPT population at the end of training. For numeric hyperparameters, it gives the median over the
+values recorded during each member’s last 100 training iterations, pooled across the 8 members. For Boolean settings,
+it gives the number of members ending with the setting on. “Mixed” indicates that members ended with different
+RL objectives (6 RLOO, 2 GSPO). Under RLOO, the epoch count, minibatch size, and clipping bounds are inactive.
+The per-family weights give the median and the 10th–90th percentiles over the final weights of all 35 families and 8
+members.
+Hyperparameter
+Initial value
+Search range
+Final
+Optimization
+Learning rate
+10−4
+[10−8, 10−3]
+2.7 × 10−5
+Weight decay
+2.5 × 10−3
+[10−5, 0.02]
+3.2 × 10−3
+RL core
+RL objective
+GSPO
+{RLOO, GSPO}
+mixed
+Epochs per iteration
+4
+[1, 4]
+3
+Rollouts per scenario
+4
+[3, 16]
+10
+Scenarios per iteration
+48
+[8, 96]
+40
+Minibatch size
+24
+[8, 256]
+80
+Max gradient norm
+0.5
+[10−6, 1]
+0.223
+Trust region
+Lower clipping parameter ϵlow
+2 × 10−3
+[2 × 10−4, 0.01]
+1.5 × 10−3
+Upper clipping parameter ϵhigh
+2 × 10−3
+[2 × 10−4, 0.01]
+4.2 × 10−3
+Truncated importance sampling c
+6
+[1, 10]
+1.28
+Clip log-prob grads at −ϵ
+on
+{on, off}
+2/8 on
+Entropy
+REPO-R rescaling
+off
+{on, off}
+4/8 on
+REPO-R βmax
+0.05
+[0.01, 0.2]
+0.196
+Rollout sampling
+Non-zero-advantage fraction
+0.12
+[0.1, 0.5]
+0.149
+Rollouts fraction
+0.98
+[0.1, 0.99]
+0.985
+Rollouts-per-scenario fraction
+0.85
+[0.1, 0.99]
+0.26
+Evaluation
+Evaluation temperature
+0.1
+[0.05, 0.75]
+0.0574
+Concurrency
+Training scenario runners
+30
+[20, 200]
+30
+Evaluation scenario runners
+200
+[50, 400]
+184
+Task curriculum
+Per-family sampling weight (35 families)
+1.0 (unset)
+[0.05, 20]
+1.26 [0.14, 5.28]
+22
+
+
+Algorithm 2. PBPT Decision, Crossover, and Mutation Operators
+1: function Decide(i, C, S)
+2:
+if local progress or peer evidence is insufficient then
+3:
+return (keep, ∅)
+4:
+W ←top⌈0.3|C|⌉(C)
+▷Winner set (top 30%)
+5:
+L ←bottom⌈0.25|C|⌉(C)
+▷Loser set (bottom 25%)
+6:
+if fitnessi ≥minCj∈W fitnessj then
+▷Continue training all winners
+7:
+return (keep, ∅)
+8:
+if Ci ∈L then
+9:
+best ←maxCj∈C fitnessj
+10:
+spread ←StdCj∈C (fitnessj)
+11:
+τsel ←max {spread, 0.05 |best|}
+▷Selection threshold
+12:
+τmut ←max {0.1spread, 0.02 |best|}
+▷Mutation threshold
+13:
+if best −fitnessi > τsel then
+▷Large fitness gap: select donor and mutate
+14:
+D ←W ∪top10
+n
+Sj,ˆk ∈S \ W
+ fitnessj,ˆk ≥best, timej,ˆk ≤timei
+o
+15:
+donor ∼Uniform (D)
+16:
+return (replace, donor)
+17:
+else if best −fitnessi > τmut then
+▷Moderate fitness gap: mutate only
+18:
+return (perturb, ∅)
+19:
+return (keep, ∅)
+20: function Crossover(h, hdonor)
+21:
+for hyperparameter hq ∈h do
+22:
+hq ∼Uniform ({hq, hdonor,q})
+23: function Mutate(h)
+24:
+for mutable hyperparameter hq ∈h do
+25:
+if r ∼Uniform[0, 1] < pmut then
+▷With probability pmut
+26:
+µ ∼Uniform[µmin, µmax] and s ∼Uniform ({−1, +1})
+27:
+if Hq ⊆[0, 1] then
+28:
+hq ←hq · µs if hq ≤0.5, else 1 −(1 −hq) · µs
+29:
+hq ←clip
+ hq, Hmin
+q
+, Hmax
+q
+
+▷Clip to Hq
+30:
+else if hq is numeric then
+31:
+hq ←clip
+ hq · µs, Hmin
+q
+, Hmax
+q
+
+▷Clip to Hq (round if integer)
+32:
+else
+▷Boolean or categorical
+33:
+hq ∼Uniform (Hq \ {hq})
+A.3
+PBPT Implementation Details
+Unless stated otherwise, these settings apply to all benchmarks and experiments. Algorithm 2 gives the
+decision, crossover, and mutation operators used in Algorithm 1. Here topm and bottomm return up to m
+highest- and lowest-fitness records in a set (with at least 1 when non-empty), and Std denotes the standard
+deviation of fitnesses in C.
+Clocks.
+Each member has two clocks. The runner process time (timei,k in Section 4) includes training,
+evaluation, and restarts but pauses while the job is suspended. It determines compute eligibility, the warm-
+up and cooldown intervals, and the per-member budget in Algorithm 1. The training time accumulates
+only the wall-clock time of training iterations (rollout collection and policy updates) and is the x-axis of the
+experimental figures. Selection preserves the recipient’s clocks and iteration counter. Iteration-based checks
+use the evaluated checkpoint’s training-iteration index.
+23
+
+
+Peer comparisons.
+A new validation evaluation triggers a population decision for member i. For each peer
+j, member i selects the most recent record Sj,ˆk ∈S with timej,ˆk ≤timei,k, as described in Section 4. Each
+record also stores a wall-clock publication timestamp for recency checks. Member i excludes peer j from Ci,k
+if timej,ˆk lags timei,k by more than 2 hours and peer j published Sj,ˆk more than 2 hours ago in wall-clock
+time.
+Decision eligibility.
+For a population of n members, selection and mutation require |Ci,k| ≥⌊n/2⌋(including
+member i’s own record), at least 30 minutes of runner process time, and an evaluated checkpoint from training
+iteration 3 or later. After replace or a mutation that changes hi, further selection or mutation requires a
+cooldown of at least 40 more minutes of runner process time and 2 more training iterations (1 on Gaia2).
+Initial mutation also starts this cooldown, so initially mutated members become eligible no earlier than 40
+minutes, compared with 30 minutes for the others. Mutations that leave hi unchanged do not restart the
+cooldown.
+Population decisions.
+With all 8 members represented in C, the winner set W and loser set L in Algorithm 2
+contain 3 and 2 records, respectively (for non-empty C, both sets always contain at least 1 record, and Decide
+returns keep if fitnessi ties with a record in W).
+Donor selection and state transfer.
+Every published record Sj,ˆk remains in S for the whole run. For replace,
+the donor pool D combines the current winner set W ⊆C with up to 10 historical records Sj,ˆk ∈S \ W from
+any member (including i) that satisfy fitnessj,ˆk ≥best and timej,ˆk ≤timei, ordered by descending fitness.
+PBPT samples donor ∼Uniform (D). Recipient i copies the donor’s policy parameters θdonor and optimizer
+state ωdonor, applies Crossover and Mutate in-place to hi, and resumes training as in Algorithm 1.
+After a training or evaluation crash, or after no new evaluation arrives for 2.5 hours (4 hours on Gaia2), the
+runner forces member i to take replace or perturb, outside the rule above.
+Configurationmutation.
+Section A.2 specifies each experiment’s mutation probability pmut and numeric scaling
+bounds µmin and µmax. Mutate perturbs each mutable hyperparameter hq ∈h independently with proba-
+bility pmut. For Boolean and categorical hyperparameters (including the RL objective in {RLOO, GSPO}),
+Mutate samples hq ∼Uniform (Hq \ {hq}).
+For a numeric hyperparameter hq, Mutate samples µ ∼
+Uniform[µmin, µmax] and s ∼Uniform ({−1, +1}), scales hq by µs, and clips the result to
+
+Hmin
+q
+, Hmax
+q
+
+. For
+numeric hyperparameters with Hq ⊆[0, 1], Mutate instead scales the distance to the nearer boundary, set-
+ting hq ←hq ·µs if hq ≤0.5 and hq ←1−(1 −hq)·µs otherwise, before clipping to
+
+Hmin
+q
+, Hmax
+q
+
+. If clipping
+leaves hq unchanged because it already sat at a bound, Mutate applies the opposite sign −s to the original
+value and clips again.
+For integer hyperparameters, Mutate rounds the scaled value and then rounds up to the parameter’s required
+multiple before clipping. The multiple is the number of learning GPUs (4) for scenarios per iteration and
+minibatch size, 10 for the Gaia2 and AppWorld generation limits, and 1 otherwise. If rounding returns the
+original value, Mutate adds or subtracts one step of the multiple in direction s before clipping, ensuring
+that a selected integer always changes.
+An unset per-family sampling weight defaults to 1.0; when first selected for mutation, Mutate initializes
+it at 1.0 and perturbs it in the same draw. Finally, if a mutation would invert the GSPO clipping bounds
+(ϵlow > ϵhigh), Mutate sets ϵhigh ←ϵlow.
+24
+
+
+A.4
+Hyperparameter Visualization
+The hyperparameter maps in Figures 6c and 9 use manually constructed axes inspired by low-dimensional
+embedding methods such as t-SNE while preserving interpretability. We project each configuration explored
+by PBPT onto two directions in hyperparameter space defined by the weights in Table 5. Specifically, we
+apply a log10 transform to each strictly positive numeric hyperparameter, standardize each hyperparameter
+across all configurations in the run, and compute each axis as the weighted mean of the standardized values
+normalized by the sum of absolute weights.
+Positive weights move a configuration toward either larger
+optimization steps or more precise, computationally expensive gradient estimates. We omit weight decay and
+evaluation settings (zero weight), as they do not directly affect either axis.
+Table 5 Axis weights for the hyperparameter maps in Figures 6c and 9.
+Hyperparameter
+Step size
+Gradient
+Learning rate
++1.00
+—
+Epochs per iteration
++0.60
+—
+Rollouts per scenario
+—
++0.80
+Scenarios per iteration
+—
++1.00
+Parallel scenario runners
++0.15
+—
+Minibatch size
+−0.60
++0.60
+Max gradient norm
++0.70
+—
+Lower clipping parameter ϵlow
++0.35
+—
+Upper clipping parameter ϵhigh
++0.35
+—
+Truncated importance sampling c
++0.30
+−0.40
+Clip log-prob grads at −ϵ
+−0.30
+—
+REPO-R rescaling
+−0.15
+—
+REPO-R βmax
+−0.15
+—
+Non-zero-advantage fraction
+—
++0.50
+Rollouts fraction
+—
++0.25
+Rollouts-per-scenario fraction
+—
++0.25
+25
+
+
+B
+Additional Results
+B.1
+Scaling the Population
+This section studies how PBPT behaves with a larger population of 16 members and analyzes how the
+population’s hyperparameters and training behavior evolve over the course of a run. Table 6 compares 16
+members with the 8-member run from Table 1. The two runs differ only in population size. The larger
+population reaches higher accuracy and explores roughly 1.8× as many configurations.
+Table 6 PBPT with 8 and 16 members on Enigmata. Best val. and test are the highest single evaluations (%) of any
+member within 66 hours. Counts cover the full runs, with events summed over members. We deduplicate configurations
+across members, excluding task-mixture weights and evaluation-only settings. Selection events correspond to replace
+actions.
+Members
+Best
+val.
+∆
+Best
+test
+∆
+Distinct
+configs
+Mutation
+events
+Selection
+events
+8
+80.35
+–
+79.36
+–
+205
+204
+82
+16
+82.10 +1.75
+80.96
++1.60
+363
+388
+180
+Figure 8 shows the population’s training behavior. Output length drops quickly from the base model and
+plateaus, after which accuracy gains track falling policy entropy (Spearman ρ = −0.71).
+8
+10
+12
+14
+16
+18
+20
+mean output length (103 tokens)
+0.4
+0.5
+0.6
+0.7
+0.8
+fitness (validation split avg. score)
+0.18
+0.24
+0.30
+0.36
+0.42
+0.48
+0.54
+policy token entropy
+Figure 8 Trajectories of the 16-member population on Enigmata, colored by policy token entropy. The outlined line is
+the ancestry of the best checkpoint, followed through selection events.
+26
+
+
+Figure 9 shows the configurations explored by the 16-member population, analogously to Figure 6c, using
+the axes in Section A.4.
+small  ←  step size  →  big
+noisy  ←  gradient  →  precise
+initial config
+best config
+loss → RLOO; tasks per iteration ⇈
+rollouts per task ⇊; learning rate ⇊
+loss → GSPO; tasks per iteration ⇈
+a:
+b:
+c:
+0.68
+0.75
+0.82
+fitness
+Figure 9 Configurations explored by the 16-member population, colored by best fitness. The line traces the ancestry
+of the best configuration, with letters marking its notable mutations.
+27
+
+
+B.2
+Nemotron with Qwen3.5-9B
+Setup.
+We repeat the Nemotron comparison with Qwen3.5-9B to evaluate PBPT with a larger model on
+the same benchmark. Only the base model changes relative to the 4B comparison. Section A.1.2 describes
+the data splits, verifiers, rewards, and evaluation protocol, and Table 2 gives the initial RL configuration and
+PBPT search space. Both methods use 8 learners, each running on 4 B200 GPUs. PBPT uses the same initial
+mutation and mutation settings as the main experiments. We evaluate the base model separately without
+an adapter.
+0
+20
+40
+60
+0.3
+0.4
+0.5
+0.6
+0.7
+Accuracy
+Nemotron validation (9B)
+0
+20
+40
+60
+0.3
+0.4
+0.5
+0.6
+0.7
+Nemotron test (9B)
+Training time (hours)
+PBPT
+RLVR
+Figure 10 Comparison of PBPT and independent RLVR on Nemotron with Qwen3.5-9B. The x-axis shows accumulated
+training time per learner, and the y-axis shows accuracy. Scatter points show subsampled evaluation results, and solid
+lines show smoothed population means, following the procedure in Section A.1. The shared point at zero training
+time reports a separate evaluation of the base model. PBPT achieves higher mean validation and test accuracy than
+independent RLVR.
+Results.
+As shown in Figure 10, PBPT maintains higher mean validation and test accuracy through the later
+stages of training. Table 7 summarizes test performance using the final-20% averaging window of Table 1. We
+first average each learner’s evaluations within this window and then give all 8 learners equal weight. PBPT
+produces a stronger population with less variation across members. Its advantage also holds for learners with
+the highest and lowest validation means.
+Table 7 Nemotron test accuracy (%) with Qwen3.5-9B, averaged over evaluations in the final 20% of the training
+budget. Avg. test reports the mean and standard deviation across the 8 learners’ test means. Best-val. test and
+Worst-val. test report the test means of the learners with the highest and lowest validation means, respectively. Bold
+marks the highest accuracy in each column.
+Method
+Avg. test
+Best-val. test
+Worst-val. test
+RLVR
+55.0 ± 3.4
+59.4
+48.6
+PBPT
+63.8 ± 0.6
+64.1
+64.0
+28
+
+
+B.3
+Additional Performance Comparisons
+We conduct additional experiments to distinguish the effects of initial configuration diversity, population
+decisions during training, and inference settings, and to assess consistency across independent runs.
+All
+comparisons use Qwen3.5-4B with 8 learners per method, each allocated 4 B200 GPUs and a 66-hour training
+budget. The data splits, rewards, and human-tuned initial RL configurations follow Sections A.1 and A.2.
+The original PBPT and RLVR results are those reported in Section 5.1. We use the protocol of Table 1,
+averaging each learner’s actual validation and test evaluations over the final 20% of the budget, from 52.8 to
+66 hours. Avg. test gives equal weight to the 8 learners’ test means, while Best-val. test and Worst-val. test
+report the test means of the learners with the highest and lowest validation means. AppWorld’s normal and
+challenge test sets are reported separately, using the same validation ranking.
+Initial configuration diversity.
+We compare full PBPT with an initial-mutation-only variant on Enigmata,
+Nemotron, and AppWorld. The variant starts from exactly the same configuration set as full PBPT, in-
+cluding the initial mutations applied to 5 of the 8 learners. Each learner then trains independently without
+further mutation or training-state transfer. This also provides a random-search baseline that samples config-
+urations around the human-tuned starting point and trains each for the full budget. As shown in Table 8, full
+PBPT outperforms this variant across all three benchmarks and all three reported measures. These results
+show the benefit of population decisions during training.
+Table 8 Test performance (%) of independent RLVR, initial-mutation-only PBPT, and full PBPT. The two PBPT
+variants start from identical configuration sets, while RLVR starts from the human-tuned configuration without initial
+mutation. All statistics use the final-20% averaging protocol of Table 1. Bold marks the highest value in each column
+within each benchmark.
+Benchmark
+Method
+Avg. test
+Best-val. test
+Worst-val. test
+Enigmata
+RLVR
+75.40
+78.00
+73.03
+PBPT (init. mut. only)
+75.82
+77.43
+70.86
+PBPT (full)
+77.59
+78.12
+77.03
+Nemotron
+RLVR
+49.28
+56.81
+44.48
+PBPT (init. mut. only)
+45.89
+60.01
+36.69
+PBPT (full)
+60.57
+62.03
+60.85
+AppWorld (normal)
+RLVR
+76.99
+78.47
+65.08
+PBPT (init. mut. only)
+75.61
+72.77
+66.67
+PBPT (full)
+84.73
+86.90
+80.44
+AppWorld (challenge)
+RLVR
+56.83
+68.35
+42.09
+PBPT (init. mut. only)
+52.69
+51.14
+47.91
+PBPT (full)
+63.18
+64.24
+67.15
+29
+
+
+Online mutation without state transfer.
+On Nemotron, we evaluate an online-mutation-only variant in which
+all learners start from the unmutated human-tuned configuration in Table 2. It uses PBPT’s fitness-based
+mutation rule from Section A.3, but learners never inherit another member’s weights, optimizer state, or
+hyperparameters. Table 9 shows that this variant falls behind full PBPT in all three measures. Together
+with the state-transfer-only ablation in Section 5.3, these results support combining mutation and state
+transfer.
+Table 9 Additional Nemotron comparisons with Qwen3.5-4B. Test accuracy (%) follows the final-20% averaging proto-
+col of Table 1. The independent rerun changes the random seed, and fixed inference disables temperature mutation.
+Bold marks the highest value in each column.
+Method
+Avg. test
+Best-val. test
+Worst-val. test
+RLVR
+49.28
+56.81
+44.48
+PBPT (original)
+60.57
+62.03
+60.85
+PBPT (online mut. only)
+52.19
+57.00
+38.57
+PBPT (rerun)
+59.76
+60.06
+59.35
+PBPT (fixed inference)
+58.60
+59.41
+58.15
+Independent repetition.
+We repeat the complete Nemotron PBPT experiment in Section 5.1 with a different
+random seed. The rerun uses the same initial RL configuration, initial mutation procedure, and subsequent
+population decision rules.
+The two runs achieve similar performance in Table 9, providing evidence of
+consistency across independent populations.
+Fixed inference temperature.
+We rerun PBPT on Nemotron with the evaluation temperature fixed at 0.6,
+keeping the remaining search space unchanged. The temperature is excluded from both initial and online
+mutation, while selection and mutation of the remaining hyperparameters follow Section A.3 and Table 2.
+As in all comparisons, PBPT and independent RLVR have the same limit on the total number of tokens
+generated per task.
+Table 9 shows that PBPT outperforms independent RLVR with a fixed evaluation
+temperature.
+30
+
+
+AppWorld ablations.
+We also evaluate the online-mutation-only and fixed-inference variants on AppWorld,
+using the same resources and final-20% averaging protocol as the comparisons above. The online-mutation-
+only variant starts from the unmutated human-tuned configuration in Table 3 and disables training-state
+transfer, retaining only PBPT’s fitness-based mutations for underperforming learners. As shown in Table 10,
+full PBPT outperforms this variant across all three measures on both test splits, consistent with the Nemotron
+results.
+For the fixed-inference variant, we fix the evaluation temperature at 0.1 and the per-turn generation limit
+at 8,192 tokens, keeping the remaining search space unchanged. The total evaluation token budget per task
+remains the same as in full PBPT. This variant achieves slightly lower mean test performance than full PBPT
+on both splits, as also observed on Nemotron.
+Table 10 Additional AppWorld comparisons with Qwen3.5-4B. Test performance (%) follows the final-20% averaging
+protocol of Table 1, using the same validation ranking for both test splits. Bold marks the highest value in each
+column within each split.
+Split
+Method
+Avg. test
+Best-val. test
+Worst-val. test
+Test-normal
+PBPT (full)
+84.73
+86.90
+80.44
+PBPT (online mut. only)
+77.77
+81.55
+77.81
+PBPT (fixed inference)
+82.77
+84.05
+81.02
+Test-challenge
+PBPT (full)
+63.18
+64.24
+67.15
+PBPT (online mut. only)
+56.53
+54.00
+64.41
+PBPT (fixed inference)
+60.33
+62.64
+57.47
+31

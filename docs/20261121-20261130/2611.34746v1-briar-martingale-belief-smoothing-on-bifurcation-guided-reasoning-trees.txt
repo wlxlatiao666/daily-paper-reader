@@ -1,0 +1,2930 @@
+BRIAR: Martingale Belief Smoothing on
+Bifurcation-Guided Reasoning Trees
+Tianyi Yang, Haoran Zhang, Yifan Chen, Zixuan Li
+Jilin University
+Abstract
+Reinforcement learning with verifiable rewards
+(RLVR) has rapidly advanced long-chain rea-
+soning, yet standard policy optimizers dis-
+tribute rollout compute and gradient credit
+blindly across a trajectory. On hard problems,
+an early misstep derails the remaining trace,
+whereas on solvable problems, the policy keeps
+generating redundant verification long after the
+answer is already determined. We trace both
+pathologies to a single structural fact: under an
+on-policy verifier, the true prefix pass proba-
+bility V π(u) along a reasoning trace forms a
+[0, 1]-bounded Doob martingale whose learn-
+able credit variance is strictly conserved and
+bounded above by V π(u)(1 −V π(u)), vanish-
+ing at both the derailed (V π →0) and absorbed
+(V π →1) boundaries. We introduce BRIAR
+(Bifurcation-guided Rollout and Inference on
+Adaptive Reasoning trees), a tree-structured
+RLVR framework built directly around this
+martingale geometry. First, BRIAR expands
+discourse-aligned reasoning trees along an
+upper-confidence outcome-bifurcation frontier,
+steering rollouts away from absorbed rumina-
+tion and toward unresolved decision points.
+Second, it models latent node values with
+boundary-scaled heteroscedastic edge vari-
+ances and computes exact global posteriors in
+linear O(|V |) time via two-pass Rauch–Tung–
+Striebel (RTS) tree belief smoothing, eliminat-
+ing O(m3) matrix inversions while gating out
+spurious boundary noise. Third, BRIAR detects
+minimal absorbed frontier nodes and applies
+zero-sum log-length centered suffix advantages
+strictly post-absorption, leaving pre-absorption
+derivations provably invariant.
+Across four
+backbones from 1.7B to 8B and five reasoning
+benchmarks, BRIAR improves average accu-
+racy over DAPO by up to +4.4 points while
+cutting response length by up to 28.7% and
+reaching DAPO’s AIME24 accuracy in 2.5×
+fewer GPU-hours.
+1
+Introduction
+Reinforcement learning with verifiable rewards
+(RLVR) turns deterministic final-answer checkers
+into an effective training signal for mathematical
+and scientific reasoning (Shao et al., 2024; Guo
+et al., 2025; Yu et al., 2025; Liu et al., 2025a,b). Yet
+as reasoning traces stretch to thousands of tokens,
+trajectory-level policy optimization hits a dual bot-
+tleneck: where to invest rollout compute during
+exploration and how to assign credit to intermedi-
+ate decisions (Sun et al., 2025; Li et al., 2026; He
+et al., 2026). On difficult problems, early errors
+lock the chain into flawed premises that subsequent
+self-reflection rarely rescues (Kang et al., 2025; Li
+et al., 2026). On tractable problems, models fre-
+quently settle on the right solution well before the
+end of generation and spend the remainder on re-
+dundant self-checks—so-called overthinking (Yang
+et al., 2025; Liu and Wang, 2025; Srivastava et al.,
+2025; Huang et al., 2026). Applying a global length
+penalty fails to resolve this trade-off because it in-
+discriminately clips essential pre-solution reason-
+ing alongside post-solution filler (Li et al., 2026;
+Little, 2026).
+Recent work attacks credit granularity from two
+directions. Post-hoc linear credit methods redis-
+tribute terminal rewards along complete sampled
+chains using Monte Carlo rollouts, statistical to-
+ken association, advantage reshaping, or genera-
+tive critiques (Kazemnejad et al., 2025; Sun et al.,
+2025; Xie et al., 2025; Li et al., 2026; Yang et al.,
+2026; Huang et al., 2026). Because they act only
+after full linear traces are generated, they cannot
+redirect sampling compute away from dead ends
+or redundant suffixes. A second line builds on-
+policy reasoning trees during rollout (Guo et al.,
+2025; Yang et al., 2025; Hou et al., 2025; Wang
+et al., 2025; Parascandolo et al., 2026; Yu et al.,
+2026). However, existing tree RLVR methods rely
+on fixed token intervals or lexical token entropy to
+1
+arXiv:2611.34746v1  [cs.LG]  25 Nov 2026
+
+
+0.00
+0.25
+0.50
+0.75
+1.00
+prefix pass probability Vπ(u)
+0.00
+0.10
+0.20
+0.25
+step credit variance
+bifurcation band
+derailed
+absorbed
+(a) Credit vanishes at boundaries
+Martingale bound V(1−V)
+Empirical Var(Vv ∣u)
+[0, 0.15)
+derail
+[0.15, 0.5)
+hard mix
+[0.5, 0.85)
+easy mix
+[0.85, 1]
+absorb
+0
+15
+30
+45
+branch share (%)
+(b) Where expansions spend compute
+Fixed interval
+Token entropy
+BRIAR (ours)
+0
+10
+20
+30
+token reduction vs. DAPO (%)
+0
+2
+4
+6
+5-bench avg gain (pp)
+DAPO
+(origin)
+Qwen3-1.7B
+(+2.4, -26%)
+Qwen3-4B
+(+4.4, -29%)
+Qwen3-8B
+(+4.2, -28%)
+R1-Distill-7B
+(+3.3, -23%)
+(c) Accuracy–efficiency Pareto
+Figure 1: Martingale geometry of reasoning credit. (a) By martingale credit conservation (Theorem 1), local
+step-credit variance is bounded by the Bhatia–Davis envelope V π(u)(1 −V π(u)) and collapses at both the derailed
+(V π→0) and absorbed (V π→1) boundaries. (b) Token-entropy branching frequently fires on absorbed self-checks
+(V π>0.85), whereas BRIAR directs 85% of expansions into the interior bifurcation band 0.15≤V π<0.85. (c)
+Across four backbones, BRIAR achieves simultaneous accuracy gains and 22.7%–28.7% token reductions relative
+to DAPO.
+choose branch points, and estimate intermediate
+values either via noisy local child averages (Yang
+et al., 2025) or uniform-variance random walks
+that ignore the [0, 1] boundary geometry of binary
+outcomes.
+We show that both exploration and credit es-
+timation become unified once prefix solvability
+is viewed through its exact stochastic structure.
+Along any trajectory under policy πθ, the continua-
+tion pass probability V π(u) = Eπθ[R | qu] ∈[0, 1]
+is a bounded Doob martingale. Martingale orthog-
+onality implies a conservation law (Theorem 1): to-
+tal expected squared step advantage along any trace
+is bounded by V π(nroot)(1 −V π(nroot)) ≤
+1
+4,
+and local step volatility obeys Var(V π(v) | u) ≤
+V π(u)(1 −V π(u)) (Figure 1a). Credit therefore
+lives exclusively inside the interior bifurcation
+band 0 < V π(u) < 1 and vanishes whenever a
+trace becomes absorbed or derailed. Lexical en-
+tropy misses this distinction: models exhibit high
+next-token entropy when phrasing redundant ver-
+ification ("Wait, should I re-check...?") even after
+V π(u) ≈1 (Figure 1b).
+Guided by this principle, we propose BRIAR
+(Bifurcation-guided Rollout and Inference on Adap-
+tive Reasoning trees).
+BRIAR integrates three
+tightly coupled components:
+• Bifurcation-guided frontier rollout (§4.1):
+Rather than branching at fixed intervals or lex-
+ical entropy peaks, BRIAR segments traces at
+natural discourse boundaries and expands an
+upper-confidence outcome-bifurcation frontier
+I(u) = ˜pu(1 −˜pu) + κ√˜νu, focusing 85% of
+expansions on genuinely undecided states.
+• Linear-time martingale belief smoothing
+(§4.2):
+BRIAR assigns boundary-scaled het-
+eroscedastic edge variances σ2
+u→v ∝ˆψ(u) and
+computes exact global linear minimum mean-
+square error (LMMSE) node posteriors ( ˆVu, ˆSu)
+in O(|V |) time via two-pass Rauch–Tung–
+Striebel (RTS) tree belief propagation (Rauch
+et al., 1965), avoiding O(m3) matrix inversions
+while gating out boundary noise.
+• Absorption-certified
+conciseness
+(§4.3):
+BRIAR identifies minimal absorbed frontier
+nodes ( ˆVb −zα
+q
+ˆSb
+≥
+τabs) and applies
+zero-sum log-length centered advantages exclu-
+sively to post-absorption continuations, leaving
+pre-absorption derivations provably untouched.
+Across four backbones (‘Qwen3-1.7B/4B/8B-
+Base‘
+and
+‘DeepSeek-R1-Distill-Qwen-7B‘)
+and five benchmarks (‘MATH-500‘, ‘AIME24‘,
+‘AIME25‘,
+‘OlympiadBench‘,
+and
+‘GPQA-
+Diamond‘), BRIAR delivers consistent Pareto gains
+(Figure 1c): on ‘Qwen3-4B-Base‘, it outperforms
+DAPO by +4.4 points on average, surpasses
+TreeRL by +2.1 points, cuts response length by
+28.7%, boosts conditional error-recovery rate by
+4.1×, and matches DAPO’s AIME24 accuracy in
+2.5× fewer GPU-hours.
+2
+Related Work
+Credit
+assignment
+along
+linear
+RLVR
+traces.
+Trajectory-level RLVR methods such
+as GRPO (Shao et al., 2024), Dr. GRPO (Liu
+et al., 2025a), DAPO (Yu et al., 2025), and
+T1 (Hou et al., 2025) broadcast one terminal scalar
+across all tokens, while curriculum selectors such
+2
+
+
+as VCRL (Jiang et al., 2025) and PPPO (Sun
+et al., 2026) prioritize prompts or prefixes at the
+batch level.
+To localize credit within a trace,
+VinePPO (Kazemnejad et al., 2025) draws Monte
+Carlo rollouts from step boundaries, KTAE (Sun
+et al., 2025) and OAR (Li et al., 2026) measure
+token–outcome sensitivity, CAPO (Xie et al.,
+2025) and ARBOR (Li et al., 2026) track step
+critiques or reasoning state transitions, and recent
+advantage-shaping
+methods
+reweight
+tokens
+by counterfactual sensitivity, surprisal, entropy
+quadrants, or self-proposed interventions (Luo
+et al., 2026; He et al., 2026; Huang et al., 2026;
+Yang et al., 2026; Li et al., 2026; Pan et al., 2026;
+Yu et al., 2026; Shen et al., 2026; Tsui et al.,
+2026). All of these methods operate post hoc on
+already-sampled chains, whereas BRIAR shapes
+the rollout tree itself during generation.
+Tree-structured reasoning RL.
+Tree rollouts
+reuse shared prefixes to expose counterfactual
+branches (Li, 2025; Bahloul and Malberg, 2025;
+Wang et al., 2025; Bu et al., 2025). SPO (Guo
+et al., 2025) partitions traces at fixed token inter-
+vals, TreeRPO (Yang et al., 2025) groups step-level
+siblings with local averages, TreeRL (Hou et al.,
+2025) branches at high-entropy tokens, and newer
+2026 tree variants incorporate amortized search,
+submodular rollout selection, rollout-budget alloca-
+tion, process-informed tree rewards, posterior distil-
+lation, or interactive branching (Hong et al., 2026;
+Hu et al., 2026; Zou et al., 2026; Li et al., 2026; Zou
+et al., 2026; Yu et al., 2026). Unlike fixed-interval
+or lexical-entropy heuristics, BRIAR branches on
+Bayesian outcome bifurcation ˜pu(1 −˜pu) and re-
+places noisy local means and O(m3) covariance
+solves with O(|V |) heteroscedastic RTS smooth-
+ing.
+Mitigating overthinking in reasoning models.
+Reasoning models frequently continue verifying
+after converging on an answer (Yang et al., 2025;
+Liu and Wang, 2025; Srivastava et al., 2025;
+Huang et al., 2026). Trajectory-level length penal-
+ties (Ning et al., 2025) risk harming accuracy
+and CoT monitorability (Little, 2026); recent al-
+ternatives use stepwise penalization, difficulty-
+differentiated length redistribution, best-first search
+over shortest correct paths, rollout editing, draft-
+thinking, advantage shaping, or decoding-space
+masking (Parascandolo et al., 2026; Xu et al., 2026;
+Li et al., 2026; Cao et al., 2026; Xia et al., 2026;
+Wei et al., 2026; Zhu et al., 2026; Liu et al., 2026;
+Jiang et al., 2026). BRIAR localizes conciseness
+strictly past the minimal absorbed frontier via zero-
+sum suffix centering, guaranteeing zero prefix gra-
+dient interference.
+3
+Preliminaries and Martingale Analysis
+Tree-structured RLVR.
+Given prompt x, an au-
+toregressive policy πθ generates a reasoning trace
+y evaluated by a binary verifier R = ˜r(x, y) ∈
+{0, 1}. Organizing multiple shared-prefix rollouts
+for x yields a rooted tree T = (V, E) of maximum
+depth D, where the root nroot holds qnroot = x and
+each directed edge (u, v) ∈E appends one reason-
+ing segment yu→v to form prefix qv = qu ⊕yu→v.
+Let L(u) ⊆L be the sampled descendant leaves of
+u, with mu = |L(u)| and su = P
+ℓ∈L(u) ˜rℓ.
+Martingale credit conservation.
+Define the ex-
+act on-policy continuation value of node u as
+V π(u) = Ey∼πθ(·|qu)[˜r(x, qu ⊕y)] ∈[0, 1], and
+the true step advantage of edge (u, v) as Aπ(u →
+v) = V π(v) −V π(u). By the tower property of
+conditional expectation, along any random root-to-
+leaf path n0 →n1 →· · · →nD, the sequence
+(V π(nd))D
+d=0 is a [0, 1]-bounded Doob martingale
+with V π(nD) = R.
+Theorem 1 (Martingale Credit Conservation). For
+any prompt x, policy πθ, and depth-D segmenta-
+tion:
+1. Orthogonality and total budget: Step advan-
+tages are pairwise orthogonal, E[Aπ(nd →
+nd+1)Aπ(nd′ →nd′+1)] = 0 (d̸ = d′), and
+their total squared energy is strictly conserved:
+D−1
+X
+d=0
+E
+
+Aπ(nd→nd+1)2 | x
+
+= V π(x)
+ 1−V π(x)
+
+≤1
+4.
+(1)
+2. Boundary variance collapse: At every prefix
+u ∈V , conditional step volatility satisfies
+Var
+ V π(v) | u
+
+≤V π(u)
+ 1 −V π(u)
+
+. (2)
+Proof is in Appendix B. Theorem 1 explains why
+heuristic branching and homoscedastic smoothing
+misfire: once V π(u) approaches 0 or 1, no remain-
+ing step can carry genuine credit, yet token entropy
+remains nonzero and homoscedastic edge priors
+keep attributing residual leaf noise to late steps.
+3
+
+
+(1) Bifurcation-Guided Frontier Rollout
+(2) O(|V|) Martingale RTS Smoothing
+(3) Absorption-Certified Update
+resolved
+(prune)
+derailed
+(skip)
+expand
+UCB Bifurcation Priority
+(u) =̃ pu(1−̃pu) + κ√̃νu
+discourse-aligned steps; skip unanimous
+Martingale Heteroscedastic Edge
+σ2
+u →v = σ2
+0̂ ψ(u) (1 + η̂ du →v)
+enforces Var(Vv ∣u) ≤Vu(1−Vu)
+Upward Pass (Leaves → Root)
+αu →c = (1 + σ2
+u →cJ ↑
+c )−1
+pools subtree precisions J ↑
+u = ∑αJ ↑
+c
+Downward RTS Pass (Root → Leaves)̂
+Au →c = Gu →c(̂μ ↑
+c −̂ Vu)
+exact LMMSE in (|V|), zero inversion
+Minimal Absorbed Frontier̂
+Vb −zα√̂Sb ≥τabs
+parent unabsorbed; preserves prefix
+Zero-Sum Suffix Conciseness
+Aabs
+k
+∝̄ ℓb −log Lk, ∑
+k
+Aabs
+k
+= 0
+cuts post-absorption rumination
+Clipped Policy Update
+= edge(̂Au →c) ∪abs(Aabs
+k
+)
+separate normalization; DAPO clip
+Pipeline invariant : rollout compute concentrates on 0 < V < 1; exact (|V|) smoothing assigns edge credit; conciseness acts strictly post-absorption.
+root
+1.0
+mix
+0.0
+abs
+mix
+Figure 2: Overview of BRIAR. (1) Discourse-aligned rollouts expand along a UCB outcome-bifurcation frontier
+I(u), skipping resolved (1.0) and derailed (0.0) subtrees. (2) A two-pass Rauch–Tung–Striebel (RTS) smoother with
+boundary-scaled edge variances σ2
+u→v ∝ˆψ(u) computes exact LMMSE posteriors ( ˆVu, ˆSu) and edge advantages
+ˆAu→c in O(|V |) time. (3) Minimal absorbed frontier nodes (LCB(b) ≥τabs) supply zero-sum log-length centered
+suffix advantages strictly post-absorption.
+4
+BRIAR
+Figure 2 summarizes BRIAR’s three stages per roll-
+out batch.
+4.1
+Bifurcation-Guided Frontier Rollout
+Discourse-aligned
+segmentation.
+Arbitrary
+fixed-token splitting often severs equations or
+mid-sentence reflections.
+Given a continuation
+from qu, we segment it at natural paragraph breaks
+(‘\n\n‘ or step transitions) merged greedily so each
+segment stays within [Lmin, Lmax] tokens (default
+[160, 480]) up to remaining depth D −depth(u).
+UCB outcome-bifurcation frontier.
+We initial-
+ize the tree by sampling M root continuations from
+nroot. If all M outcomes agree (sroot ∈{0, M}),
+the prompt yields zero gradient signal and ter-
+minates immediately. Otherwise, we maintain a
+priority frontier F of unresolved internal nodes
+(0 < su < mu, depth(u) < D). From the Beta-
+Bernoulli posterior Beta(α0 + su, α0 + mu −su)
+(with Jeffreys prior α0=0.5), each node u ∈F
+has smoothed pass rate ˜pu =
+su+α0
+mu+2α0 and pos-
+terior variance ˜νu =
+˜pu(1−˜pu)
+mu+2α0+1.
+At each ex-
+pansion round (up to budget Kexp = D −1 ex-
+pansions), BRIAR pops the node maximizing the
+Upper-Confidence Outcome Bifurcation index:
+I(u) = ˜pu(1 −˜pu) + κ
+p
+˜νu,
+(3)
+where κ > 0 (κ=0.5) balances immediate bi-
+furcation (˜pu(1−˜pu) peaks at 0.5) against under-
+sampled frontier branches. Popping u∗completes
+its children to width B by reusing existing paths,
+samples continuations until each nonterminal child
+holds at least M leaves, updates ancestor counts
+(s, m), and inserts newly unresolved children into
+F. Unlike single-chain selection, a priority fron-
+tier recovers when one child resolves early and
+shifts compute to the most undecided branch (Al-
+gorithm 1 in Appendix C.1).
+4.2
+Exact O(|V |) Martingale Belief
+Smoothing
+Once tree T = (V, E) is built, we estimate latent
+node values V (u) from leaf rewards {˜rℓ}ℓ∈L. Mo-
+tivated by Theorem 1, we replace unit-variance
+random walks with a heteroscedastic martingale
+state-space model:
+V (nroot) ∼(µ0, σ2
+root),
+V (v) = V (u) + εu→v,
+(4)
+where edge increments εu→v are zero-mean, mutu-
+ally uncorrelated, and carry boundary-modulated
+variance
+σ2
+u→v = σ2
+0 ˆψ(u)
+ 1 + η ˆdu→v
+
+,
+ˆψ(u) = ˜pu(1 −˜pu) + ϵψ,
+(5)
+with segment length factor ˆdu→v = |yu→v|/Lavg,
+leaf observation rℓ= V (ℓ) + ξℓof variance λ,
+and µ0 = 0.5.
+Notice that ˆψ(u) directly en-
+codes Eq. (2): edges leaving nearly-absorbed or
+nearly-derailed nodes receive tiny transition vari-
+ance σ2
+0ϵψ, whereas edges leaving unresolved bi-
+furcation nodes receive high transition variance.
+Two-pass RTS tree belief propagation.
+Be-
+cause T is acyclic, the exact LMMSE posterior
+mean ˆVu and posterior variance ˆSu of every node
+4
+
+
+u ∈V can be computed without inverting any co-
+variance matrix via two linear-time sweeps (Rauch
+et al., 1965):
+1. Upward (information) pass (leaves →root):
+Set J↑
+ℓ= λ−1 and h↑
+ℓ= λ−1˜rℓat every leaf
+ℓ∈L. For each internal node u in post-order,
+attenuate each child c ∈Ch(u) across edge
+variance σ2
+u→c and sum:
+αu→c =
+1
+1 + σ2u→cJ↑
+c
+,
+J↑
+u =
+X
+c∈Ch(u)
+αu→cJ↑
+c ,
+h↑
+u =
+X
+c∈Ch(u)
+αu→ch↑
+c.
+(6)
+2. Downward (smoothing) pass (root →leaves):
+Initialize the root posterior ˆSroot = (σ−2
+root +
+J↑
+root)−1 and ˆVroot = ˆSroot(σ−2
+rootµ0 + h↑
+root).
+Then for each edge (u, c) ∈E in pre-order, set
+Gu→c = 1 −αu→c ∈(0, 1) and ˆµ↑
+c = h↑
+c/J↑
+c ,
+yielding
+ˆVc = (1 −Gu→c) ˆVu + Gu→cˆµ↑
+c,
+(7)
+ˆSc = (1 −Gu→c)2 ˆSu + σ2
+u→c(1 −Gu→c).
+(8)
+The smoothed edge advantage for every selected
+outgoing edge (u, c) ∈Esel is immediately
+ˆAu→c = ˆVc −ˆVu = Gu→c
+ ˆµ↑
+c −ˆVu
+
+.
+(9)
+Thus Gu→c acts as an exact Empirical-Bayes
+shrinkage factor: when child c has dense subtree
+evidence (J↑
+c large) and parent u lies inside the bi-
+furcation band ( ˆψ(u) large), Gu→c →1; when u is
+already boundary-locked or c is sparsely sampled,
+Gu→c →0 and noisy leaf fluctuations are damped
+out.
+4.3
+Absorption-Certified Conciseness &
+Update
+Minimal absorbed frontier.
+To curb post-
+solution overthinking without harming difficult
+derivations, we compute each node’s smoothed
+lower confidence bound LCB(u) = ˆVu −zα
+p ˆSu
+(zα = 1.0). We define the minimal absorbed fron-
+tier A(T) as internal nodes b ∈V \ L satisfy-
+ing: (i) all sampled descendant leaves are correct
+(sb = mb ≥2), (ii) LCB(b) ≥τabs (τabs = 0.85),
+and (iii) its parent fails condition (i) or (ii). Thus b
+pinpoints the earliest step where the reasoning path
+became statistically absorbed.
+Zero-sum log-length suffix advantages.
+For
+each b ∈A(T) whose mb descendant suffixes have
+token lengths {Lk}mb
+k=1 with spread Lmax−Lmin ≥
+150 and Lmax/Lmin ≥1.5, we assign all mb suf-
+fixes a centered log-length advantage:
+Aabs
+k
+= clip
+
+¯ℓb −log Lk
+std(log L) + ϵ, −cmax, cmax
+
+,
+(10)
+where ¯ℓb =
+1
+mb
+Pmb
+j=1 log Lj and cmax = 2.0, re-
+centered to enforce Pmb
+k=1 Aabs
+k
+= 0. Comparing
+all mb suffixes uses every verified rollout rather
+than discarding intermediate paths. We standardize
+edge advantages Bedge and suffix advantages Babs
+(capped at 12% of batch samples) separately per
+tree and optimize the asymmetric clipped DAPO
+objective (Yu et al., 2025) (εlow=0.2, εhigh=0.28;
+Appendix C.2).
+5
+Theoretical Analysis
+All proofs are given in Appendix B.
+Proposition 1 (Exact O(|V |) LMMSE Equiva-
+lence). For any tree T = (V, E) and heteroscedas-
+tic variances {σ2
+u→v} in Eq. (5), the two-pass
+RTS algorithm (6)–(8) computes the exact global
+LMMSE posterior mean ˆV = µ01 + ΣV L(ΣLL +
+λIm)−1(r −µ01) and exact posterior variances
+ˆSu = [ΣV V −ΣV L(ΣLL + λIm)−1ΣLV ]u,u for
+all u ∈V in O(|V |) time and memory, without
+constructing or inverting ΣLL ∈Rm×m.
+Proposition 2 (Boundary-Gated Noise Suppres-
+sion). For any edge (u, c) ∈E, the RTS advantage
+satisfies | ˆAu→c| ≤σ2
+0(1+η ˆdu→c)J↑
+c
+1+σ2
+0ϵψJ↑
+c
+  ˆψ(u)
+
+|ˆµ↑
+c −ˆVu|.
+Consequently, as u approaches absorption or de-
+railment (˜pu →{0, 1}), ˆAu→c shrinks linearly
+with ˆψ(u) and attains strictly lower variance than
+any homoscedastic tree smoother ( ˆψ ≡1) when
+true step increments obey Eq. (2).
+Proposition 3 (Prefix Gradient Invariance). Let
+b ∈A(T) be any minimal absorbed frontier node
+with prefix qb and suffix batch {(qb, τk, Aabs
+k )}mb
+k=1
+drawn i.i.d. from πθold(·
+|
+qb).
+Because
+Pmb
+k=1 Aabs
+k
+= 0 and the suffix gradient acts only
+on tokens t > |qb| conditioned on qb, the absorp-
+tion term contributes zero gradient to prefix tokens
+t ≤|qb| and maintains zero unclipped expectation
+whenever length is independent of score given iden-
+tical prefix rewards.
+5
+
+
+Model / Method
+MATH-500
+AIME24
+AIME25
+Olympiad
+GPQA-D
+Avg.
+Avg. Len.
+Qwen3-1.7B-Base
+Base Checkpoint
+54.8
+3.3
+2.5
+22.4
+24.6
+21.5
+1,840
+GRPO
+71.6
+13.8
+8.8
+34.1
+30.8
+31.8
+3,620
+DAPO
+73.4
+15.6
+10.2
+35.8
+31.7
+33.3
+3,490
+DAPO + LenPen
+71.9
+13.5
+8.6
+33.9
+30.9
+31.8
+2,480
+KTAE
+74.1
+16.3
+10.7
+36.4
+32.1
+33.9
+3,310
+TreeRPO
+74.3
+16.5
+11.0
+36.7
+32.3
+34.2
+3,080
+TreeRL
+74.6
+16.9
+11.3
+37.0
+32.6
+34.5
+3,120
+BFS-PO
+74.4
+16.7
+10.9
+36.5
+32.4
+34.2
+2,740
+BRIAR (ours)
+75.8
+18.4
+12.6
+38.3
+33.5
+35.7
+2,590
+Qwen3-4B-Base
+Base Checkpoint
+41.2
+6.5
+4.8
+25.1
+28.4
+21.2
+1,960
+GRPO
+83.1
+22.8
+19.4
+46.2
+37.9
+41.9
+3,690
+Dr. GRPO
+83.9
+23.6
+20.1
+47.0
+38.5
+42.6
+3,410
+DAPO
+84.6
+25.1
+21.3
+48.1
+39.2
+43.7
+3,380
+DAPO (Matched Compute)
+86.1
+26.7
+23.0
+49.4
+40.1
+45.1
+3,420
+DAPO + LenPen
+82.8
+22.4
+18.9
+45.7
+38.0
+41.6
+2,310
+VinePPO
+85.6
+26.2
+22.3
+48.9
+39.8
+44.6
+3,540
+OAR
+86.0
+27.1
+23.2
+49.5
+40.3
+45.2
+3,190
+SPO
+85.8
+26.5
+22.6
+49.2
+39.9
+44.8
+3,040
+TreeRPO
+86.2
+26.9
+23.0
+49.8
+40.4
+45.3
+2,910
+TreeRL
+86.6
+28.2
+23.8
+50.6
+40.9
+46.0
+2,970
+BFS-PO
+86.4
+27.6
+23.4
+50.1
+40.7
+45.6
+2,580
+BRIAR (ours)
+88.2
+30.8
+26.4
+52.8
+42.3
+48.1
+2,410
+Qwen3-8B-Base
+Base Checkpoint
+61.4
+10.4
+8.1
+31.2
+33.6
+28.9
+2,120
+DAPO
+90.1
+36.2
+30.8
+55.4
+45.8
+51.7
+4,150
+TreeRPO
+90.8
+37.9
+32.4
+56.8
+46.7
+52.9
+3,610
+TreeRL
+91.2
+39.1
+33.6
+57.6
+47.4
+53.8
+3,680
+BFS-PO
+91.0
+38.4
+32.9
+57.1
+47.1
+53.3
+3,180
+BRIAR (ours)
+92.4
+41.7
+36.3
+59.8
+48.9
+55.8
+2,990
+DeepSeek-R1-Distill-Qwen-7B
+Base Checkpoint
+91.4
+54.2
+38.8
+59.6
+48.2
+58.4
+6,840
+DAPO
+92.6
+57.8
+43.1
+62.4
+50.3
+61.2
+6,420
+TreeRL
+93.1
+59.6
+44.9
+63.8
+51.4
+62.6
+5,890
+BFS-PO
+92.9
+58.9
+44.2
+63.3
+51.1
+62.1
+5,340
+BRIAR (ours)
+94.1
+62.3
+47.6
+65.7
+53.0
+64.5
+4,960
+Table 1: Main reasoning accuracy (%) and mean generated token length across five benchmarks and four
+backbones (mean over 3 seeds; Pass@16 on AIME/GPQA, Pass@8 on MATH-500/OlympiadBench). Avg. is the
+unweighted five-benchmark mean; Avg. Len. is mean generated tokens across the math suite. Best RL result per
+column in each block is in bold.
+6
+Experiments
+6.1
+Experimental Setup
+Backbones and training data.
+We evaluate
+four diverse backbones (Yang et al., 2025; Guo
+et al., 2025): ‘Qwen3-1.7B-Base‘, ‘Qwen3-4B-
+Base‘, ‘Qwen3-8B-Base‘, and the distilled reason-
+ing model ‘DeepSeek-R1-Distill-Qwen-7B‘ (plus
+‘Qwen3-14B-Base‘ in Appendix D). Following
+standard RLVR math protocols (Yu et al., 2025;
+Yang et al., 2025), ‘Qwen3-1.7B/4B-Base‘ train
+on DAPO-Math-17k (Yu et al., 2025) with an 8K
+token budget; ‘Qwen3-8B-Base‘ and ‘R1-Distill-
+Qwen-7B‘ train on DAPO-Math-17k plus Numi-
+naMath verifiable problems with a 16K budget.
+Default BRIAR settings use D=5, B=6, M=6,
+κ=0.5, τabs=0.85, σ2
+0=2.2, η=0.4, λ=0.05, and
+batch size 128 prompts (full details in Appendix C).
+Benchmarks
+and
+baselines.
+We
+evalu-
+ate
+five
+benchmarks
+spanning
+competition
+math
+and
+out-of-domain
+scientific
+reason-
+ing:
+‘MATH-500‘ (Hendrycks et al., 2021;
+Lightman et al., 2024), ‘AIME24‘, ‘AIME25‘,
+‘OlympiadBench‘ (He et al., 2024), and ‘GPQA-
+Diamond‘ (Rein et al., 2023) (plus ‘AMC23‘,
+‘Minerva‘ (Lewkowycz et al., 2022), and ‘Live-
+CodeBench‘ (Jain et al., 2024) in Appendix D).
+6
+
+
+Estimator
+MSE ↓ρsp ↑Rev. % ↓ms
+Local Child-Mean
+0.0241
+0.61
+24.8
+0.04
+Entropy Child-Mean
+0.0218
+0.66
+21.4
+0.06
+Homoscedastic Tree Walk 0.0189
+0.74
+15.2
+4.82
+BRIAR Hetero. RTS
+0.0138
+0.85
+8.9
+0.11
+Table 2: Credit-assignment audit against 256-rollout
+Monte Carlo oracle on 128 trees (Qwen3-4B-Base).
+MSE: internal node-value error; ρsp: edge-advantage
+Spearman correlation; Rev. %: wrong-sign edge rate
+for |A⋆| ≥0.05; ms: CPU solver latency per tree.
+We compare against ten RLVR baselines span-
+ning outcome-level RL (‘GRPO‘, ‘Dr. GRPO‘,
+‘DAPO‘, ‘DAPO+LenPen‘, and ‘DAPO (Matched
+Compute)‘ matched in GPU-hours/step), linear
+credit (‘VinePPO‘, ‘KTAE‘, ‘OAR‘), and tree
+RLVR (‘SPO‘, ‘TreeRPO‘, ‘TreeRL‘, ‘BFS-PO‘).
+We report mean accuracy over 3 training seeds
+(Pass@16
+on
+AIME/GPQA-D,
+Pass@8
+on
+MATH-500/OlympiadBench).
+6.2
+Main Results
+Table 1 shows that BRIAR achieves the best accu-
+racy on every benchmark across all four backbones
+while generating the shortest responses among ac-
+curate RL methods. On ‘Qwen3-4B-Base‘, BRIAR
+reaches 48.1% average accuracy, beating DAPO
+(43.7%) by +4.4 points, DAPO (Matched Com-
+pute) by +3.0 points, and the strongest tree base-
+line TreeRL (46.0%) by +2.1 points, while re-
+ducing average response length by 28.7% (2,410
+vs. 3,380 tokens). Gains transfer strongly to out-
+of-domain ‘GPQA-Diamond‘ (42.3% vs. 40.9%
+for TreeRL) and hold across ‘Qwen3-1.7B-Base‘
+(+2.4 over DAPO, −25.8% tokens), ‘Qwen3-8B-
+Base‘ (+4.2, −28.0% tokens), and ‘DeepSeek-R1-
+Distill-Qwen-7B‘ (+3.3, −22.7% tokens). By con-
+trast, ‘DAPO + LenPen‘ cuts tokens aggressively
+(2,310) but loses 2.7 points on AIME24 (22.4% vs.
+25.1%). Figure 4(a) confirms wall-clock efficiency:
+despite sampling tree branches, BRIAR’s concen-
+trated credit signals match DAPO’s final AIME24
+accuracy in 2.5× fewer GPU-hours.
+6.3
+Mechanism and Oracle Credit Audit
+To test credit fidelity directly, we construct 128
+trees on ‘MATH-500‘ and ‘AIME24‘ (‘Qwen3-4B-
+Base‘) and estimate ground-truth internal node val-
+ues using 256 independent Monte Carlo contin-
+uations per node (Table 2 and Figure 3). Local
+child-mean (‘TreeRPO‘) suffers 0.0241 MSE and
+flips the sign of 24.8% of edges with non-trivial
+Method
+CE ↓Refl ↑SR|R ↑
+Pre Post
+Tot.
+DAPO
+34.8
+20.4
+4.9
+2110 1270 3380
+DAPO + LenPen 37.6
+16.2
+3.8
+1640
+670 2310
+TreeRL
+30.5
+22.1
+11.4
+2040
+930 2970
+BFS-PO
+31.2
+21.5
+10.6
+1910
+670 2580
+BRIAR (ours)
+25.9
+24.3
+20.1
+1980
+430 2410
+Table 3: Error recovery and absorption-boundary
+token audit (Qwen3-4B-Base). Left (AIME24, %): crit-
+ical error (CE), reflection (Refl), and conditional suc-
+cessful reflection (SR|R). Right (MATH-500, tokens):
+tokens before (Pre) and after (Post) the minimal ab-
+sorbed frontier.
+advantage (|A⋆|≥0.05). Homoscedastic dense tree
+smoothing improves MSE to 0.0189 (15.2% rever-
+sals) but requires 4.82 ms per tree (43.8× slower at
+m=256 leaves, Figure 3b). BRIAR’s heteroscedas-
+tic RTS smoother achieves the lowest MSE (0.0138,
+a 42.7% cut vs. child-mean and 27.0% vs. ho-
+moscedastic smoothing), raises edge-advantage
+Spearman correlation to 0.85, slashes wrong-sign
+reversals to 8.9%, and runs in 0.11 ms per tree. Fig-
+ure 3(c) confirms that boundary-scaled variances
+smoothly gate down Gu→c near 0 and 1.
+6.4
+Error Recovery and Post-Absorption
+Audit
+Following segment-level error-recovery proto-
+cols (Kang et al., 2025; Liu and Wang, 2025),
+we split AIME24 traces into eight segments to
+measure critical errors (‘CE‘), reflections (‘Refl‘),
+and conditional successful reflection (‘SR|R‘) via
+automated verification prompts (Appendix C.3),
+and decompose MATH-500 tokens into pre- vs.
+post-absorption counts around A(T) (Table 3, Fig-
+ure 4b–c). BRIAR cuts critical errors from 34.8%
+to 25.9% and lifts ‘SR|R‘ from 4.9% to 20.1%
+(4.1× DAPO), yielding +8.7 pp on the hardest
+MATH-500 quintile (Figure 4b). Figure 4(c) shows
+why ‘DAPO+LenPen‘ fails: it clips pre-absorption
+derivations (2,110 →1,640), whereas BRIAR pre-
+serves 1,980 pre-absorption tokens and cuts post-
+absorption rumination by 66.1% (1,270 →430).
+6.5
+Component Ablations
+Table 4 ablates every component on ‘Qwen3-4B-
+Base‘. Token-entropy branching drops average ac-
+curacy by 1.5 points (48.1 →46.6), and greedy
+highest-value branching drops it by 2.5 (45.6).
+Child-mean values lose 1.8 points (46.3), and
+homoscedastic RTS loses 1.0 (47.1). Dropping
+absorption conciseness keeps accuracy (47.9) at
+7
+
+
+1
+2
+3
+4
+5
+tree depth d
+0.01
+0.02
+0.03
+node value MSE vs. oracle ( ↓)
+(a) Value error across tree depth
+Child-mean
+Homoscedastic
+BRIAR (RTS)
+16
+32
+64
+128
+256
+512
+leaf count m per tree
+10
+−1
+10
+0
+10
+1
+10
+2
+solver time (ms/tree)
+43.8× faster
+at m = 256
+(b) Linear-time tree smoothing
+Dense (m3)
+RTS (|V|)
+0.00
+0.25
+0.50
+0.75
+1.00
+parent posterior ̃pu
+0.00
+0.25
+0.50
+0.75
+1.00
+RTS edge gain Gu →c
+(c) Boundary-gated credit gain
+J ↑
+c = 1.5 (sparse)
+J ↑
+c = 6.0 (medium)
+J ↑
+c = 20 (dense)
+Homoscedastic
+Figure 3: Mechanism and oracle audit (Qwen3-4B-Base). (a) Node-value MSE against a 256-rollout MC oracle
+across depths 1–5: BRIAR’s heteroscedastic RTS cuts error across every depth. (b) Solver wall-clock scaling:
+O(|V |) RTS is 43.8× faster than O(m3) dense covariance inversion at m=256 leaves. (c) RTS edge gain Gu→c
+peaks in the interior bifurcation zone and smoothly gates off noise near 0 and 1.
+0
+700
+1400
+2100
+2800
+training compute (GPU-hours)
+10
+20
+30
+AIME24 accuracy (%)
+≈2.5 × faster
+(a) Compute efficiency (Qwen3-4B)
+DAPO
+TreeRL
+BRIAR (ours)
+Q1
+(easy)
+Q2
+Q3
+Q4
+Q5
+(hard)
+0
+3
+6
+9
+accuracy gain vs. DAPO (pp)
++8.7
+(b) Gains concentrate on hard tasks
+TreeRL vs. DAPO
+BRIAR vs. DAPO
+DAPO
+DAPO
++LenPen
+TreeRL
+BFS-PO
+BRIAR
+0
+1
+2
+3
+4
+mean tokens (×103)
+-66% post
+hurts acc.
+(c) Targeted suffix compression
+Pre-absorption
+Post-absorption
+Figure 4: Training dynamics, difficulty breakdown, and absorption audit (Qwen3-4B-Base). (a) AIME24
+accuracy vs. GPU-hours: BRIAR matches DAPO’s final accuracy ≈2.5× faster. (b) MATH-500 accuracy gains
+by difficulty quintile concentrate on the hardest problems (+8.7 pp on Q5). (c) Token breakdown before vs. after
+minimal absorbed frontier A(T): ‘DAPO+LenPen‘ truncates pre-absorption derivations, whereas BRIAR preserves
+pre-absorption reasoning and cuts post-absorption rumination by 66.1%.
+Variant
+MATH-500
+AIME24
+AIME25
+Olympiad
+GPQA-D
+Avg.
+Avg. Len.
+BRIAR (full)
+88.2
+30.8
+26.4
+52.8
+42.3
+48.1
+2,410
+Uniform chain rollout (DAPO)
+84.6
+25.1
+21.3
+48.1
+39.2
+43.7
+3,380
+Token-entropy frontier (TreeRL-style)
+87.1
+28.9
+24.5
+51.1
+41.2
+46.6
+2,610
+Greedy highest-value frontier
+86.3
+27.6
+23.4
+50.2
+40.5
+45.6
+2,480
+Child-mean value (no RTS)
+86.8
+28.7
+24.3
+50.9
+41.0
+46.3
+2,440
+Homoscedastic RTS (no ˆψ)
+87.4
+29.6
+25.1
+51.7
+41.6
+47.1
+2,460
+No absorption conciseness (Aabs=0)
+88.0
+30.3
+26.6
+52.5
+42.1
+47.9
+3,140
+Pairwise ±1 shortest/longest suffix
+87.5
+29.5
+25.0
+51.9
+41.8
+47.1
+2,520
+Global length penalty (pre+post)
+85.9
+26.8
+22.7
+49.6
+40.4
+45.1
+2,180
+Table 4: Component ablations on Qwen3-4B-Base isolating frontier selection (rows 2–4), martingale RTS belief
+smoothing (rows 5–6), and absorption-certified conciseness (rows 7–9).
+3,140 tokens, whereas a global length penalty loses
+3.0 points (45.1).
+7
+Conclusion
+We introduced BRIAR, a tree-structured RLVR
+framework built on the martingale conservation ge-
+ometry of prefix solvability. By expanding a UCB
+outcome-bifurcation frontier, smoothing node be-
+liefs in O(|V |) via heteroscedastic RTS propaga-
+tion, and centering suffix lengths past the minimal
+absorbed frontier, BRIAR raises accuracy, speeds
+up training by 2.5×, and removes post-solution
+rumination.
+8
+
+
+Limitations
+Our evaluation focuses on verifiable reasoning
+tasks (mathematics, graduate science, and algo-
+rithmic code in Appendix D) where final answers
+admit deterministic grading; extending BRIAR to
+open-ended tasks with noisy or learned reward
+models requires adapting the leaf observation vari-
+ance λ and absorption threshold τabs.
+Second,
+discourse-aligned segmentation assumes reasoning
+traces exhibit structural paragraph or step bound-
+aries; while we include fallback token bounds
+[Lmin, Lmax], very dense monolithic traces re-
+vert toward uniform chunking. Third, although
+O(|V |) RTS smoothing eliminates solver overhead
+(0.11 ms/tree), on-policy tree rollouts still gener-
+ate more tokens per optimizer step than single-
+chain rollouts; as shown in Figure 4(a), wall-clock
+savings rely on faster per-step convergence from
+cleaner credit signals. Finally, while we evaluate
+models up to 14B parameters and tree depths up to
+D=6, scaling BRIAR to multi-turn tool-use agents
+with external environment resets remains an excit-
+ing direction for future work.
+Ethics Statement
+BRIAR improves the sample and compute effi-
+ciency of reinforcement learning post-training on
+public reasoning benchmarks, potentially reducing
+the energy footprint of training capable reasoning
+models. It introduces no private datasets or human-
+subject data, and all public datasets and pretrained
+backbones are used under their respective licenses.
+Like any general-purpose reasoning enhancement
+method, stronger multi-step reasoning could be
+misapplied if coupled with unsafe downstream ob-
+jectives; standard safety evaluations remain essen-
+tial before deployment.
+References
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, Y. K. Li, Y. Wu, and Daya Guo. 2024.
+DeepSeekMath: Pushing the limits of mathematical
+reasoning in open language models. arXiv preprint
+arXiv:2402.03300.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song,
+Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang,
+Shirong Ma, Xiao Bi, Xiaokang Zhang, Xingkai
+Yu, Yu Wu, Z. F. Wu, Zhibin Gou, Zhihong Shao,
+Zhuoshu Li, Ziyi Gao, Aixin Liu, and 175 others.
+2025. DeepSeek-R1 incentivizes reasoning in LLMs
+through reinforcement learning. Nature, 645:633–
+638.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan,
+Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan,
+Gaohong Liu, Lingjun Liu, Xin Liu, Haibin Lin,
+Zhiqi Lin, Bole Ma, Guangming Sheng, Yuxuan
+Tong, Chi Zhang, Mofan Zhang, Wang Zhang, and
+16 others. 2025. DAPO: An Open-Source LLM re-
+inforcement learning system at scale. arXiv preprint
+arXiv:2503.14476.
+Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi,
+Tianyu Pang, Chao Du, Wee Sun Lee, and Min Lin.
+2025a. Understanding R1-Zero-Like training: A crit-
+ical perspective. arXiv preprint arXiv:2503.20783.
+Mingjie Liu, Shizhe Diao, Ximing Lu, Jian Hu, Xin
+Dong, Yejin Choi, Jan Kautz, and Yi Dong. 2025b.
+ProRL: Prolonged reinforcement learning expands
+reasoning boundaries in large language models.
+arXiv preprint arXiv:2505.24864.
+Wei Sun, Wen Yang, Pu Jian, Qianlong Du, Fuwei Cui,
+Shuo Ren, and Jiajun Zhang. 2025. KTAE: A Model-
+Free algorithm to Key-Tokens advantage estimation
+in mathematical reasoning. In Advances in Neural
+Information Processing Systems (NeurIPS).
+Ziheng Li, Liu Kang, Feng Xiao, Luxi Xing, Qingyi
+Si, Zhuoran Li, Weikang Gong, Deqing Yang,
+Yanghua Xiao, and Hongcheng Guo. 2026. Outcome-
+Grounded advantage reshaping for Fine-Grained
+credit assignment in mathematical reasoning. arXiv
+preprint arXiv:2601.07408.
+Qiangqiang He, Zhongheng Wu, and ZiJian Wang. 2026.
+Not all tokens deserve equal credit: Counterfactual
+sensitivity credit reallocation for Long-CoT reason-
+ing. arXiv preprint arXiv:2607.27888.
+Liwei Kang, Yue Deng, Yao Xiao, Zhanfeng Mo,
+Wee Sun Lee, and Lidong Bing. 2025. First try mat-
+ters: Revisiting the role of reflection in reasoning
+models. arXiv preprint arXiv:2510.08308.
+Huihan Li, Siyuan Wang, Naga Vamsi Ramana Di-
+navahi, Xiaohui Liu, and Xiang Ren. 2026. ARBOR:
+Locating reasoning failures in long chains of thought
+through reasoning state tracking.
+arXiv preprint
+arXiv:2610.22717.
+Chenxu Yang, Qingyi Si, Yongjie Duan, Zheliang Zhu,
+Chenyu Zhu, Qiaowei Li, Minghui Chen, Zheng Lin,
+and Weiping Wang. 2025. Dynamic early exit in
+reasoning models. arXiv preprint arXiv:2504.15895.
+Xin Liu and Lu Wang. 2025. Answer convergence as a
+signal for early stopping in reasoning. arXiv preprint
+arXiv:2506.02536.
+Gaurav Srivastava, Aafiya Hussain, Sriram Srinivasan,
+and Xuan Wang. 2025.
+Do LLMs overthink ba-
+sic math reasoning? benchmarking the Accuracy-
+Efficiency tradeoff in language models.
+arXiv
+preprint arXiv:2507.04023.
+9
+
+
+Zixuan Huang, Xin Xia, Yuxi Ren, Jianbin Zheng,
+Xuanda Wang, Zhixia Zhang, Hongyan Xie, Songshi
+Liang, Zehao Chen, Xuefeng Xiao, Fuzhen Zhuang,
+Jianxin Li, Deqing Wang, and Yikun Ban. 2026.
+Does your reasoning model implicitly know when to
+stop thinking? arXiv preprint arXiv:2602.08354.
+Xintong Li, Sha Li, Rongmei Lin, Hongye Jin, Linwei
+Li, Hejie Cui, Sarah Zhang, Chia-Yuan Chang, Kewei
+Cheng, Besnik Fetahu, Priyanka Nigam, Jingbo
+Shang, and Bing Yin. 2026.
+Stepwise penaliza-
+tion for Length-Efficient Chain-of-Thought reason-
+ing. arXiv preprint arXiv:2603.00296.
+Bryce Little. 2026.
+Length penalties make Chain-
+of-Thought less monitorable.
+arXiv preprint
+arXiv:2607.09786.
+Amirhossein Kazemnejad, Milad Aghajohari, Eva Porte-
+lance, Alessandro Sordoni, Siva Reddy, Aaron
+Courville, and Nicolas Le Roux. 2025. VinePPO:
+Refining credit assignment in RL training of LLMs.
+In Proceedings of the 42nd International Conference
+on Machine Learning (ICML).
+Guofu Xie, Yunsheng Shi, Hongtao Tian, Ting Yao,
+and Xiao Zhang. 2025. CAPO: Towards enhancing
+LLM reasoning through generative credit assignment.
+arXiv preprint arXiv:2508.02298.
+Matthew Y. R. Yang, Hao Bai, Ian Wu, Gene Yang,
+Amrith Setlur, and Aviral Kumar. 2026. InT: Self-
+Proposed interventions enable credit assignment in
+LLM reasoning. arXiv preprint arXiv:2601.14209.
+Jihao Huang, Guangjia Chai, Zhirui Chen, Lei Wang,
+Yao Liu, Liu Qi, Pengjie Ding, Xinyang Liu,
+Chengxun Jia, Ling Shao, Hongyu Chen, and
+Junchen Wan. 2026.
+MGE-PO: Entropy-Aware
+credit assignment for mathematical reasoning. arXiv
+preprint arXiv:2610.23245.
+Yiran Guo, Lijie Xu, Jie Liu, Dan Ye, and Shuang
+Qiu. 2025. Segment policy optimization: Effective
+Segment-Level credit assignment in RL for large lan-
+guage models. In Advances in Neural Information
+Processing Systems (NeurIPS).
+Zhicheng Yang, Zhijiang Guo, Yinya Huang, Xiaodan
+Liang, Yiwei Wang, and Jing Tang. 2025. TreeRPO:
+Tree relative policy optimization.
+arXiv preprint
+arXiv:2506.05183.
+Zhenyu Hou, Ziniu Hu, Yujiang Li, Rui Lu, Jie Tang,
+and Yuxiao Dong. 2025. TreeRL: LLM reinforce-
+ment learning with On-Policy tree search. In Pro-
+ceedings of the 63rd Annual Meeting of the Associa-
+tion for Computational Linguistics (ACL).
+Hong Wang, Zhezheng Hao, Jian Luo, Chenxing Wei,
+Yao Shu, Lei Liu, Qiang Lin, Hande Dong, and Ji-
+awei Chen. 2025. Scheduling your LLM reinforce-
+ment learning with reasoning trees. arXiv preprint
+arXiv:2510.24832.
+Fiorenzo Parascandolo, Wenhui Tan, Enver Sangineto,
+Xiaoyi Yu, Ruihua Song, and Rita Cucchiara. 2026.
+BFS-PO: Best-First search for large reasoning mod-
+els. arXiv preprint arXiv:2602.14917.
+Rui Yu, Chong Mu, and Jinchuan Zhang. 2026. TS-
+BPO: Tree-Structured branching for policy optimiza-
+tion in interactive language agents. arXiv preprint
+arXiv:2610.41697.
+H. E. Rauch, F. Tung, and C. T. Striebel. 1965. Maxi-
+mum likelihood estimates of linear dynamic systems.
+AIAA Journal, 3(8):1445–1450.
+Zhenyu Hou, Xin Lv, Rui Lu, Jiajie Zhang, Yujiang
+Li, Zijun Yao, Juanzi Li, Jie Tang, and Yuxiao Dong.
+2025. T1: Advancing language model reasoning
+through reinforcement learning and inference scaling.
+arXiv preprint arXiv:2501.11651.
+Guochao Jiang,
+Wenfeng Feng,
+Guofeng Quan,
+Chuzhan Hao, Yuewei Zhang, Guohua Liu, and Hao
+Wang. 2025. VCRL: Variance-based curriculum rein-
+forcement learning for large language models. arXiv
+preprint arXiv:2509.19803.
+Yiliu Sun, Zicheng Zhao, Yang Wei, Yanfang Zhang,
+and Chen Gong. 2026. Well begun, half done: Rein-
+forcement learning with prefix optimization for LLM
+reasoning. In Proceedings of the AAAI Conference
+on Artificial Intelligence.
+Haipeng Luo, Qingfeng Sun, Songli Wu, Can Xu,
+Wenfeng Deng, Han Hu, and Yansong Tang. 2026.
+STARE: Surprisal-Guided Token-Level advantage
+reweighting for policy entropy stability.
+arXiv
+preprint arXiv:2606.19236.
+Xiaofan Li, Ming Yang, Zhiyuan Ma, Shichao Ma, Jin-
+tao Du, Yu Cheng, Weiqiang Wang, Zhizhong Zhang,
+Xin Tan, Yanyun Qu, Lizhuang Ma, and Yuan Xie.
+2026. DiPO: Disentangled perplexity policy opti-
+mization for fine-grained Exploration-Exploitation
+Trade-Off. arXiv preprint arXiv:2604.13902.
+Junshu Pan, Zhizhang Fu, Shulin Huang, Yiran Ding, Zi-
+fan Cheng, Wenqi Shao, Qiaosheng Zhang, and Yue
+Zhang. 2026. Semifactual Credit-Augmented policy
+optimization. arXiv preprint arXiv:2609.40360.
+Qi Yu, Ruizhong Qiu, Zhichen Zeng, Xuying Ning,
+Yanjun Zhao, Dongqi Fu, Yinglong Xia, Hong Li,
+and Hanghang Tong. 2026. Hierarchical credit as-
+signment for RLVR on fused Gromov-Wasserstein
+geometry. arXiv preprint arXiv:2610.04344.
+Shuo Shen, Guangran Cheng, Chengqi Lyu, Xiangsen
+Wang, Yanan Sun, and Wenwei Zhang. 2026. S3AC:
+Stabilized, selective, and scalable Actor-Critic for
+LLM reasoning. arXiv preprint arXiv:2610.35518.
+T. Y. Tsui, Zihao Ye, Pengxiang Cai, Yanchao Li,
+Yuqiang Li, and Zhehong Ai. 2026.
+Minimal
+witness reinforcement learning.
+arXiv preprint
+arXiv:2610.07226.
+10
+
+
+Yang Li. 2025. Policy guided tree search for enhanced
+LLM reasoning. arXiv preprint arXiv:2502.06813.
+Ahmed Bahloul and Simon Malberg. 2025. From roots
+to rewards: Dynamic tree reasoning with reinforce-
+ment learning. arXiv preprint arXiv:2507.13142.
+Dake Bu, Wei Huang, Andi Han, Atsushi Nitanda,
+Hau-San Wong, Qingfu Zhang, and Taiji Suzuki.
+2025.
+Provable benefit of curriculum in trans-
+former Tree-Reasoning Post-Training. arXiv preprint
+arXiv:2511.07372.
+Zesheng Hong, Jiadong Yu, and Hui Pan. 2026. Amor-
+tized reasoning tree search: Decoupling proposal and
+decision in large language models. arXiv preprint
+arXiv:2602.12846.
+Yuelin Hu, Zhenbo Yu, Zhengxue Cheng, Wei Liu, and
+Li Song. 2026. Maximizing rollout informativeness
+under a fixed budget: A submodular view of tree
+search for Tool-Use agentic reinforcement learning.
+arXiv preprint arXiv:2605.05262.
+Heming Zou, Qi Wang, Yun Qu, Yuhang Jiang, Lizhou
+Cai, Yixiu Mao, Ru Peng, Xin Xu, Weijie Liu,
+Kai Yang, Saiyong Yang, and Xiangyang Ji. 2026.
+TRACE: A unified rollout budget allocation frame-
+work for efficient agentic reinforcement learning.
+arXiv preprint arXiv:2606.11119.
+Xintong Li, Sha Li, Yuwei Zhang, Changlong Yu, Rong-
+mei Lin, Hongye Jin, Shuyi Guan, Xin Liu, Linwei
+Li, Qingyu Yin, and Jingbo Shang. 2026. Process
+reward informed tree rollout for effective Multi-Turn
+RL. arXiv preprint arXiv:2607.15610.
+Heming Zou, Qi Wang, Yixiu Mao, Yun Qu, Yuyi Guo,
+Zeyuan Liu, Chenglin Li, Weijie Liu, Saiyong Yang,
+and Xiangyang Ji. 2026. Tree-Aware posterior distil-
+lation for Long-Horizon agentic reinforcement learn-
+ing. arXiv preprint arXiv:2610.23181.
+Yansong Ning, Wei Li, Jun Fang, Naiqiang Tan, and
+Hao Liu. 2025. Not all thoughts are generated equal:
+Efficient LLM reasoning via Multi-Turn reinforce-
+ment learning. arXiv preprint arXiv:2505.11827.
+Zihang Xu, Haozhi Xie, Ziqi Miao, Wuxuan Gong,
+Chen Qian, and Lijun Li. 2026. Stable adaptive think-
+ing via advantage shaping and Length-Aware gradi-
+ent regulation. arXiv preprint arXiv:2602.22556.
+Jie Cao, Tianwei Lin, Juekai Lin, Zhenxuan Fan, Yunqi
+Cao, Bo Yuan, Ziyuan Zhao, Rolan Yan, Wenqiao
+Zhang, and Siliang Tang. 2026.
+Draft-Thinking:
+Learning efficient reasoning in long Chain-of-
+Thought LLMs. arXiv preprint arXiv:2603.00578.
+Yinan Xia, Haotian Zhang, and Huiming Wang.
+2026.
+Balancing the reasoning load: Difficulty-
+Differentiated policy optimization with length redis-
+tribution for efficient and robust reinforcement learn-
+ing. arXiv preprint arXiv:2603.18533.
+Zihao Wei, Wenjie Shi, Liang Pang, Jingcheng Deng,
+Shicheng Xu, Shasha Guo, Zenghao Duan, Jiahao
+Liu, Jingang Wang, Huawei Shen, and Xueqi Cheng.
+2026. Dynamic rollout editing for reducing over-
+thinking in RL-Trained reasoning models.
+arXiv
+preprint arXiv:2606.17890.
+Qiyuan Zhu, Dezhi Li, Pengyu Cheng, Tianle Chen,
+Jiacheng Wang, Ruijie Shen, Hao Gu, Sida Lin, Zirui
+Liu, Jiacheng Liu, and Sirui Han. 2026. Fewer to-
+kens, smaller cache: Reward-Coordinated efficient
+reasoning. arXiv preprint arXiv:2608.04771.
+Shengjing Liu, Feiyang Li, Yuxuan Yang, Yile Wang,
+and Hui Huang. 2026. CALM: Consistency-Aware
+logit masking in decoding space for mitigating over-
+thinking of large reasoning models. arXiv preprint
+arXiv:2610.25908.
+Cong Jiang, Xiaofeng Zhang, Tom Ko, and Zheng
+Zhang. 2026. Adaptive Entropy-Sparing for efficient
+reasoning. arXiv preprint arXiv:2611.11901.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao,
+Chengen Huang, Chenxu Lv, Chujie Zheng, Dayi-
+heng Liu, Fan Zhou, Fei Huang, Feng Hu, Hao Ge,
+Haoran Wei, Huan Lin, Jialong Tang, and 41 oth-
+ers. 2025. Qwen3 technical report. arXiv preprint
+arXiv:2505.09388.
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul
+Arora, Steven Basart, Eric Tang, Dawn Song, and Ja-
+cob Steinhardt. 2021. Measuring mathematical prob-
+lem solving with the MATH dataset. In Advances
+in Neural Information Processing Systems (NeurIPS)
+Datasets and Benchmarks Track.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri
+Edwards, Bowen Baker, Teddy Lee, Jan Leike, John
+Schulman, Ilya Sutskever, and Karl Cobbe. 2024.
+Let’s verify step by step. In International Conference
+on Learning Representations (ICLR).
+Chaoqun He, Renjie Luo, Yuzhuo Bai, Shengding Hu,
+Zhen Leng Thai, Junhao Shen, Jinyi Hu, Xu Han, Yu-
+jie Huang, Yuxiang Zhang, Jie Liu, Lei Qi, Zhiyuan
+Liu, and Maosong Sun. 2024.
+OlympiadBench:
+A challenging benchmark for promoting AGI with
+Olympiad-Level bilingual multimodal scientific prob-
+lems. In Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (ACL).
+David Rein, Betty Li Hou, Asa Cooper Stickland, Jack-
+son Petty, Richard Yuanzhe Pang, Julien Dirani, Ju-
+lian Michael, and Samuel R. Bowman. 2023. GPQA:
+A Graduate-Level Google-Proof q&a benchmark.
+arXiv preprint arXiv:2311.12022.
+Aitor Lewkowycz, Anders Andreassen, David Dohan,
+Ethan Dyer, Henryk Michalewski, Vinay Ramasesh,
+Ambrose Slone, Cem Anil, Imanol Schlag, Theo
+Gutman-Solo, Yuhuai Wu, Behnam Neyshabur, Guy
+Gur-Ari, and Vedant Misra. 2022. Solving quantita-
+tive reasoning problems with language models. arXiv
+preprint arXiv:2206.14858.
+11
+
+
+Naman Jain, King Han, Alex Gu, Wen-Ding Li, Fanjia
+Yan, Tianjun Zhang, Sida Wang, Armando Solar-
+Lezama, Koushik Sen, and Ion Stoica. 2024. Live-
+CodeBench: Holistic and contamination free eval-
+uation of large language models for code. arXiv
+preprint arXiv:2403.07974.
+A
+Extended Related Work and
+Positioning
+From outcome-only RLVR to structured process
+credit.
+Early RLVR pipelines such as DeepSeek-
+Math (Shao et al., 2024) and DeepSeek-R1 (Guo
+et al., 2025) rely on group-relative outcome ad-
+vantages, where all tokens in a trajectory share a
+single scalar normalized across G sampled comple-
+tions. Subsequent analyses identified token-level
+length bias and clipping asymmetry (Yu et al.,
+2025; Liu et al., 2025a), prolonged RL scaling
+regimes (Liu et al., 2025b), and curriculum schedul-
+ing based on prompt variance or prefix learnabil-
+ity (Jiang et al., 2025; Sun et al., 2026; Hou et al.,
+2025). To refine credit within a single trajectory
+without training an expensive value critic (Light-
+man et al., 2024), VinePPO (Kazemnejad et al.,
+2025) uses Monte Carlo rollouts from step bound-
+aries, KTAE (Sun et al., 2025) and OAR (Li
+et al., 2026) estimate token-level statistical asso-
+ciation or outcome sensitivity, CAPO (Xie et al.,
+2025) introduces generative step critiques, and AR-
+BOR (Li et al., 2026) locates failures through ex-
+plicit reasoning-state tracking. More recently, a
+wave of 2026 advantage-shaping works modulates
+token gradients via surprisal (Luo et al., 2026),
+counterfactual sensitivity reallocation (He et al.,
+2026), rollout entropy quadrants (Huang et al.,
+2026), self-proposed interventions (Yang et al.,
+2026), disentangled perplexity (Li et al., 2026),
+semifactual prompt perturbations (Pan et al., 2026),
+Fused Gromov–Wasserstein alignment (Yu et al.,
+2026), minimal-witness filtering (Tsui et al., 2026),
+or selective actor-critic stabilization (Shen et al.,
+2026). BRIAR differs fundamentally by shifting
+credit assignment from post-hoc linear traces to
+active tree construction governed by martingale
+bifurcation variance.
+Tree-structured exploration vs. martingale
+smoothing.
+Tree-structured
+RLVR
+methods
+reuse shared prefixes to expose contrasting con-
+tinuations (Li, 2025; Bahloul and Malberg, 2025;
+Wang et al., 2025; Bu et al., 2025). SPO (Guo
+et al., 2025) partitions traces into fixed-length
+segments; TreeRPO (Yang et al., 2025) groups
+step-level siblings and averages child rewards
+locally; TreeRL (Hou et al., 2025) branches at
+high-entropy tokens; and 2026 tree-RL methods
+explore amortized search (Hong et al., 2026),
+submodular informativeness (Hu et al., 2026),
+unified root-and-prefix budget allocation (Zou
+et
+al.,
+2026),
+process-reward-informed
+roll-
+outs (Li et al., 2026), posterior distillation (Zou
+et al., 2026), and interactive branching (Yu
+et al., 2026).
+BRIAR makes two orthogonal
+advances: (i) replacing lexical entropy or fixed
+grids with a UCB outcome-bifurcation frontier
+that tracks V π(u)(1−V π(u)), and (ii) replacing
+noisy local child-means and O(m3) covariance
+inversions with exact O(|V |) heteroscedastic
+Rauch–Tung–Striebel smoothing (Rauch et al.,
+1965).
+Targeted overthinking mitigation.
+Empirical
+studies demonstrate that reasoning models con-
+verge to their final answers well before termi-
+nating generation (Yang et al., 2025; Liu and
+Wang, 2025; Srivastava et al., 2025; Huang et al.,
+2026).
+Uniform length penalties (Ning et al.,
+2025) can degrade reasoning accuracy and re-
+duce chain-of-thought monitorability (Little, 2026).
+Recent conciseness methods employ best-first
+search over shortest correct solutions (Parascan-
+dolo et al., 2026), stepwise penalization (Li et al.,
+2026), difficulty-differentiated length redistribu-
+tion (Xia et al., 2026), advantage shaping with
+length-aware gradient regulation (Xu et al., 2026),
+draft-thinking (Cao et al., 2026), dynamic roll-
+out editing (Wei et al., 2026), cache-aware re-
+ward coordination (Zhu et al., 2026), consistency-
+aware logit masking (Liu et al., 2026), and adap-
+tive entropy-sparing (Jiang et al., 2026). BRIAR
+complements these methods by providing a statis-
+tically certified boundary—the minimal absorbed
+frontier A(T)—past which zero-sum log-length
+centering suppresses rumination while preserving
+pre-absorption derivations.
+B
+Mathematical Proofs and Theoretical
+Extensions
+B.1
+Proof of Theorem 1 (Martingale Credit
+Conservation)
+Proof. Fix a prompt x and policy πθ, and con-
+sider a random root-to-leaf trajectory n0 →n1 →
+· · · →nD drawn from πθ(· | x) with terminal re-
+ward R = V π(nD) ∈{0, 1}. Let Fd = σ(qnd)
+be the filtration generated by prefixes up to depth
+12
+
+
+d.
+By definition, V π(nd) = E[R | Fd], so
+(V π(nd))D
+d=0 is a bounded Doob martingale with
+respect to (Fd)D
+d=0.
+Part 1 (Orthogonality and Conservation). For
+any d ∈{0, . . . , D −1}, the step advantage
+Ad := Aπ(nd →nd+1) = V π(nd+1) −V π(nd)
+is a martingale difference:
+E[Ad | Fd] = E[V π(nd+1) | Fd] −V π(nd) = 0.
+(11)
+For d < d′, Ad is Fd+1-measurable and Fd+1 ⊆
+Fd′. By the tower property,
+E[AdAd′ | x] = E
+
+Ad E[Ad′ | Fd′]
+ x
+
+= 0.
+(12)
+Telescoping R −V π(x) = V π(nD) −V π(n0) =
+PD−1
+d=0 Ad and squaring both sides yields
+Var(R | x) = E
+
+(R −V π(x))2 | x
+
+=
+D−1
+X
+d=0
+E[A2
+d | x] + 2
+X
+d<d′
+E[AdAd′ | x]
+=
+D−1
+X
+d=0
+E[A2
+d | x].
+(13)
+Since R ∈{0, 1} is Bernoulli with mean V π(x),
+Var(R | x) = V π(x)(1 −V π(x)) ≤1
+4, proving
+Eq. (1).
+Part 2 (Boundary Variance Collapse). Fix any
+node u ∈V at depth d and let Z = V π(nd+1)
+conditional on nd = u. Because Z ∈[0, 1] almost
+surely and E[Z | u] = V π(u), we have Z2 ≤Z
+point-wise, hence
+Var(Z | u) = E[Z2 | u] −
+ E[Z | u]
+2
+≤E[Z | u] −V π(u)2
+= V π(u)
+ 1 −V π(u)
+
+,
+(14)
+which establishes Eq. (2) (the Bhatia–Davis in-
+equality specialized to [0, 1]).
+B.2
+Proof of Proposition 1 (Exact O(|V |)
+LMMSE Equivalence)
+Proof. Under the linear state-space model Eqs. (4)–
+(5), V (nroot) = µ0+ε0 with Var(ε0) = σ2
+root, and
+for any node u ∈V , V (u) = µ0+ε0+P
+e∈P(u) εe
+where P(u) is the unique root-to-u edge path. Be-
+cause increments {εe} are uncorrelated with ε0 and
+each other, for any two nodes u, w ∈V ,
+Cov(V (u), V (w)) = σ2
+root +
+X
+e∈P(LCA(u,w))
+σ2
+e
+= [ΣV V ]u,w.
+(15)
+With noisy leaf observations rℓ= V (ℓ) + ξℓ
+(Var(ξℓ) = λ), the joint vector (V , r) has second-
+order moments identical to a Gaussian graphical
+model on the tree T with unary leaf potentials
+p(rℓ| V (ℓ)) ∝exp(−1
+2λ(rℓ−V (ℓ))2), pairwise
+edge potentials exp(−
+1
+2σ2u→c (V (c)−V (u))2), and
+root prior exp(−
+1
+2σ2
+root (V (nroot) −µ0)2). By the
+Gauss–Markov theorem, the LMMSE estimator
+ˆV = µ01+ΣV L(ΣLL +λIm)−1(r−µ01) (16)
+and its error covariance diagonal ˆSu coincide iden-
+tically with the exact Gaussian posterior means and
+marginal variances.
+Because T is a tree (zero cycles), Gaussian be-
+lief propagation in canonical (information) form
+converges to the exact marginal posterior in one
+upward sweep and one downward sweep (Rauch
+et al., 1965):
+• Upward message: Suppose node c summarizes
+its entire descendant subtree L(c) by canonical
+parameters (J↑
+c , h↑
+c) so that log p(rL(c) | Vc) =
+−1
+2J↑
+c V 2
+c +h↑
+cVc +const. Integrating out Vc over
+Vc = Vu + εu→c yields
+Z
+exp
+
+−(Vc−Vu)2
+2σ2u→c
+−1
+2J↑
+c V 2
+c + h↑
+cVc
+
+dVc
+∝exp
+
+−1
+2αu→cJ↑
+c V 2
+u + αu→ch↑
+cVu
+
+,
+(17)
+where αu→c
+=
+(1 + σ2
+u→cJ↑
+c )−1.
+Multi-
+plying conditionally independent child mes-
+sages at parent u sums their canonical param-
+eters:
+J↑
+u
+= P
+c∈Ch(u) αu→cJ↑
+c and h↑
+u
+=
+P
+c∈Ch(u) αu→ch↑
+c, recovering Eq. (6). At the
+root, combining the prior (σ−2
+root, σ−2
+rootµ0) with
+(J↑
+root, h↑
+root) yields the exact root posterior
+( ˆVroot, ˆSroot).
+• Downward RTS pass: Conditioned on Vu and
+all leaves r, Vc is conditionally independent of
+r \ rL(c) given Vu. Completing the square in
+(Vc −Vu)2/(2σ2
+u→c) + 1
+2J↑
+c V 2
+c −h↑
+cVc gives
+E[Vc | Vu, r] = (1−Gu→c)Vu + Gu→cˆµ↑
+c,
+Var(Vc | Vu, r) = σ2
+u→c(1−Gu→c),
+(18)
+where Gu→c =
+σ2
+u→cJ↑
+c
+1+σ2u→cJ↑
+c
+= 1 −αu→c and
+ˆµ↑
+c = h↑
+c/J↑
+c .
+Applying the Law of Iterated
+Expectations gives ˆVc = E[Vc | r] = (1 −
+13
+
+
+Gu→c) ˆVu + Gu→cˆµ↑
+c (Eq. (7)), and applying the
+Law of Total Variance gives
+ˆSc = Var
+ E[Vc | Vu, r] | r
+
++ E
+
+Var(Vc | Vu, r) | r
+
+= (1 −Gu→c)2 ˆSu + σ2
+u→c(1 −Gu→c),
+(19)
+matching Eq. (8).
+Each node and edge is visited exactly twice (con-
+stant arithmetic per visit), yielding O(|V |) time
+and O(|V |) memory.
+B.3
+Proof of Proposition 2 (Boundary-Gated
+Noise Suppression)
+Proof. From Eq. (9), ˆAu→c = Gu→c(ˆµ↑
+c −ˆVu)
+with Gu→c =
+σ2
+u→cJ↑
+c
+1+σ2u→cJ↑
+c . Substituting σ2
+u→c =
+σ2
+0 ˆψ(u)(1 + η ˆdu→c) and noting 1 + σ2
+u→cJ↑
+c ≥
+1 + σ2
+0ϵψJ↑
+c (since ˆψ(u) ≥ϵψ and η ˆdu→c ≥0)
+immediately yields
+|Gu→c| ≤σ2
+0(1 + η ˆdu→c)J↑
+c
+1 + σ2
+0ϵψJ↑
+c
+ˆψ(u).
+(20)
+When u lies near an absorbed or derailed boundary
+(˜pu →{0, 1}), ˜pu(1 −˜pu) →0 and Gu→c shrinks
+proportionally to ˆψ(u) = O(ϵψ), blocking noisy
+leaf residuals from inducing spurious edge advan-
+tages. Furthermore, by Gauss–Markov optimality,
+when the true second-order transition variances fol-
+low the martingale envelope Var(V π(v) | u) ≤
+V π(u)(1 −V π(u)) (Theorem 1), any linear esti-
+mator whose transition model uses misspecified
+homoscedastic variance ( ˆψ ≡1) cannot achieve
+strictly lower posterior MSE than the correctly het-
+eroscedastic LMMSE smoother.
+B.4
+Proof of Proposition 3 (Prefix Gradient
+Invariance)
+Proof. For any minimal absorbed node b ∈A(T),
+the suffix batch samples (qb, τk, Aabs
+k ) (k
+=
+1, . . . , mb) appear in the DAPO objective (22)
+strictly conditioned on qb, with token summa-
+tion restricted to t ∈{1, . . . , |τk|} (i.e., tokens
+strictly following qb). Thus the policy-gradient
+contribution on prefix token log-probabilities
+∇θ log πθ(qb,≤s) is identically zero.
+Moreover,
+before clipping (ρk,t ≡1 at the on-policy point
+θ = θold), if τ1, . . . , τmb
+i.i.d.
+∼
+πθold(· | qb) sat-
+isfy E[∇θ log πθ(τk
+| qb) | |τk|] = 0, then
+E[Pmb
+k=1 Aabs
+k ∇θ log πθ(τk | qb)] = 0, and in any
+case Pmb
+k=1 Aabs
+k
+= 0 guarantees zero net advan-
+tage mass per absorbed node, preventing global
+length drift across absorbed states.
+B.5
+Finite-Sample Concentration of the UCB
+Bifurcation Frontier
+Proposition 4 (Sub-Gaussian Concentration of
+I(u)). For any frontier node u ∈F with mu i.i.d.
+descendant leaves of true mean pu = V π(u) and
+Jeffreys-smoothed estimate ˜pu = su+0.5
+mu+1 , with prob-
+ability at least 1 −δ over sampled leaves:
+˜pu(1−˜pu)−pu(1−pu)
+ ≤
+s
+log(2/δ)
+2mu
++
+1
+mu + 1.
+(21)
+In particular, setting κ = O(
+p
+log(1/δ)) ensures
+I(u) ≥pu(1 −pu) with high probability while
+decaying as O(m−1/2
+u
+) on resolved or absorbed
+subtrees.
+Proof. Since f(p) = p(1 −p) is 1-Lipschitz on
+[0, 1] (|f′(p)| = |1 −2p| ≤1), |˜pu(1 −˜pu) −
+pu(1−pu)| ≤|˜pu −pu|. Writing ˜pu −pu = (ˆpu −
+pu) + (˜pu −ˆpu) with ˆpu = su/mu, Hoeffding’s
+inequality bounds |ˆpu−pu| ≤
+q
+log(2/δ)
+2mu
+with prob-
+ability 1 −δ, while |˜pu −ˆpu| = |0.5−ˆpu|
+mu+1 ≤
+1
+mu+1
+deterministically. Summing both terms completes
+the proof.
+B.6
+Worked Numerical Comparison on a
+5-Node Reasoning Tree
+Consider a depth-2 tree where root u0 has two
+children: an absorbed branch u1 (with two cor-
+rect leaves ℓ1, ℓ2 of reward 1, 1, so ˜pu1 ≈0.83)
+and an unresolved bifurcation branch u2 (with two
+leaves ℓ3, ℓ4 of reward 1, 0, so ˜pu2 = 0.50). Under
+λ = 0.05, σ2
+0 = 2.2, η = 0:
+• Homoscedastic tree walk ( ˆψ ≡1, σ2 = 2.2
+everywhere): Both edges u1 →ℓ1 and u2 →ℓ3
+get identical shrinkage G =
+2.2×20
+1+2.2×20 = 0.978,
+treating leaf-level noise under u1 and u2 sym-
+metrically. Even when ˜rℓ1 = 1 and ˜rℓ2 = 0
+reflects a rare late slip (1/16 rate), homoscedas-
+tic smoothing injects an inflated advantage into
+the already-settled edge u1 →ℓ2.
+• BRIAR heteroscedastic RTS: At u1, ˆψ(u1) =
+0.83(0.17) + 0.01 = 0.151, reducing σ2
+u1→ℓ=
+0.33, whereas at u2, ˆψ(u2) = 0.25 + 0.01 =
+0.26, keeping σ2
+u2→ℓ= 0.57. If u1 is even deeper
+into absorption (s = 6, m = 6, ˜pu1 = 0.93),
+14
+
+
+Algorithm 1: BRIAR Rollout, Smoothing,
+and Batch Construction
+Input: Prompt x; policy πθold; max depth D; width
+B; multiplicity M; κ, τabs, σ2
+0, η, λ
+Output: Training batch B = Bedge ∪Babs
+Initialize T ←({nroot}, ∅) with qnroot = x;
+Esel ←∅
+Sample M continuations from nroot; split into ≤D
+discourse-aligned segments; evaluate leaves
+if sroot ∈{0, M} then return ∅
+// Skip unanimous roots
+Push nroot into priority queue F keyed by I(u) in
+Eq. (3)
+for texp = 1, . . . , D −1 while F̸ = ∅do
+u ←pop_max(F)
+Expand u to B children reusing existing paths;
+complete nonterminal children c ∈Ch(u) to
+≥M leaves
+Esel ←Esel ∪{(u, c) : c ∈Ch(u)}
+Update (sw, mw) along ancestors; push newly
+unresolved nonterminal children
+(0 < sc < mc, depth(c) < D) into F
+end
+// Two-pass O(|V|) RTS belief smoothing
+Run upward post-order pass via Eq. (6) to compute
+(J↑
+u, h↑
+u) for all u ∈V
+Run downward pre-order pass via Eqs. (7)–(8) to
+obtain ( ˆVu, ˆSu) for all u ∈V
+Bedge ←{(qu, yu→c, ˆVc −ˆVu) : (u, c) ∈Esel}
+Identify minimal absorbed frontier A(T) where
+sb = mb ≥2, LCB(b) ≥τabs, parent unabsorbed
+Compute zero-sum log-length centered suffix
+advantages Aabs
+k
+via Eq. (10) to form Babs
+Standardize Bedge and Babs separately; cap
+|Babs| ≤0.12|B|
+return B = Bedge ∪Babs
+ˆψ(u1) = 0.075, damping single-leaf slip fluc-
+tuations by more than 3× relative to the active
+bifurcation branch u2.
+C
+Detailed Experimental Settings and
+Algorithms
+C.1
+Complete Algorithm
+Algorithm 1 summarizes one complete tree roll-
+out, O(|V |) RTS belief smoothing, and absorption-
+certified batch assembly for prompt x.
+C.2
+Policy Objective and Implementation
+Hyperparameters
+Following DAPO (Yu et al., 2025), given combined
+tree batch B = Bedge ∪Babs of samples (qi, yi, Ai),
+we optimize the token-mean asymmetric clipped
+objective:
+J (θ) =
+1
+P
+i∈B |yi|
+X
+i∈B
+|yi|
+X
+t=1
+min
+
+ρi,t(θ)Ai,
+clip
+ ρi,t(θ), 1−εlow, 1+εhigh
+
+Ai
+
+,
+(22)
+with ρi,t(θ) =
+πθ(yi,t|qi,yi,<t)
+πθold(yi,t|qi,yi,<t) and (εlow, εhigh) =
+(0.20, 0.28). Table 5 summarizes all default hyper-
+parameters. Experiments on 1.7B/4B models use 2
+nodes × 8 NVIDIA A100 80GB GPUs; 7B/8B/14B
+models use 4 nodes × 8 A100 GPUs.
+Hyperparameter
+Default Value
+Rollout batch size
+128 prompts / step
+Train / Eval sampling
+T =1.0, p=1.0 / T =0.6, p=0.95
+Optimizer
+AdamW (β1=0.9, β2=0.999)
+Learning rate / wd
+1×10−6 (20-step warmup) / 0.1
+DAPO clip (εlow, εhigh) (0.20, 0.28)
+Max generation budget
+8K (1.7B/4B) / 16K (7B–14B)
+Tree (D, B, M)
+(5, 6, 6)
+Discourse [Lmin, Lmax]
+[160, 480] tokens
+Jeffreys α0 / UCB κ
+0.5 / 0.5
+Edge (σ2
+0, η)
+(2.2, 0.4)
+Floor ϵψ / leaf noise λ
+0.01 / 0.05
+Root prior (µ0, σ2
+root)
+(0.5, 100.0)
+Absorption (zα, τabs)
+(1.0, 0.85)
+Suffix filter
+∆L≥150, ratio ≥1.5, cap 12%
+Table 5: Complete hyperparameters for BRIAR and
+RLVR training.
+C.3
+Evaluation Prompts and Behavioral
+Annotation Protocol
+Pre- vs. post-absorption token decomposi-
+tion.
+For each MATH-500 evaluation trajec-
+tory, we construct prefixes at token cutoffs p ∈
+{0.1, 0.2, . . . , 0.9} of total response length Ltot
+and elicit an immediate answer using (Liu and
+Wang, 2025):
+Based on the reasoning above, state your
+final answer inside \boxed{}.
+The earliest cutoff p⋆whose elicited answer
+matches the trajectory’s verified final answer de-
+fines the pre-absorption count p⋆Ltot and post-
+absorption count (1 −p⋆)Ltot.
+Segment-level error and reflection prompts.
+Following Kang et al. (2025), each AIME24
+trajectory is partitioned into eight equal-length
+segments S0, . . . , S7 and labeled using a fron-
+tier judge LLM with shared context (problem,
+ground_truth, full_solution, segment) and
+strict JSON schema {"label":
+"yes"|"no",
+"justification": "<one sentence>"}:
+15
+
+
+1. Critical Error (CE): “Judge only the segment
+above: does this segment introduce a new log-
+ical, algebraic, or arithmetic flaw that diverts
+a previously valid line of reasoning toward an
+incorrect conclusion? Inherited errors do not
+count.”
+2. Reflection (Refl): “Judge only the segment
+above: does this segment explicitly re-examine,
+question, verify, or re-derive an earlier step or
+intermediate claim? Plain forward continuation
+counts as no.”
+3. Successful Reflection (SR, asked only when
+Refl = yes): “Return yes only if (a) prior to this
+segment the trajectory was heading toward an
+incorrect answer, and (b) this reflection redirects
+the reasoning to reach the ground-truth answer.”
+D
+Comprehensive Supplementary
+Experiments
+D.1
+Additional Benchmarks and Code
+Transfer
+Table 6 evaluates ‘Qwen3-4B-Base‘ on three ad-
+ditional benchmarks excluded from the main ta-
+ble: ‘AMC23‘, ‘Minerva Math‘ (Lewkowycz et al.,
+2022), and out-of-domain algorithmic code gener-
+ation on ‘LiveCodeBench‘ v5 (Jain et al., 2024).
+BRIAR improves over TreeRL by +3.7 points on
+AMC23, +2.4 on Minerva Math, and +2.6 on Live-
+CodeBench, confirming that martingale tree credit
+transfers beyond mathematical competitions to ex-
+ecutable code reasoning.
+Method
+AMC23
+Minerva
+LiveCodeB.
+Avg.
+DAPO
+57.5
+28.4
+21.6
+35.8
+TreeRPO
+60.0
+30.1
+23.4
+37.8
+TreeRL
+61.3
+31.0
+24.2
+38.8
+BFS-PO
+60.8
+30.6
+23.9
+38.4
+BRIAR (ours)
+65.0
+33.4
+26.8
+41.7
+Table 6: Additional math and out-of-domain code
+transfer on Qwen3-4B-Base (Pass@16 on AMC23,
+Pass@8 on Minerva Math and LiveCodeBench v5).
+D.2
+Scaling to 14B Parameters and
+Multi-Seed Stability
+Table 7 and Figure 5(b) track performance across
+four ‘Qwen3‘ scales (‘1.7B‘, ‘4B‘, ‘8B‘, ‘14B‘).
+Even at 14B parameters, BRIAR surpasses DAPO
+by +3.7 points (62.1% vs. 58.4%) and TreeRL by
++1.8 points (62.1% vs. 60.3%) while cutting av-
+erage response length by 26.8% (3,310 vs. 4,520
+tokens). Table 8 reports full per-benchmark means
+and standard errors across 3 independent random
+seeds on ‘Qwen3-4B-Base‘, verifying that BRIAR’s
+gains exceed 3× the cross-seed standard error on
+every benchmark.
+Model
+DAPO TRPO TRL BRIAR Len. (D/B)
+Q3-1.7B
+33.3
+34.4
+34.7
+35.7
+3490/2590
+Q3-4B
+43.7
+45.3
+46.0
+48.1
+3380/2410
+Q3-8B
+51.7
+52.9
+53.8
+55.8
+4150/2990
+Q3-14B
+58.4
+59.5
+60.3
+62.1
+4520/3310
+Table 7: Model scaling across Qwen3-Base backbones
+(1.7B to 14B): five-benchmark average accuracy (%)
+and mean generated token length (DAPO / BRIAR).
+TRPO: TreeRPO; TRL: TreeRL.
+D.3
+Depth-Wise Credit Density and
+Compute-to-Target Audit
+Table 9 compares depth-by-depth credit density and
+wasted expansions at matched tree size between
+lexical-entropy branching (‘TreeRL‘) and BRIAR
+on ‘Qwen3-4B-Base‘. At depth 5, BRIAR retains
+24.6% non-zero advantage edges versus 7.8% for
+‘TreeRL‘, while cutting expansions launched in-
+side already-absorbed subtrees (V π(u) > 0.85)
+from 48.5% down to 13.8%. Table 10 summarizes
+total optimizer steps and wall-clock A100 GPU-
+hours needed to reach DAPO’s final AIME24 accu-
+racy (25.1%): BRIAR crosses 25.1% in 135 steps
+(1,120 GPU-hours, 2.5× faster than DAPO and
+1.4× faster than ‘TreeRL‘).
+D.4
+Tree Geometry and Hyperparameter
+Sensitivity
+Table 11 and Figure 5(a,c) examine sensitivity to
+tree geometry (D, B, M), UCB exploration κ, and
+absorption threshold τabs on ‘Qwen3-4B-Base‘. In-
+creasing M from 2 to 6 steadily boosts accuracy
+(46.1% →48.1%) because denser leaf multiplicity
+improves ˜pu estimates in Eq. (3), while widening
+B from 6 to 8 adds only +0.2 points at +18%
+step compute. Similarly, Figure 5(a) shows a broad
+high-performing plateau around τabs ∈[0.80, 0.90]
+and κ ∈[0.3, 0.7].
+E
+Qualitative Trajectory and
+Error-Recovery Case Studies
+Table 12 presents representative segment-by-
+segment annotations (S0–S7) comparing DAPO
+and BRIAR across 8 sampled evaluations on a chal-
+lenging AIME24 problem. Under DAPO, trajec-
+tories that incur an early critical error (‘CE‘) in
+16
+
+
+0.7
+0.8
+0.9
+absorption threshold τabs
+0.2
+0.5
+0.8
+1.0
+UCB exploration κ
+default
+(0.85, 0.50)
+(a) Hyperparameter plateau
+46.5
+47.3
+48.1
+5-bench avg (%)
+1.7B
+4B
+8B
+14B
+Qwen3 backbone scale
+35
+45
+55
+65
+5-bench avg (%)
+(b) Scaling from 1.7B to 14B
+DAPO
+TreeRPO
+TreeRL
+BRIAR
+0.70
+0.85
+1.00
+1.15
+relative step compute
+46
+47
+48
+5-bench avg (%)
+M=2
+D=3
+M=4
+D=4
+Default
+(D5,B6,M6)
+D=6
+B=8
+(c) Tree budget frontier
+Figure 5: Hyperparameter sensitivity, model scaling, and tree-budget trade-offs. (a) Smooth accuracy plateau
+across absorption threshold τabs and UCB exploration κ on Qwen3-4B-Base. (b) Scaling from Qwen3-1.7B-Base to
+Qwen3-14B-Base: BRIAR maintains +2.4 to +4.4 pp gains over DAPO at every scale. (c) Tree geometry frontier
+across depth D, width B, and completion budget M.
+Method
+MATH-500
+AIME24
+AIME25
+Olympiad
+GPQA-D
+Avg.
+DAPO
+84.6 ± 0.31
+25.1 ± 0.52
+21.3 ± 0.58
+48.1 ± 0.41
+39.2 ± 0.36
+43.7 ± 0.29
+TreeRPO
+86.2 ± 0.25
+26.9 ± 0.61
+23.0 ± 0.55
+49.8 ± 0.38
+40.4 ± 0.33
+45.3 ± 0.26
+TreeRL
+86.6 ± 0.24
+28.2 ± 0.49
+23.8 ± 0.47
+50.6 ± 0.35
+40.9 ± 0.31
+46.0 ± 0.24
+BFS-PO
+86.4 ± 0.26
+27.6 ± 0.54
+23.4 ± 0.51
+50.1 ± 0.37
+40.7 ± 0.34
+45.6 ± 0.25
+BRIAR
+88.2 ± 0.21
+30.8 ± 0.46
+26.4 ± 0.44
+52.8 ± 0.32
+42.3 ± 0.28
+48.1 ± 0.20
+Table 8: Per-seed stability (mean ± standard error across 3 seeds) on Qwen3-4B-Base.
+Non-zero Adv. (%) Absorbed Exp. (%)
+Depth TreeRL
+BRIAR
+TreeRL
+BRIAR
+1
+58.4
+74.2
+18.2
+4.1
+2
+44.1
+66.8
+25.6
+6.4
+3
+29.7
+54.5
+33.4
+8.9
+4
+16.3
+39.2
+41.0
+11.7
+5
+7.8
+24.6
+48.5
+13.8
+Table 9: Depth-wise credit density and wasted ab-
+sorbed expansions on Qwen3-4B-Base (matched tree
+size). Non-zero Adv.: fraction of edges with | ˆA| ≥
+0.02; Absorbed Exp.: fraction of expansions launched
+at nodes with oracle V π(u) > 0.85.
+Method
+Steps/25.1 GPU-h Peak Avg. Speedup
+DAPO
+420
+2,800
+43.7
+1.0×
+VinePPO
+340
+3,180
+44.6
+0.9×
+TreeRPO
+275
+2,110
+45.3
+1.3×
+TreeRL
+210
+1,590
+46.0
+1.8×
+BFS-PO
+225
+1,640
+45.6
+1.7×
+BRIAR
+135
+1,120
+48.1
+2.5×
+Table 10: Compute-to-target audit on Qwen3-4B-
+Base:
+optimizer steps and total A100 GPU-hours
+required to reach DAPO’s final AIME24 accuracy
+(25.1%), alongside peak 5-benchmark average.
+S0–S2 produce repeated failed reflections (‘FR‘)
+that rationalize flawed intermediate algebra and
+still terminate incorrectly. Under BRIAR, trajec-
+tories that encounter an early error in S1 or S2
+Tree Geometry
+Avg. (%) Avg. Len. Compute
+D=3, B=6, M=4
+46.8
+2,560
+0.86×
+D=4, B=6, M=6
+47.6
+2,470
+0.94×
+D=5, B=6, M=6 (default)
+48.1
+2,410
+1.00×
+D=5, B=8, M=6
+48.3
+2,390
+1.18×
+D=6, B=6, M=6
+48.0
+2,440
+1.14×
+D=5, B=6, M=2
+46.1
+2,690
+0.72×
+D=5, B=6, M=4
+47.3
+2,510
+0.87×
+Table 11: Sensitivity to tree depth D, branching
+width B, and completion budget M on Qwen3-4B-
+Base.
+frequently trigger a decisive corrective reflection
+(‘SR‘) in S3–S5 and subsequently terminate cleanly
+without generating redundant S6–S7 verification
+filler.
+F
+Extended Discussion and Failure
+Modes
+Why martingale belief smoothing beats ho-
+moscedastic covariance and local means.
+Tree
+RLVR methods face two opposing estimation fail-
+ures. Pure child-mean estimators discard infor-
+mation from sibling subtrees and suffer high vari-
+ance at deeper branches where mu is small. Ho-
+moscedastic Gaussian tree models fix variance
+globally, which pools across leaves but treats an
+edge inside a settled subtree (V
+≈1) identi-
+cally to an edge at an undecided turning point
+17
+
+
+Traj.
+S0
+S1
+S2
+S3
+S4
+S5
+S6
+S7
+Ans.
+DAPO (3 / 8 correct; mean 4,120 tokens)
+1
+–
+–
+–
+–
+–
+–
+FR
+–
+Y
+2
+CE
+–
+FR
+FR
+CE+FR
+FR
+–
+FR
+N
+3
+–
+CE
+–
+FR
+–
+FR
+CE+FR
+–
+N
+4
+–
+–
+CE
+–
+–
+FR
+–
+–
+N
+5
+–
+–
+–
+–
+–
+–
+–
+–
+Y
+6
+CE
+CE
+FR
+–
+FR
+–
+FR
+CE
+N
+7
+–
+CE
+–
+CE
+FR
+SR
+–
+–
+Y
+8
+–
+–
+CE
+FR
+FR
+–
+FR
+FR
+N
+BRIAR (6 / 8 correct; mean 2,680 tokens)
+1
+–
+–
+–
+–
+–
+–
+stop
+Y
+2
+–
+CE
+–
+SR
+–
+–
+stop
+Y
+3
+–
+–
+CE
+–
+SR
+–
+–
+stop
+Y
+4
+–
+–
+–
+–
+–
+–
+stop
+Y
+5
+–
+CE
+CE+FR
+–
+FR
+–
+FR
+CE
+N
+6
+–
+–
+–
+CE
+SR
+–
+stop
+Y
+7
+–
+–
+CE
+–
+–
+SR
+–
+–
+Y
+8
+–
+–
+–
+CE
+FR
+–
+FR
+–
+N
+Table 12: Qualitative AIME24 segment trace compar-
+ison (S0–S7). CE: critical error; FR: failed reflection;
+SR: successful reflection; stop: early termination fol-
+lowing solution absorption.
+(V ≈0.5). By scaling transition variance with
+ˆψ(u) = ˜pu(1 −˜pu) + ϵψ, BRIAR enforces the
+Bhatia–Davis envelope directly inside the LMMSE
+prior while solving the entire tree in O(|V |) time.
+Why discourse-aligned segmentation comple-
+ments frontier search.
+Fixed-token slicing fre-
+quently splits inside multi-line derivations, forcing
+rollouts to branch mid-equation where continuation
+diversity reflects surface token completion rather
+than strategic reasoning choices. Merging natural
+paragraph boundaries within [Lmin, Lmax] aligns
+tree edges with semantic reasoning steps, raising
+the discriminative power of ˜pu(1 −˜pu) without
+requiring an external segmenter model.
+Composability with process rewards and off-
+policy replay.
+Because BRIAR’s RTS smoother
+accepts arbitrary leaf observation precisions λ−1
+and edge length scalings ˆdu→v, it composes natu-
+rally with external process reward models (PRMs)
+by adding unary precision terms (Jprm
+u
+, hprm
+u
+) at in-
+termediate nodes in Eq. (6). Similarly, on prompts
+where all M initial root samples fail (sroot = 0),
+BRIAR skips the prompt cleanly during on-policy
+rollout, which pairs well with staged variance
+curricula (Jiang et al., 2025) or off-policy replay
+buffers.
+Failure modes and extensions to non-binary
+rewards.
+Our martingale conservation law ap-
+plies verbatim to any bounded reward R ∈[0, 1]
+(with Var(R | x) ≤V π(x)(1 −V π(x)) holding
+for all [0, 1]-valued random variables by Bhatia–
+Davis). When rewards are continuous rather than
+binary, the Beta-Bernoulli frontier index I(u) gen-
+eralizes directly via empirical leaf variance ˆσ2
+u
+plus a confidence bonus, and ˆψ(u) can be set to
+ˆµu(1 −ˆµu) + ϵψ. When base models generate
+monolithic single-paragraph proofs without double-
+newline breaks, discourse segmentation falls back
+to the Lmax token cap, preserving bounded depth
+D.
+18

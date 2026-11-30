@@ -1,0 +1,872 @@
+Recursive Self-Editing: LLMs Program Their Own Weight Edits
+for Self-Improvement
+Linghua Zhang
+Yunhe Li
+Abstract
+Recursive self-improvement asks a system to improve the very system that improves it. Today’s
+language models improve themselves through data, training recipes or scaffolds; whenever their weights
+change, gradient descent writes the update, not the model. We let the model write its own weights. In
+SELFWRITE, each generation the current model studies its own reasoning on fresh training problems, in-
+spects its own weights and activations in a persistent Python session, and writes a program that constructs
+a low-rank weight edit for itself from white-box primitives (singular directions, activation contrasts be-
+tween its right and wrong answers, rank-one projections, tensor computations), with no training or gra-
+dient tool. Every candidate is graded once on a hidden gate set against the current model; the best strictly
+improving edit is merged into the weights, and the edited model writes the next edit. On Qwen3.8-27B
+and math problems from DAPO-Math, five generations of SELFWRITE raise gate accuracy from 73.95%
+to 76.45% and accuracy on a held-out test split that the loop never sees from 76.30% to 77.75% (avg@4)
+and from 82.60% to 84.80% (pass@4), without a single gradient step. A language model can author
+useful changes to its own weights without gradients, and the edited model keeps writing useful edits.
+1
+Introduction
+A recursively self-improving system improves the very system that does the improving [7, 31]. Large
+language models now improve themselves along three routes: they generate and judge their own training
+data [12, 46, 50], choose training recipes for themselves or other models [24, 30, 37, 51], or rewrite the
+scaffolds and harnesses around a model [25, 34, 40, 43, 47, 48]. In SEAL [51], for example, the model
+writes synthetic data and hyper-parameters, and LoRA fine-tuning [9] turns them into a weight change: the
+model decides what to train on, and SGD decides how every parameter moves.
+We take the other route: the model writes its own weights. A model that has just answered a batch of
+math problems reads its own outputs, contrasts the activations of one of its layers on the problems it failed
+and the ones it solved, and removes the contrast direction from the layer’s output matrix with a rank-one
+edit. If the edited model solves more held-out problems, the edit is merged, and the edited model, now
+reading its own changed weights, writes the next edit. No tool computes a gradient and no training step is
+taken (Figure 1).
+This route addresses two gaps in prior work. First, the gradient writes the weights. In data- and recipe-
+level self-improvement the model chooses the inputs of an optimiser [17, 22, 37, 51]; methods that emit
+weights directly rely on generators trained for that purpose [4, 5, 35]; and gradient-free weight programs
+are written by an external model for a different network [36] or applied to a fixed base model [14]. Second,
+the improved model rarely improves its own weights next. SEAL discards the adapted weights after each
+episode, MetaRSI retrains from the base model [37, 51], and where the updated model does take over, its
+weights are still changed by fine-tuning [22] or it edits harnesses rather than weights [25, 40].
+We formulate gradient-free recursive self-editing: in generation g the current model Mg writes a pro-
+gram that constructs a weight edit ∆g for itself; if ∆g improves Mg on a gate set the editor never sees, it is
+1
+arXiv:2611.29513v1  [cs.LG]  22 Nov 2026
+
+
+Existing: self-improvement through data or training recipes
+SELFWRITE (ours): the model writes its own weights
+model M
+writes data
+or picks
+hyper-parameters
+SGD
+θ ←θ −η ∇θL
+model M ′
+the gradient
+writes the weights
+the model only
+chooses the inputs
+Mg = editor
+= edited model
+reads its own answers
+× #217: 41 (gold 45)
+✓#032: 12 (gold 12)
+with full reasoning traces
+writes a program
+w = acts(m, wrong, "own")
+r = acts(m, right, "own")
+u = direction(w, r)
+return project_out(m, u)
+×
+rank-1 ∆W
+hidden gate
+500 problems
+∆G > 0 ✓
+Mg+1
+merged
+∇
+no gradient step, no training
+the edited model Mg+1 writes the next edit
+Figure 1: The gradient writes the weights, or the model does. Top: in existing self-improvement the
+model writes data or chooses hyper-parameters, and SGD computes the weight change. Bottom: in SELF-
+WRITE the model reads its own wrong and right answers, contrasts its activations on them, and writes a
+program that projects the contrast direction out of one of its layers (code simplified). The rank-one edit is
+merged only if it improves the model on a hidden gate set, and the edited model Mg+1 writes the next edit.
+No gradient tool is used and no training step is taken.
+merged, Mg+1 = Mg ⊕∆g, and Mg+1 writes the next edit. The editor has no gradient tool and no stronger
+external model, grading is deterministic, and edits are capped in rank and norm. The setting is demanding:
+among hundreds of weight matrices the editor must find the few directions that help reasoning, every candi-
+date must be graded at 27B scale on long sampled reasoning traces, and the signal the editor reads must be
+kept apart from the decision that accepts an edit.
+SELFWRITE meets these requirements with four components (Figure 2). (i) Observe. Each generation,
+Mg answers 500 freshly drawn training problems four times in thinking mode, and the editor can read every
+one of its own answers, including the full reasoning, and compute activation statistics on them. (ii) Write.
+The editor works in a persistent Python session for up to 30 tool rounds, with a white-box toolkit over
+its own weights: truncated SVD of any module, activation statistics on its own right and wrong answers,
+rank-one constructions and projections, singular-direction rescaling, LoRA operators, and sandboxed tensor
+computations on any weight; it then returns a self-contained program that builds the edit. (iii) Select on a
+hidden paired gate. Eight independent sessions per generation each produce one candidate; every candidate
+is graded once on a fixed 500-problem gate set, paired item by item with Mg, and later generations see only
+the statistics of earlier gate results, never a gate problem’s statement or answer. (iv) Merge and succeed.
+The candidate with the largest strictly positive paired gain is merged into the weights, and the merged model
+becomes the next editor, with a searchable history of every earlier attempt.
+We study SELFWRITE on Qwen3.8-27B [29] for five generations on DAPO-Math-17K [45], tracking
+gate accuracy after every generation and reporting a held-out test split that is never screened, gated or shown
+to the editor. Our contributions are:
+• Setting. We formulate gradient-free recursive self-editing, in which the current model writes the
+program that constructs its own weight edit and the merged model edits next, under a protocol with
+no gradient tool, disjoint screen, gate and test data, and deterministic grading (Section 3.1).
+• Method. SELFWRITE combines self-observation of the model’s own reasoning, an agentic editing
+2
+
+
+session with a white-box weight toolkit, a hidden paired gate, and a merge-and-succeed loop, made
+affordable at 27B by hot-loading candidate LoRAs on data-parallel replicas (Section 3).
+• Experiments. On math, five generations of SELFWRITE raise gate accuracy from 73.95% to 76.45%
+and held-out test accuracy from 76.30% to 77.75% (avg@4) and from 82.60% to 84.80% (pass@4),
+with every gain produced by an edit the model wrote for itself (Section 5).
+2
+Related Work
+Recursive self-improvement.
+Good [7] imagined machines that improve the machinery that improves
+them, and the Gödel machine [31] accepts a self-rewrite once it is proven useful. Recent LLM systems re-
+place the proof with an empirical check and act on code: STOP [47] improves a scaffold with a fixed model,
+Gödel Agent [43] rewrites its runtime logic, the Darwin Gödel Machine [48] evolves coding agents around a
+frozen foundation model, and AIDE2 [34] accepts agent rewrites that win on private held-out tasks. Closer to
+weights, MASS [22] merges a LoRA trained on a model’s self-evaluated trajectories, SIA [8] lets an external
+agent choose between harness edits and LoRA reinforcement-learning updates, and MetaRSI [37] proposes
+LoRA training recipes from a bounded space. In all of them a fixed optimiser makes any weight change; in
+SELFWRITE the model writes the change itself, and the edited model is the next editor. Because recursive
+self-training can drift over rounds [33], we follow AIDE2 and accept an edit only on a fixed external check
+whose problems the editor never sees.
+Self-improvement through data and recipes.
+Models produce their own training signal by judging their
+responses [46], proposing and solving their own tasks [12, 50], training experts on self-generated instruc-
+tions [17], or fitting temporary adapters at test time [1]. SEAL [51] writes self-edits (synthetic data and
+optimisation settings) that a fixed fine-tuning step applies, and searching over self-edit strategies extends
+this to templates and LoRA settings [6]. Agents also run post-training pipelines [24, 30], write merging
+algorithms [14], or alternate harness edits with fine-tuning [19, 25, 40]. In each case the model chooses
+the inputs of an optimiser and gradient descent writes the weights; in SELFWRITE the program the model
+writes is the weight edit.
+Generated weights, LoRA editing and weight-space programming.
+Generative Adapter [5] and Text-
+to-LoRA [4] train a generator that maps a context to low-rank weights; Transformer2 [35] learns singular-
+value scaling vectors, Self-MoE [18] routes among self-specialised experts, and SOLAR [39] trains a policy
+that proposes weight-adaptation strategies. LoRA [9] and PiSSA [26] write updates as low-rank products,
+intruder directions characterise how LoRA changes the spectrum [32], and adapters are combined in closed
+form [13, 16, 41, 44], by searching merge coefficients [2, 3, 11, 15], or edited by fixed rules [20, 38, 42];
+ROME and MEMIT write closed-form rank-one factual edits [27, 28]. Weight-space programming lets an
+LLM write code that edits network weights [10, 23, 36, 49]. SELFWRITE builds on these operators but
+changes who uses them and on what: the edited model itself composes them, guided by its own reasoning
+traces, and each accepted edit changes the model that writes the next one.
+3
+Method
+3.1
+Setting
+Let M0 be the original model and Mg the model after g accepted generations. In generation g, Mg acts
+as the editor and writes programs whose output is a LoRA ∆g = {(Am, Bm)}m∈Mg over a set of linear
+3
+
+
+1
+Observe
+2
+Write: 8 independent sessions
+3
+Select: hidden gate
+Mg answers 500
+fresh problems,
+4 samples each
+reads its own answers
+× wrong ✓right
+with full reasoning traces
+screen_results
+screen_output
+acts(source="own")
+editor = Mg (thinking), ≤30 tool rounds
+in a persistent Python session
+s1
+∆W1
+s2
+∆W2
+s3
+∆W3
+s4
+∆W4
+s5
+∆W5
+s6
+∆W6
+s7
+∆W7
+s8
+∆W8
+white-box toolkit
+read · construct · compute · edit ops
+∇
+no
+gradient
+0
+s1
+s2
+s3
+s4
+s5
+s6
+s7
+s8
+best ∆G > 0
+paired gain ∆G vs. Mg, 500 problems
+merge the best edit
+W ′ = W + BA ⇒Mg+1
+test (500):
+never shown to the editor
+gate statistics (no problem content) →sessions of later generations
+succession: Mg+1 is the next editor (new screen, same gate)
+Figure 2: One generation of SELFWRITE. (1) Observe: the current model Mg answers 500 freshly
+drawn problems four times, and the editor reads its own answers, reasoning included (Section 3.2). (2)
+Write: eight independent sessions of the editor Mg, each with up to 30 tool rounds over a white-box
+toolkit for its own weights, each return a program that builds one LoRA ∆Wk (Section 3.3). (3) Select:
+every candidate is graded once on the hidden gate, paired problem by problem with Mg; the largest strictly
+positive gain is merged, and Mg+1 becomes the next editor (Section 3.4); gate statistics reach the sessions
+of later generations. Bars are schematic. The test split is never shown to the editor.
+modules Mg. A candidate must pass the checks
+rank(BmAm) ≤64,
+∥BmAm∥F / ∥W (m)
+g
+∥F ≤τ = 0.1
+∀m ∈Mg,
+(1)
+where W (m)
+g
+is the current weight of module m, and returning no edit (keeping Mg) is always allowed. An
+accepted edit is merged,
+W (m)
+g+1 = bf16
+ W (m)
+g
++ BmAm
+
+,
+m ∈Mg,
+(2)
+with accumulation in FP32, and the merged model Mg+1 is the editor of generation g + 1.
+Data roles.
+All problems come from one decontaminated training pool, split once into three disjoint parts:
+a gate set G of 500 problems that decides acceptance, a test set of 500 problems that is reported and never fed
+back, and the rest. Each generation draws a fresh screen set Sg of 500 problems from the rest; the remaining
+problems form the generation’s train set, whose statements and gold answers programs may read. Scoring
+samples four answers per problem in thinking mode (temperature 0.6, top-p 0.95, top-k 20, up to 16,384
+tokens, fixed seed), and a problem’s score s(x) ∈[0, 1] is the fraction of correct answers under deterministic
+answer matching. For a candidate c and the current model Mg, the paired gain on G is
+∆G(c) = 1
+|G|
+X
+x∈G
+ sc(x) −sMg(x)
+
+,
+(3)
+which editors of later generations receive as feedback together with a 95% paired-bootstrap confidence
+interval and the counts and ids of the problems fixed and broken.
+4
+
+
+Table 1: The editor’s toolkit (full signatures in Table 3). W: current weight of a module; (ui, σi, vi): its
+singular triplets. No tool computes a gradient or trains.
+Observe
+screen_results,
+screen_output
+(own
+answers,
+reasoning
+included),
+train_example,
+diagnostics
+Read
+svd (top-k triplets of W), acts (activation statistics on own answers or prompts), tensors,
+output_matrices
+Construct
+rank1 (s uv⊤),
+from_direction (∆Wk
+=
+αd),
+scale_singular (P
+i(fi−1)σiuiv⊤
+i ),
+project_out (−α uu⊤W), direction, unit
+Compute
+tensor_compute: sandboxed CPU PyTorch on up to four FP32 weight tensors →statistics, vectors or
+LoRA factors
+Operate
+scale, interpolate, combine, drop, truncate_rank, intruder_scale, orthogonalize,
+ties, ...
+Check
+inspect, train_loss (forward-only NLL on train problems), compare (fixed / broken problems)
+3.2
+Observe: the model reads its own answers
+At the start of each generation Mg answers the 500 screen problems once (four samples each). Every
+editing message carries a summary of this run: accuracy, the distribution of correct samples per problem,
+the truncation rate, and a few failed problems with statement, gold answer and extracted answer. Two free
+tools expose the full record: screen_results filters problems by outcome (all; wrong, unstable or right:
+0, 1–3 or 4 of 4 samples correct), and screen_output pages through any sampled answer including its
+reasoning. The same answers feed activation statistics: acts(source=’own’) runs the current weights
+on the problem plus the model’s own answer (its first sample), so the editor can contrast how a layer behaves
+when it reasons correctly and when it fails.
+3.3
+Write: agentic editing sessions
+Each candidate is written in one session of the editor Mg in thinking mode. The session offers three chat
+tools: run_python executes code in a sandboxed Python process that persists across calls (variables,
+handles and imports survive), read_record opens the program and feedback of any earlier candidate,
+and search_history lists every candidate tried in this and all earlier generations with its modules, rank,
+tools used and gate outcome. Inside run_python the editor calls the toolkit in Table 1 through an api
+object. After at most 30 tool rounds the editor returns a self-contained program main(api) that rebuilds
+the edit; the program runs in a fresh sandbox and its LoRA is checked against Equation (1). Intermediate
+edits can be stored with save_edit and reloaded by the final program.
+The toolkit supports edits that are grounded in the model’s own behaviour. A typical construction, sug-
+gested in the editor’s prompt, collects activations of one layer on the model’s own correct and incorrect an-
+swers, forms the normalised difference d = (¯awrong−¯aright)/∥¯awrong−¯aright∥, and removes it from the layer’s
+output matrices with project_out, which adds the rank-one term B = −αd, A = d⊤W. Other programs
+rescale a few singular directions of selected modules, add activation directions with from_direction,
+or compute exact factors with tensor_compute; train_loss provides a cheap forward-only check
+on train problems before a candidate is graded. Activation statistics and losses are charged to a GPU-time
+budget, while observation, reading and construction are free. Figure 3 shows a program of this kind.
+3.4
+Select: hidden gate, merge and succession
+A generation runs eight independent sessions in parallel, each producing one candidate. Algorithm 1 sum-
+marises one generation. Every candidate is graded once on G (500 problems, four samples each) and com-
+pared with Mg by Equation (3); the scores of Mg on G are computed once per generation with the same
+5
+
+
+def main(api):
+wrong = [r["id"] for r in api.screen_results(filter="wrong", limit=64)]
+right = [r["id"] for r in api.screen_results(filter="right", limit=64)]
+lora = api.new_lora()["lora"]
+for layer in (44, 48, 52):
+mod = f"layers.{layer}.mlp.down_proj"
+a = api.acts(module=mod, ids=wrong, source="own")
+b = api.acts(module=mod, ids=right, source="own")
+d = api.direction(a=a["handle"] + ".out_mean",
+b=b["handle"] + ".out_mean")
+for m in api.output_matrices(layer=layer):
+lora = api.project_out(target=lora, module=m["module"],
+u=d["vector"], alpha=0.5)["lora"]
+# forward-only sanity check on train problems
+if api.train_loss(lora=lora, n=64)["delta"] > 0:
+lora = api.scale(lora=lora, s=0.5)["lora"]
+return {"lora": lora}
+Figure 3: An illustrative SELFWRITE program (real tool names and signatures; layers and constants are
+examples): contrast the model’s activations on its own wrong and right answers, and project the contrast
+direction out of the layers’ output matrices.
+decoding and seed. The editor never reads a gate problem: sessions of later generations see only each earlier
+candidate’s accuracy, paired gain, confidence interval and the counts and ids of fixed and broken problems,
+and no tool accepts a gate id. At the end of the generation, the candidate with the largest strictly positive
+paired gain is accepted and merged by Equation (2); if none improves, Mg is kept. The loop stops after three
+consecutive generations without an accepted edit. After each generation the current model is also scored
+on the test split for logging; these scores are never shown to the editor, and we report M0 and the final
+model. Earlier generations’ best programs are shown to the next editor and every attempt stays searchable,
+so experience accumulates while the editing model itself changes.
+Safe self-modification.
+The loop changes weights only through programs that run in a sandbox without
+network access, read only train and screen problems, and produce edits that pass the caps in Equation (1).
+Acceptance is decided by deterministic grading on data the editor cannot read, never by the model’s own
+judgement, and every accepted edit is a stored program plus a low-rank tensor that a human can audit or
+revert.
+3.5
+Implementation
+The editor writes each LoRA from zero; nothing is trained at any point. Seven data-parallel vLLM [21]
+replicas of Mg serve the editor, hot-load candidate LoRAs and split the gate problems, and one GPU holds
+a Transformers copy of Mg for SVD, activation statistics, forward losses and merging (Section A).
+4
+Experimental Setup
+Model and data.
+We use Qwen3.8-27B [29], a dense model with full-attention and Gated DeltaNet layers,
+as M0; the same model is the first editor. All problems come from DAPO-Math-17K [45] after decontam-
+ination against MATH, GSM8K, AIME, AMC and OlympiadBench (exact match after normalisation, or at
+least half of the 13-grams shared) and removal of internal duplicates, which leaves 14,738 problems. From
+this pool we fix a gate set of 500 problems and a test set of 500 problems, pairwise disjoint by id and by
+6
+
+
+Algorithm 1 One generation of SELFWRITE.
+Require: current model Mg; gate set G; test set; clean pool P; archive and history A
+1: Sg ←500 problems drawn afresh from P \ (G ∪test); train set Tg ←P \ (G ∪test ∪Sg)
+2: Mg answers Sg (4 samples, thinking mode); store answers, reasoning and summary
+3: score Mg on G (4 samples, same decoding and seed)
+4: for k = 1, . . . , 8 do
+▷independent sessions, run in parallel
+5:
+editor Mg explores with run_python, read_record, search_history (≤30 tool rounds)
+6:
+editor returns program pk; run pk in a fresh sandbox ⇒LoRA ck
+7:
+if ck passes the caps (Equation (1)) then
+8:
+hot-load ck on all replicas; score on G; ∆k ←∆G(ck) (Equation (3))
+9:
+record ∆k, its CI and fixed / broken counts and ids for later generations
+10: k⋆←arg maxk ∆k over candidates with ∆k > 0
+11: if k⋆exists then
+12:
+Mg+1 ←Mg ⊕ck⋆(Equation (2))
+13: else
+14:
+Mg+1 ←Mg
+15: add the generation’s programs and outcomes to A; score Mg+1 on the test set (logged, never shown to
+the editor)
+statement. Each generation draws a fresh screen set of 500 problems from the rest; the remaining 13,238
+problems are that generation’s train set.
+Protocol.
+We run five generations of SELFWRITE. Each generation has eight independent editing sessions
+with up to 30 tool rounds each; tool turns and the final turn are capped at 16,384 output tokens, and the editor
+samples in thinking mode (temperature 0.6, top-p 0.95, top-k 20). Screen, gate and test scoring use the same
+thinking-mode decoding with four samples per problem (avg@4) and a fixed seed. The candidate with the
+largest strictly positive paired gain on the gate set is merged. Runs use one node with eight GPUs: seven
+vLLM [21] replicas of Mg and one tool GPU (Section 3.5); all settings are listed in Table 4.
+Metrics.
+We report the gate accuracy (avg@4) of the current model after every generation, the paired gain
+∆G of each accepted edit over the model that wrote it (Equation (3)), and the test accuracy of M0 and of the
+final model on the 500 test problems, both as avg@4 (mean accuracy over the four samples) and as pass@4
+(a problem counts as solved if any of its four samples is correct).
+5
+Results
+5.1
+Gains across generations
+Table 2 and Figure 4 follow the current model through five generations of SELFWRITE. Each generation
+the edited model writes the next edit, and an edit is merged only when it beats the model that wrote it on the
+hidden gate, so every accepted step is a paired gain the model produced by editing itself. SELFWRITE raises
+gate accuracy from 73.95% for M0 to 76.45% for the final model M5, a cumulative gain of 2.50 points.
+The accepted edits gain +1.20, +0.50, +0.10 and +0.70 points. The first edit brings the largest step, and
+every later generation, written by a model that has already edited itself, still finds a further improvement;
+the fourth generation, written by M3, brings the second-largest step: the edited model remains an effective
+editor of its own weights.
+7
+
+
+Gate
+Test
+Model
+avg@4
+∆G
+avg@4
+pass@4
+M0 (Qwen3.8-27B)
+73.95
+–
+76.30
+82.60
+M1
+75.15
++1.20
+–
+–
+M2
+75.65
++0.50
+–
+–
+M3
+75.75
++0.10
+–
+–
+M4
+76.45
++0.70
+–
+–
+M5 (final)
+76.45
+0.00
+77.75
+84.80
+M5 −M0
++2.50
++1.45
++2.20
+Table 2: Self-editing raises gate accuracy by 2.50
+points, and the final model gains 1.45 points avg@4
+and 2.20 points pass@4 on the held-out test split.
+Gate accuracy after each generation and final test ac-
+curacy (%). ∆G: paired gain over the previous model
+on the gate set (points). The test split is reported for M0
+and the final model.
+0
+1
+2
+3
+4
+5
+Generation g (model Mg)
+72
+73
+74
+75
+76
+77
+78
+Gate accuracy (%, avg@4)
+M0
++2.5
+Figure 4: Gate accuracy rises from 73.95%
+(M0) to 76.45% (M5).
+Gate accuracy (%,
+avg@4) of the current model Mg after each gen-
+eration; dashed: M0.
+5.2
+Held-out test accuracy
+The test split is never screened, gated or shown to the editor, so it measures whether the self-written edits
+generalise beyond the problems that selected them. On these 500 problems, avg@4 accuracy rises from
+76.30% for M0 to 77.75% for M5 (+1.45 points) and pass@4 from 82.60% to 84.80% (+2.20 points; Table 2)
+without a single gradient step. The edited model both answers more reliably per sample and solves problems
+that M0 missed in all four samples, so the self-written edits carry over to problems that played no part in
+selecting them.
+6
+Conclusion
+We introduced gradient-free recursive self-editing, in which a language model writes the program that
+changes its own weights and the edited model writes the next change. SELFWRITE grounds each edit
+in the model’s own reasoning on fresh problems, explores its weights in an agentic session with a white-box
+toolkit, accepts an edit only on a hidden paired gate, and merges it so the improved model becomes the next
+editor. On Qwen3.8-27B, five generations raise gate accuracy by 2.50 points (73.95% to 76.45%) and held-
+out test accuracy by 1.45 points avg@4 (76.30% to 77.75%) and 2.20 points pass@4 (82.60% to 84.80%)
+without a single gradient step.
+Discussion.
+The loop needs no reward model, no gradient and no human-written edit: the model decides
+where and how to change its weights from its own answers, and a fixed paired gate decides whether the
+change is kept. Every gain in Table 2 is therefore a change the model chose for itself, stored as a short
+program and a low-rank tensor that can be read, rerun or reverted. Because the improved model writes
+the next edit, the editor improves together with the model it edits. The cost of a generation is dominated by
+sampling the screen and grading eight candidates, so the loop scales with inference rather than with training.
+Future work.
+Next steps are self-editing across several domains at once, longer horizons with more gen-
+erations, larger editors, and richer edit spaces beyond low-rank updates, such as edits that change several
+modules jointly.
+8
+
+
+References
+[1] Emre Can Acikgoz, Cheng Qian, Heng Ji, Dilek Hakkani-Tür, and Gokhan Tur. TT-SI: Self-Improving
+LLM Agents with Test-Time Training. In Findings of the Association for Computational Linguistics:
+ACL 2026, pages 9483–9508, 2026. doi: 10.18653/v1/2026.findings-acl.462.
+[2] Lenny Aharon, Neta Glazer, and Lior Aharon. Audit Before You Merge: Provenance, Probing, and
+Continual LoRA Composition. In ICML 2026 Workshop on Continual Adaptation at Scale (CATS),
+2026. arXiv:2611.10684.
+[3] Takuya Akiba, Makoto Shing, Yujin Tang, Qi Sun, and David Ha. Evolutionary Optimization of Model
+Merging Recipes. Nature Machine Intelligence, 7:195–204, 2025. doi: 10.1038/s42256-024-00975-8.
+[4] Rujikorn Charakorn, Edoardo Cetin, Yujin Tang, and Robert Tjarko Lange. Text-to-LoRA: Instant
+Transformer Adaption. In International Conference on Machine Learning (ICML), 2025.
+[5] Tong Chen, Hao Fang, Patrick Xia, Xiaodong Liu, Benjamin Van Durme, Luke Zettlemoyer, Jianfeng
+Gao, and Hao Cheng. Generative Adapter: Contextualizing Language Models in Parameters with A
+Single Forward Pass. In International Conference on Learning Representations (ICLR), 2025.
+[6] Alistair Cheong, Haolin Cong, Tyler Yang, and Dustin Miao. Search over Self-Edit Strategies for LLM
+Adaptation. arXiv preprint arXiv:2601.14532, 2026.
+[7] Irving John Good. Speculations Concerning the First Ultraintelligent Machine. In Advances in Com-
+puters, volume 6, pages 31–88. Academic Press, 1966. doi: 10.1016/S0065-2458(08)60418-0.
+[8] Prannay Hebbar, Yogendra Manawat, Samuel Verboomen, Alesia Ivanova, Selvam Palanimalai, Kunal
+Bhatia, and Vignesh Baskaran. SIA: Self Improving AI with Harness & Weight Updates. arXiv preprint
+arXiv:2605.27276, 2026.
+[9] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and
+Weizhu Chen. LoRA: Low-Rank Adaptation of Large Language Models. In International Conference
+on Learning Representations (ICLR), 2022.
+[10] Junru Hu, Cheng Tang, Wei Li, Hongze Zhu, Chun-Mei Feng, Qi Zhang, Yirong Chen, and Ming Hu.
+Exploring Weight-Space Programming: Capabilities, Generalization, and Limitations. arXiv preprint
+arXiv:2611.09382, 2026.
+[11] Chengsong Huang, Qian Liu, Bill Yuchen Lin, Tianyu Pang, Chao Du, and Min Lin. LoraHub: Effi-
+cient Cross-Task Generalization via Dynamic LoRA Composition. In Conference on Language Mod-
+eling (COLM), 2024.
+[12] Chengsong Huang, Wenhao Yu, Xiaoyang Wang, Hongming Zhang, Zongxia Li, Ruosen Li, Jiaxin
+Huang, Haitao Mi, and Dong Yu. R-Zero: Self-Evolving Reasoning LLM from Zero Data. In Interna-
+tional Conference on Learning Representations (ICLR), 2026.
+[13] Gabriel Ilharco, Marco Tulio Ribeiro, Mitchell Wortsman, Suchin Gururangan, Ludwig Schmidt, Han-
+naneh Hajishirzi, and Ali Farhadi. Editing Models with Task Arithmetic. In International Conference
+on Learning Representations (ICLR), 2023.
+[14] Yoichi Ishibashi, Taro Yano, and Masafumi Oyamada. Can Large Language Models Invent Algorithms
+to Improve Themselves?: Algorithm Discovery for Recursive Self-Improvement through Reinforce-
+ment Learning. In Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the
+Association for Computational Linguistics (NAACL), 2025.
+9
+
+
+[15] Tao Jiang, Xinmeng Yu, Chenhao Yi, Yiling Wu, Yan Li, Ran Cheng, Dongmei Jiang, and Jianguo
+Zhang. EvoGM: Learning to Merge LLMs via Evolutionary Generative Optimization. In International
+Conference on Machine Learning (ICML), 2026.
+[16] Xisen Jin, Xiang Ren, Daniel Preot,iuc-Pietro, and Pengxiang Cheng. Dataless Knowledge Fusion
+by Merging Weights of Language Models. In International Conference on Learning Representations
+(ICLR), 2023.
+[17] Junmo Kang, Hongyin Luo, Yada Zhu, Jacob Hansen, James Glass, David Cox, Alan Ritter, Rogerio
+Feris, and Leonid Karlinsky. Self-Specialization: Uncovering Latent Expertise within Large Language
+Models. In Findings of the Association for Computational Linguistics: ACL 2024, 2024.
+[18] Junmo Kang, Leonid Karlinsky, Hongyin Luo, Zhen Wang, Jacob Hansen, James R. Glass, David
+Cox, Rameswar Panda, Rogerio Feris, and Alan Ritter. Self-MoE: Towards Compositional Large Lan-
+guage Models with Self-Specialized Experts. In International Conference on Learning Representations
+(ICLR), 2025.
+[19] Haechan Kim, Yoonho Lee, Gisang Lee, Chelsea Finn, and Kangwook Lee. WHALE: A Simple
+Recipe for Joint Harness-Weight Optimization. arXiv preprint arXiv:2609.00196, 2026.
+[20] Vishnuprasadh Kumaravelu, Sunil Gupta, and P. K. Srijith. Post-Optimization Adaptive Rank Alloca-
+tion for LoRA. arXiv preprint arXiv:2604.27796, 2026.
+[21] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. Efficient Memory Management for Large Language Model
+Serving with PagedAttention. In Proceedings of the 29th Symposium on Operating Systems Principles
+(SOSP), 2023. doi: 10.1145/3600006.3613165.
+[22] Hyunin Lee, Jinglue Xu, Jeffrey Seely, Donghyun Lee, Somayeh Sojoudi, Matei Zaharia, and
+Yujin Tang.
+Recursive Self-Improvement through Multi-Agent Self-Supervision.
+arXiv preprint
+arXiv:2610.12176, 2026.
+[23] Mengran Li, Bo Li, Weijing Zhao, Chengyang Zhang, Boyu Zhang, Jinfeng Xu, Zelin Zang, Victor
+C. M. Leung, and Stan Z. Li. WeightLoop: Weight-Space Programming with Experimental Feedback.
+arXiv preprint arXiv:2611.07319, 2026.
+[24] Qizheng Li, Yifei Zhang, Xiao Yang, Xu Yang, Zhuo Wang, Bowen Xian, Weiqing Liu, and Jiang Bian.
+FT-Dojo: Towards Autonomous LLM Fine-Tuning with Language Agents. In International Confer-
+ence on Machine Learning (ICML), pages 72523–72548, 2026. URL https://proceedings.
+mlr.press/v306/li26jl.html.
+[25] Haochen Luo, Yi Huang, Sichun Luo, Fengyuan Liu, Lei Li, Zefa Hu, Junlan Feng, and Qi Liu.
+Harness-Aware Self-Evolving: Co-Evolving Model Weights, Harness, and Task Solutions.
+arXiv
+preprint arXiv:2607.03935, 2026.
+[26] Fanxu Meng, Zhaohui Wang, and Muhan Zhang.
+PiSSA: Principal Singular Values and Singular
+Vectors Adaptation of Large Language Models. In Advances in Neural Information Processing Systems
+(NeurIPS), 2024.
+[27] Kevin Meng, David Bau, Alex Andonian, and Yonatan Belinkov. Locating and Editing Factual Asso-
+ciations in GPT. In Advances in Neural Information Processing Systems (NeurIPS), 2022.
+10
+
+
+[28] Kevin Meng, Arnab Sen Sharma, Alex Andonian, Yonatan Belinkov, and David Bau. Mass-Editing
+Memory in a Transformer. In International Conference on Learning Representations (ICLR), 2023.
+[29] Qwen Team. Qwen3.8-27B. Model card, https://huggingface.co/Qwen/Qwen3.8-27B,
+2026.
+[30] Ben Rank, Hardik Bhatnagar, Ameya Prabhu, Shira Eisenberg, Karina Nguyen, Matthias Bethge, and
+Maksym Andriushchenko. PostTrainBench: Can LLM Agents Automate LLM Post-Training?
+In
+International Conference on Machine Learning (ICML), pages 103808–103823, 2026.
+[31] Jürgen Schmidhuber. Gödel Machines: Self-Referential Universal Problem Solvers Making Provably
+Optimal Self-Improvements. arXiv preprint cs/0309048, 2003.
+[32] Reece Shuttleworth, Jacob Andreas, Antonio Torralba, and Pratyusha Sharma. LoRA vs Full Fine-
+tuning: An Illusion of Equivalence. In Advances in Neural Information Processing Systems (NeurIPS),
+2025.
+[33] Xinyuan Song, Zekun Cai, and Liang Zhao. When AI Reviews Its Own Code: Recursive Self-Training
+Collapse in Code LLMs. arXiv preprint arXiv:2606.28438, 2026.
+[34] Dhruv Srikanth, Bingchen Zhao, Dixing Xu, Yuxiang Wu, and Zhengyao Jiang.
+Recursive self-
+improvement of AI research agents. arXiv preprint arXiv:2609.26457, 2026.
+[35] Qi Sun, Edoardo Cetin, and Yujin Tang. Transformer-Squared: Self-adaptive LLMs. In International
+Conference on Learning Representations (ICLR), 2025.
+[36] Rikiya Takehi, Jayden Teoh, Alex Zhang, and Omar Khattab. Sparks of Weight-Space Programming:
+LLMs can natively read & write neural network weights. Blog post, https://rikiyat.github.
+io/blog/weight-space-programming/, 2026. Accessed 2026-11-21.
+[37] Zihan Tan, Leixin Sun, Zitong Shi, Yitao Liu, Jiajun Wu, Nathaniel Brooks, Jiaru Qian, Xiaoran Shang,
+Suyuan Huang, Yi Ding, Yangxu Liao, Mukai Li, Qiushi Sun, Shudong Liu, Xuankun Rong, Xiaohang
+Yu, Zhuo Chen, Hejia Geng, Chenxin Li, Aozhou Wang, Zengji Tu, Robert Tang, Yuxin Zhan, Eric
+Jiang, Yuxin Wu, Jianqing Zhang, Xiao Liang, Fang Wu, Haochi Zhang, Alexander Marlow, and
+Guancheng Wan. MetaRSI / RSI2: A Meta-Recursive Self-Improving System for Recursive Self-
+Improving Systems Themselves. arXiv preprint arXiv:2609.06396, 2026.
+[38] Huy Quoc To, Fuyi Li, Guangyan Huang, and Ming Liu. TaDA: Calibrated Probe Gating for Task-
+Domain LoRA Merging. arXiv preprint arXiv:2606.05016, 2026.
+[39] Nitin Vetcha and Dianbo Liu. SOLAR: A Self-Optimizing Open-Ended Autonomous Agent for Life-
+long Learning and Continual Adaptation. CEUR Workshop Proceedings, 4183, 2026. AAAI-26 Bridge
+on Streaming Continual Learning; arXiv:2605.20189.
+[40] Zhepei Wei, Wenlin Yao, Baolin Peng, Danqing Wang, Qianhui Wu, Hao Cheng, Yu Meng, and
+Jianfeng Gao.
+Self-Evolving Coding Agents via Harness-Policy Optimization.
+arXiv preprint
+arXiv:2610.22791, 2026.
+[41] Prateek Yadav, Derek Tam, Leshem Choshen, Colin A. Raffel, and Mohit Bansal. TIES-Merging:
+Resolving Interference When Merging Models. In Advances in Neural Information Processing Systems
+(NeurIPS), 2023.
+11
+
+
+[42] Lina Yang, Yusheng Liao, Yanfeng Wang, and Yu Wang. SLoRA: Balancing Plasticity and Forgetting
+in Large Language Models for Continual Learning. In Proceedings of the 64th Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long Papers), pages 5437–5454, 2026.
+[43] Xunjian Yin, Xinyi Wang, Liangming Pan, Li Lin, Xiaojun Wan, and William Yang Wang. Gödel
+Agent: A Self-Referential Agent Framework for Recursively Self-Improvement. In Proceedings of the
+63rd Annual Meeting of the Association for Computational Linguistics (ACL), 2025. doi: 10.18653/
+v1/2025.acl-long.1354.
+[44] Le Yu, Bowen Yu, Haiyang Yu, Fei Huang, and Yongbin Li. Language Models are Super Mario: Ab-
+sorbing Abilities from Homologous Models as a Free Lunch. In International Conference on Machine
+Learning (ICML), 2024.
+[45] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian
+Fan, Gaohong Liu, Juncai Liu, Lingjun Liu, Xin Liu, Haibin Lin, Zhiqi Lin, Bole Ma, Guangming
+Sheng, Yuxuan Tong, Chi Zhang, Mofan Zhang, Ru Zhang, Wang Zhang, Hang Zhu, Jinhua Zhu, Jiaze
+Chen, Jiangjie Chen, Chengyi Wang, Hongli Yu, Yuxuan Song, Xiangpeng Wei, Hao Zhou, Jingjing
+Liu, Wei-Ying Ma, Ya-Qin Zhang, Lin Yan, Yonghui Wu, and Mingxuan Wang. DAPO: An Open-
+Source LLM Reinforcement Learning System at Scale. In Advances in Neural Information Processing
+Systems (NeurIPS), 2025. doi: 10.52202/085713-3775.
+[46] Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho, Xian Li, Sainbayar Sukhbaatar, Jing Xu, and
+Jason E. Weston. Self-Rewarding Language Models. In International Conference on Machine Learn-
+ing (ICML), 2024.
+[47] Eric Zelikman, Eliana Lorch, Lester Mackey, and Adam Tauman Kalai.
+Self-Taught Optimizer
+(STOP): Recursively Self-Improving Code Generation.
+In Conference on Language Modeling
+(COLM), 2024.
+[48] Jenny Zhang, Shengran Hu, Cong Lu, Robert Lange, and Jeff Clune. Darwin Gödel Machine: Open-
+Ended Evolution of Self-Improving Agents. In International Conference on Learning Representations
+(ICLR), 2026.
+[49] Jusheng Zhang, Keze Wang, and Liang Lin. Can LLMs Debug Robots by Editing Their Weights?
+arXiv preprint arXiv:2611.09376, 2026.
+[50] Andrew Zhao, Yiran Wu, Yang Yue, Tong Wu, Quentin Xu, Matthieu Lin, Shenzhi Wang, Qingyun
+Wu, Zilong Zheng, and Gao Huang. Absolute Zero: Reinforced Self-play Reasoning with Zero Data.
+In Advances in Neural Information Processing Systems (NeurIPS), 2025. doi: 10.52202/085713-3534.
+[51] Adam Zweiger, Jyothish Pari, Han Guo, Yoon Kim, and Pulkit Agrawal. Self-Adapting Language
+Models. In Advances in Neural Information Processing Systems (NeurIPS), 2025. doi: 10.52202/
+085713-2483.
+A
+Method Details of SELFWRITE
+A.1
+Tools
+Table 3 lists the program tools with their costs; every tool takes keyword arguments and returns handles
+to objects held by the trusted runtime. Exploration through run_python uses the same tools, and GPU
+tools draw on a separate 600-second exploration budget per generation, shared by the eight sessions; no tool
+evaluates a candidate.
+12
+
+
+Table 3: Program tools. “Free” tools cost nothing; GPU tools draw on the generation’s 7,200-second GPU
+budget, shared by its eight programs; tensor_compute runs on CPU within the program’s wall clock.
+Tool
+Purpose
+Cost
+screen_results(ids, filter,
+limit, offset)
+own screen answers: statement, gold, extracted answers,
+scores
+free
+screen_output(id, sample,
+offset)
+one full answer, reasoning included, paged
+free
+train_ids, train_example(id)
+train problems with gold answers
+free
+modules,
+tensors,
+output_matrices
+module and tensor names and shapes
+free
+diagnostics(module, layer,
+top, sort)
+per-module norms, singular values, merged-edit norm,
+effective rank, intruder score, relative change
+free
+svd(module, k)
+top-k singular triplets of the current weight
+free
+acts(module, ids, k, source)
+activation means and principal directions on train
+prompts, screen prompts or own answers
+GPU
+new_lora,
+rank1,
+from_direction,
+scale_singular
+closed-form low-rank constructions
+free
+unit, direction, project_out
+vector algebra; W ←W −αuu⊤W as a rank-one term
+free
+tensor_compute(code,
+tensors, vectors)
+sandboxed CPU PyTorch on up to four FP32 tensors
+CPU time
+scale,
+interpolate,
+combine,
+drop,
+truncate_rank,
+intruder_scale,
+relchange_prune,
+orthogonalize, ties
+LoRA operators
+free
+stack, candidate(cid)
+merged edits of earlier generations; earlier candidates
+free
+save_edit,
+load_edit,
+list_edits, drop_edit
+keep edits between exploration and the final program
+free
+inspect(lora)
+modules, rank, cap check
+free
+train_loss(lora, ids, n)
+forward-only answer NLL on train problems vs. without
+the edit
+GPU
+compare(cid, other)
+fixed / broken problems between evaluated models (ids
+and statistics)
+free
+A.2
+What the editor sees
+The system prompt describes the setting (the editor is the model being edited; edits are merged if they win
+on the hidden gate), the caps, the toolkit with signatures, the number of tool rounds, and that the session
+is one of eight independent sessions. Every message carries the summary of the current model’s screen
+answers, the diagnostics table, the gate outcomes of earlier generations’ candidates (accuracy, paired gain
+and interval, fixed and broken counts; search_history and read_record also list the ids of fixed
+and broken problems, never their content), and the best programs of earlier generations. Long sessions are
+compacted: older tool outputs and reasoning are elided once the prompt exceeds 60% of the 131,072-token
+context.
+A.3
+Sandbox and data boundaries
+Programs and run_python code run in a separate process with memory and time limits and no network
+access; tools are reached only through the api object, and objects are referred to by handles. Activation
+13
+
+
+tools accept only train or screen ids, the statements and answers of gate and test problems are never readable,
+and the final program must be self-contained: it is re-run from scratch and its output is checked before
+grading.
+B
+Hyper-parameters and Compute
+Table 4 lists the settings of the main run (math).
+Table 4: Hyper-parameters of SELFWRITE (main run).
+Setting
+Value
+Model and decoding
+Model M0
+Qwen3.8-27B, BF16
+Editor
+current model Mg, thinking mode; temperature 0.6, top-p 0.95, top-k 20
+Editor output caps
+16,384 tokens per tool turn and for the final turn; context 131,072 tokens
+Editor session limits
+30 tool rounds, 100 tool calls, 160,000 completion tokens, 2,400 s per candidate
+Screen / gate / test decoding
+thinking mode, temperature 0.6, top-p 0.95, top-k 20, ≤16,384 tokens, 4 sam-
+ples (avg@4), seed 42
+Grading
+deterministic math answer equivalence
+Data
+Pool
+DAPO-Math-17K, 14,738 problems after decontamination and de-duplication
+Gate set G
+500 problems, fixed, never readable
+Test set
+500 problems, fixed, reported only
+Screen set
+500 problems, drawn afresh each generation
+Train set
+remaining 13,238 problems per generation (statements and gold answers read-
+able)
+Edits
+LoRA rank cap
+64 per module
+Norm cap τ
+∥∆W∥F /∥Wg∥F ≤0.1 per module
+Merge
+W ′ = bf16(W + BA), FP32 accumulation, edited shards only
+Search and gate
+Sessions per generation
+8 independent sessions, 1 candidate each
+Acceptance
+largest strictly positive paired gain on G
+Generations
+5; stop after 3 consecutive generations without acceptance
+GPU budget
+per generation, shared by the 8 sessions: 7,200 s for programs, 600 s for explo-
+ration
+tensor_compute
+≤4 tensors per call, 300 s, 16 GB, CPU only
+Program sandbox
+1,800 s, 16 GB, no network
+Hardware
+GPUs
+8 per run: 7 vLLM replicas of Mg (editor, scoring, LoRA hot-loading) + 1 tool
+GPU (SVD, activations, losses, merge)
+14

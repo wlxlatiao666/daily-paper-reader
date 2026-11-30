@@ -1,0 +1,1319 @@
+Improving the Improver: Semantic PID Control for
+Medical Agent Self-Improvement
+Dexia Chen1,*, Yilong Hu1,*, Wenqi Zhong1,2,*, Guangyu Guo1,2,*,
+Tony C. W. MOK1, Ling Zhang1, Zhongwei Qiu1,2,†
+1DAMO Academy, Alibaba Group
+2Zhejiang University
+{chendexia.cdx, boyue.hyl, qiuzhongwei.qzw}@alibaba-inc.com
+*These authors contributed equally.
+†Corresponding author.
+Abstract
+High-stakes vertical medical tasks, such as postoperative
+pathological staging and long-term survival prediction, de-
+mand multi-step clinical reasoning over heterogeneous ev-
+idence under weak supervision and high outcome uncer-
+tainty.
+While we first orchestrate CliAgent, a domain-
+tailored clinical agent workflow that systematically grounds
+predictions in multi-modal patient evidence, manually de-
+signed medical agents remain constrained by static, brit-
+tle rules.
+Moreover, existing recursive self-improvement
+(RSI) methods suffer from feedback ambiguity and se-
+vere development-set overfitting when evolving agents in
+high-noise medical domains. Focusing on improving the
+improver, we propose Semantic PID-RSI, an evidence-
+guided control-theoretic framework for medical agent self-
+improvement. Inspired by PID control, our improver eval-
+uates candidate modification batches via three diagnostic
+roles: P isolates current clinical failure modes, I synthe-
+sizes longitudinal evidence from past trials, and D esti-
+mates response dynamics and regression risks (D-pre/D-
+post).
+Selected plans are compiled into behavior con-
+tracts for staged probing and independent adoption judg-
+ing.
+Instantiated and validated on challenging oncol-
+ogy tasks (pT/pN staging and survival prognosis), evolv-
+ing CliAgent with Semantic PID-RSI on a 3B-activated
+open-weight model achieves substantial gains (up to +6.27
+C-index points), outperforming overfitting-prone RSI base-
+lines and approaching the performance of frontier propri-
+etary models (e.g., GPT-6 series) equipped with CliAgent.
+1. Introduction
+High-stakes vertical medical tasks, exemplified by postop-
+erative pathological staging (e.g., pT and pN staging) and
+long-term survival prediction in oncology [2, 25], carry
+profound implications for clinical treatment planning. Un-
+like routine medical question answering [18, 24], decision-
+making in specialized clinical domains demands multi-step
+reasoning over noisy, heterogeneous patient evidence un-
+der weak supervision and high outcome uncertainty [4,
+9]. When applied directly, general-purpose large language
+models (LLMs) struggle to systematically weigh conflict-
+ing clinical indicators [6]. To structure clinical decision-
+making beyond raw prompting, building on recent advances
+in medical agentic workflows [12, 26, 27], we first orches-
+trate CliAgent, a domain-tailored clinical agent workflow
+that systematically grounds predictions in multi-modal pa-
+tient evidence through structured extraction, rule verifica-
+tion, and risk aggregation, establishing a reliable reasoning
+foundation across diverse LLM backbones.
+Despite providing a strong structural prior, manually
+orchestrated medical agents like CliAgent remain bottle-
+necked by static, human-crafted aggregation rules that are
+brittle across complex patient subpopulations. Recursive
+self-improvement (RSI) and automated agent optimization
+methods, ranging from verbal self-reflection [15, 23] and
+prompt evolution [10, 29, 31] to executable workflow and
+program search [8, 19, 33, 34], offer a promising paradigm
+to automatically refine domain prompts and agentic struc-
+tures using evaluator feedback. However, when evolving
+medical agents in high-noise clinical environments, the ef-
+fectiveness of RSI is fundamentally bottlenecked by the
+quality of the improver itself, exposing two critical fail-
+ure modes. First, feedback ambiguity: an aggregate scalar
+score (e.g., AUC or Harrell’s C-index [7]) indicates whether
+performance shifted, but leaves ambiguous which specific
+clinical reasoning step caused the error and whether a sim-
+ilar edit already failed in earlier rounds.
+Second, un-
+controlled regression and development-set overfitting:
+without explicit behavioral constraints, existing improvers
+greedily exploit spurious correlations on the development
+1
+arXiv:2611.28680v2  [cs.AI]  24 Nov 2026
+
+
+split while silently breaking valid clinical logic. For exam-
+ple, state-of-the-art RSI frameworks such as OPRO [29],
+Penguin-RSI, and ACE [34] achieve high development
+scores (up to 74.35% Avg.) but suffer severe generaliza-
+tion drops of 4.86–5.39 points on the held-out test cohort in
+our oncology tasks.
+To overcome these challenges, we shift focus to im-
+proving the improver and propose Semantic PID-RSI,
+an evidence-guided control-theoretic framework that recur-
+sively evolves CliAgent. Inspired by classic Proportional-
+Integral-Derivative (PID) control in dynamical systems [3],
+our improver replaces unconstrained reflection with three
+parallel, complementary diagnostic analyses over a shared
+batch of candidate modification plans. Specifically, Pro-
+portional (P) current-error analysis isolates concrete clini-
+cal failure modes observed in the active agent and grounds
+each proposal in a specific performance gap; Integral
+(I) historical-evidence analysis synthesizes longitudinal
+records from both successful and unsuccessful prior tri-
+als, preventing repetitive dead-ends while identifying when
+changed conditions justify revisiting an earlier hypothesis;
+and Derivative (D) response-and-risk analysis estimates in-
+tervention scope, dependencies, and regression risks prior
+to execution (D-pre), while reconciling expected versus re-
+alized behavioral shifts after evaluation (D-post). Evaluat-
+ing a common candidate batch through these three lenses
+makes immediate error correction, long-term trial memory,
+and regression risks directly comparable before allocating
+evaluation budget.
+Furthermore, Semantic PID-RSI enforces disciplined
+workflow evolution through behavior contracts and inde-
+pendent adoption.
+Rather than applying free-form edits
+to CliAgent, each selected plan is compiled into a formal
+behavior contract [17] specifying the intended behavioral
+delta, invariant behaviors to preserve, and explicit falsifi-
+cation criteria. Revised agents undergo staged probing fol-
+lowed by full development-set evaluation, after which an in-
+dependent adoption judge evaluates the measured response
+against the contract to decide whether to update the incum-
+bent program. Both adopted and rejected trials, together
+with their D-post discrepancy analyses, are archived into
+a structured research history, closing the loop between hy-
+pothesis formulation and empirical evidence.
+Instantiated and validated on three challenging oncol-
+ogy tasks (namely cancer pT staging, pN staging, and sur-
+vival prognosis), evolving CliAgent with Semantic PID-RSI
+on a lightweight 3B-activated open-weight model achieves
+substantial held-out test gains (up to +6.27 C-index points
+over the initial agent). Reaching the highest held-out av-
+erage among the compared RSI frameworks (70.30%), our
+3B-activated medical agent effectively curbs development-
+set overfitting, outperforming competing RSI baselines and
+even approaching frontier proprietary models equipped with
+CliAgent.
+Our contributions are summarized as follows:
+• We introduce CliAgent, a clinical agent workflow that
+combines report and CT evidence through structured ex-
+traction and aggregation for pathological staging and sur-
+vival prediction.
+• We propose Semantic PID-RSI, a control-inspired frame-
+work that assesses candidate modifications through
+current-error analysis (P), historical-evidence analysis (I),
+and response-and-risk analysis before and after evaluation
+(D-pre/D-post).
+• We combine behavior contracts, staged evaluation, inde-
+pendent adoption judging, and experience reuse to con-
+nect proposed changes with their observed effects and
+preserve evidence from both adopted and rejected trials.
+• On gastric-cancer prediction tasks, Semantic PID-RSI
+improves the held-out three-task average by 2.92 points
+and survival C-index by 6.27 points over initialization,
+achieving the highest held-out average among the com-
+pared RSI frameworks.
+2. Related Work
+2.1. Agent and Workflow Optimization
+Program and workflow search uses measured outcomes to
+guide structural or prompt-level changes to task-solving
+agents.
+OPRO treats language models as black-box op-
+timizers guided by scalar scores [29], while DSPy com-
+piles declarative language pipelines into optimizable mod-
+ules [10] and TextGrad backpropagates textual feedback to
+refine system components [31]. Extending optimization to
+executable structures, FunSearch search over code modifi-
+cations with automated evaluators [20], and ADAS search
+over agentic architectures represented as code or computa-
+tional graphs [8]. GEPA instead evolves prompts through
+natural-language reflection on execution trajectories with
+Pareto-aware selection [1]. A parallel line studies recur-
+sive self-improvement [5], where STOP improves its own
+optimization scaffolding [32] and G¨odel Agent formalizes
+self-referential improvement [30]. These methods establish
+evaluator-guided optimization, but aggregate task scores or
+free-form textual gradients often leave feedback ambiguity:
+the same outcome can motivate several different changes,
+inviting redundant exploration and development-set overfit-
+ting. Semantic PID-RSI addresses this gap by combining
+current-error (P), historical-evidence (I), and response-risk
+(D) analyses of a common candidate batch before any pro-
+gram edit is committed, while the search procedure and un-
+derlying models remain fixed.
+2.2. Feedback and Long-Term Memory
+Language-mediated feedback and memory let agents re-
+fine behavior across trials. Self-Refine alternates genera-
+2
+
+
+tion, self-feedback, and revision within a single task in-
+stance [16], and Reflexion persists verbal feedback in an
+episodic buffer to inform subsequent trials [23]. Beyond
+trial-level reflection, Voyager accumulates an ever-growing
+library of executable skills [28], and ExpeL extracts cross-
+task natural-language insights from both successful and
+failed trajectories [35]. These mechanisms show that struc-
+tured verbal experience can guide later decisions, yet the
+feedback is typically attached to outcomes rather than to
+explicit intervention hypotheses. In contrast, Semantic PID-
+RSI anchors feedback to explicit intervention hypotheses
+governed by behavior contracts. By archiving both adopted
+and rejected trials alongside pre- and post-evaluation dis-
+crepancy analyses, our framework prevents redundant ex-
+ploration and distinguishes repeated failures from hypothe-
+ses tested under shifted conditions.
+2.3. Autonomous Research and Medical Agents
+Recent work automates the scientific discovery lifecy-
+cle and deploys multi-agent systems in clinical domains.
+The AI Scientist and Agent Laboratory automate research
+workflows spanning idea generation, experimentation, and
+manuscript preparation [13, 22]. In medicine, MedAgents
+organizes fixed multi-disciplinary role-playing for zero-shot
+reasoning [26], and MDAgents adaptively selects collab-
+oration structures by task complexity, though its decision
+rules remain manually designed rather than learned from
+execution evidence [11]. AgentClinic benchmarks agents
+in simulated clinical environments [21], and Agent Hospi-
+tal evolves doctor agents from simulated medical records
+via its MedAgent-Zero strategy [12]. These efforts target
+open-ended research automation, clinical collaboration, or
+simulation-based evolution. Semantic PID-RSI instead con-
+centrates on the recursive self-improvement cycle of a med-
+ical task program itself: formulating a modification hypoth-
+esis, revising the executable workflow under behavior con-
+tracts, evaluating staged behavior on real gastric-cancer pT
+staging, pN staging, and survival prediction, and preserv-
+ing the resulting longitudinal evidence. By holding model
+weights, search-role definitions, and the independent adop-
+tion criterion fixed, it isolates and improves the improver,
+enabling reliable evolution under high clinical uncertainty.
+3. Method
+We introduce Semantic PID-RSI, a framework for improv-
+ing clinical agents through structured analysis of proposed
+program changes (Fig. 1). We initialize the agent with CliA-
+gent, which combines report and CT evidence for patholog-
+ical staging and survival prediction. At each search round,
+Semantic PID assesses candidate plans using current errors,
+previous trials, and anticipated response and risk. Selected
+plans are implemented under behavior contracts and evalu-
+ated before an independent judge decides whether to update
+the current program. Both accepted and rejected trials in-
+form subsequent search.
+3.1. Clinical Agent and Problem Formulation
+Given a patient case x = (R, V ) comprising a report R and
+CT images V , CliAgent produces predictions for patholog-
+ical T staging, pathological N staging, and survival progno-
+sis. Its task program h specifies the instructions, evidence
+use, and coordination of clinical reasoning. A fixed execu-
+tor Eθ runs the program to produce ˆy = Eθ(x; h).
+The initial program h0 coordinates a report subagent, K
+sequential CT subagents, and an aggregation and reasoning
+subagent, corresponding to the upper part of Fig. 1. The re-
+port and CT branches produce evidence that the aggregation
+subagent uses for prediction
+zrep = Arep(R),
+zCT = A(1:K)
+CT
+(V ),
+ˆy = Aagg(zrep, zCT),
+(1)
+where zrep and zCT are the outputs of the report and CT
+branches, respectively. The operator A(1:K)
+CT
+summarizes
+the complete CT branch, whose subagents execute in the
+order shown in the figure. Search revises the program gov-
+erning evidence interpretation and reasoning while keeping
+model parameters θ fixed.
+A fixed protocol Π specifies the tasks, available evi-
+dence, data partitions, model identities, evaluation metrics,
+and adoption criteria.
+We instantiate the framework on
+gastric-cancer prediction. Each search round targets one
+task τ, evaluated by AUC for pT or pN prediction and full-
+follow-up C-index for survival prediction. At round t, ht is
+the parent program to be edited, ˆht is the currently retained
+program, and Et contains task-evaluation evidence and prior
+trial records. Initialized with ˆh0 = h0, the search updates
+the retained program through
+ˆht+1 = U(ht, ˆht; Π, Et),
+(2)
+where U comprises candidate generation, PID analysis, re-
+vision, evaluation, and adoption. The notation distinguishes
+the program used as the editing base from the program used
+as the adoption reference, although these can be the same
+program. The next-round arrow in Fig. 1 summarizes the
+continuation of search after the adoption decision.
+3.2. Semantic PID-Guided Candidate Search
+To connect task-level feedback to specific program changes,
+the Propose module receives the parent ht, current task ev-
+idence, and relevant history, and generates a batch {ci}M
+i=1,
+with M = 5 by default. Each plan specifies a target prob-
+lem, a proposed mechanism, the intended edit, expected be-
+havior, and evidence that would support or refute it. The
+3
+
+
+RSI · Search procedure
+{cᵢ}
+c*
+Raw evidence
+History feedback
+Flow / evidence
+Feedback / update
+Parent program ht
+Propose
+P
+Current errors
+Assess this plan against current errors.
+Identify the failures it addresses.
+I
+Relevant history
+Assess this plan using prior trials.
+Include unsuccessful attempts.
+D
+Response / risk
+!
+Predict the response to this edit.
+Identify possible regressions.
+Review
+Select plan
+Edit
+Apply change
+h′
+Eθ fixed · Full dev
+Score
+mτ (h′)
+Evaluate
+Judge
+Fixed rubric
+Adopt / keep
+D-post
+Compare the plan with the actual edit.
+Check the measured response.
+Retained
+program ĥ
+History
+All evaluated trials
+Semantic PID
+Implementation & evaluation
+Initialize h₀
+Next round
+Initial CliAgent h₀
+Report
+CT images
+Report subagent
+CT subagent 1
+CT subagent 2
+CT subagent K
+···
+Aggregation &
+reasoning subagent
+Predictions
+pT / pN
+Prognosis
+Figure 1. Overview of Semantic PID-RSI. Initialized with the multi-modal CliAgent workflow (h0), each optimization round proposes
+candidate modification plans {ci} and evaluates them in parallel via Proportional (P, current errors), Integral (I, trial history), and Derivative
+(D-pre, response and regression risk) analyses. The selected plan c∗undergoes contract-constrained editing and staged evaluation, followed
+by a post-evaluation audit (D-post) and an independent adoption judgment to update the incumbent program ˆh and enrich the longitudinal
+research history.
+batch is held fixed while the P, I, and D branches analyze
+it independently and in parallel. We refer to the pre-edit D
+analysis as D-pre to distinguish it from the post-evaluation
+D-post analysis.
+Current-error analysis (P).
+P examines observed task
+errors and assesses how each proposed edit addresses a spe-
+cific performance gap. Its analysis connects the proposed
+change to the behavior that needs correction.
+Historical-evidence analysis (I).
+I draws on the research
+history in Et to examine related trials, recurring failures,
+previous interventions, and counterexamples. It identifies
+reusable findings and differences between the current pro-
+posal and earlier attempts, drawing on both successful and
+unsuccessful trials.
+Response and risk analysis (D-pre).
+D-pre examines the
+expected response to an edit, its scope and dependencies,
+and possible regressions. This analysis identifies behaviors
+that require attention when evaluating the proposed change.
+Each role returns an ordinal score ur(c) ∈{0, 1, 2, 3, 4}
+for each plan c, together with a rationale, supporting and
+contradicting evidence, uncertainty, and the expected direc-
+tion of change. The scores provide an aggregate ranking
+aid
+q(c) =
+X
+r∈Rt
+¯wrur(c),
+¯wr =
+wr
+P
+r′∈Rt wr′ ,
+(3)
+where Rt ⊆{P, I, D-pre} contains the active roles. We
+use equal weights by default and renormalize them when a
+role is removed. A reviewer considers q(c) alongside the
+complete analyses and may change the ordering with an ex-
+plicit rationale. The default procedure shortlists two plans
+for implementation and preliminary evaluation, allows one
+revised proposal batch, and selects one candidate for full
+development-set evaluation based on the preliminary re-
+sults.
+3.3. Behavior-Constrained Revision and Adoption
+Contract-guided revision.
+For each selected plan, a be-
+havior contract specifies the intended change, expected ob-
+servations, behaviors to preserve, and conditions that would
+4
+
+
+refute the underlying hypothesis. The Edit module uses the
+plan and contract to revise ht, producing a candidate h′.
+Before evaluation, the candidate is checked against the con-
+tract to assess whether the implemented change matches the
+proposal. This gives the subsequent evaluation explicit be-
+haviors to examine beyond the aggregate task score.
+Staged evaluation and D-post analysis.
+Preliminary
+evaluation examines target behavior and potential regres-
+sions to guide candidate selection. The selected candidate
+then generates fresh predictions on the full development set
+using the fixed executor Eθ, yielding the registered task
+metric mτ(h′). This full evaluation corresponds to the Eval-
+uate module in Fig. 1. Failed cases and invalid outputs are
+recorded separately from valid predictions. Full develop-
+ment results provide the performance evidence for adoption.
+D-post then compares the original hypothesis and con-
+tract with the implemented edit and observed response. It
+records whether the expected behavior occurred, which ob-
+servations support the proposal, and which regressions or
+uncertainties remain. The resulting analysis explains how
+the measured outcome relates to the intended modification.
+Independent adoption.
+An independent AdoptionJudge
+receives the candidate and retained program’s evaluation
+results directly, together with the D-post analysis. It ap-
+plies the fixed rubric in Π to decide whether the candi-
+date replaces the retained program.
+For decision at ∈
+{adopt, keep}, the update is
+ˆht+1 =
+(
+h′,
+at = adopt,
+ˆht,
+at = keep.
+(4)
+Candidate ranking allocates evaluation effort, D-post inter-
+prets the observed response, and the adoption judge deter-
+mines which program is retained.
+3.4. Experience Reuse
+Every evaluated trial, whether adopted or rejected, is
+archived as a structured record containing its hypothesis,
+program diff, genealogy, evaluation metrics, D-post audit,
+and adoption verdict.
+These records explicitly separate
+empirical measurements from model-generated interpreta-
+tions. During subsequent rounds, both the proposal gener-
+ator and the Integral (I) analyzer retrieve relevant records
+from this longitudinal memory (via the history-feedback
+path in Fig. 1) to avoid falsified dead-ends, trace multi-
+round intervention lineages, and identify when shifted
+workflow conditions justify revisiting an earlier hypothesis.
+4. Experiments
+4.1. Experimental Setup
+Tasks and Data.
+Gastric-X [14] is used for pT and pN
+staging, with a shared development set of 120 patients (with
+37, 24, 28, and 31 cases for T1 to T4, and 61 versus 59 cases
+for N0 and N+). The internal test sets contain 298 patients
+for pT (with 94, 59, 69, and 76 cases for T1 to T4) and
+299 for pN (with 150 N0 and 149 N+ cases). In addition,
+an external cohort from our collaborating hospital provides
+prognosis development and test sets of 108 patients each
+(46 deaths and 62 censored cases per set), along with 50
+cases for external out-of-distribution (OOD) evaluation of
+both staging tasks.
+Search
+Settings.
+Both
+the
+execution
+model
+(Eθ,
+Qwen3.6-35B-A3B) and the research model (DeepSeek-
+Flash), along with the search procedure, are held fixed
+within each comparison. The reference settings generate
+M = 5 candidate plans per round, shortlist two plans
+for preliminary probing (evaluated on a stratified subset
+of 20 development cases), allow at most one regenerated
+batch, and select one candidate for full development-set
+evaluation per round.
+Evaluation Protocol.
+We compare the initial task pro-
+gram h0 with the final program selected by Semantic PID-
+RSI. Development evaluations guide candidate search and
+adoption. After search, the selected program and h0 are
+evaluated on the same held-out test set, which is kept strictly
+separate from candidate generation and selection. We report
+the primary clinical evaluation metric for each task, with all
+evaluated final programs maintaining 100% valid prediction
+coverage.
+4.2. Overall Performance
+Semantic PID yields the largest held-out improvement.
+With Qwen3.6-35B-A3B fixed as the prediction backbone,
+Semantic PID-RSI raises the three-task test mean from
+67.38 to 70.30 (Table 1).
+This 2.92-point gain is more
+than twice the largest gain achieved by a competing opti-
+mizer. Measured from each method’s own initial program,
+ACE gains -0.48 points, OPRO gains 0.63, and Penguin-
+RSI gains 0.46. Our search starts from a lower test mean
+than the three competing searches (67.38 versus 68.50) and
+finishes with the highest mean. The improvement comes
+from the two tasks on which the initial CliAgent is weakest.
+Held-out pN AUC rises from 65.67 to 68.26, and survival
+C-index rises from 59.11 to 65.38.
+Which development gains transfer to test patients?
+Nodal staging illustrates the feedback ambiguity that mo-
+tivates Semantic PID. OPRO, Penguin-RSI, ACE, and Se-
+5
+
+
+Table 1. Main comparison on the development and held-out test sets (×100). Metrics include pT AUC (T3/T4 vs. T1/T2), pN AUC (N+
+vs. N0), full-follow-up C-index, and their mean (Avg.). Pure LLM and fixed CliAgent baselines are evaluated on the test set only, whereas
+RSI methods are optimized on the development set first. Bold ∆entries denote gains of PID-RSI over our initial model H0 (+2.92 Avg.,
++6.27 C-index).
+Method
+Development
+Held-out test
+pT AUC ↑
+pN AUC ↑
+C-index ↑
+Avg. ↑
+pT AUC ↑
+pN AUC ↑
+C-index ↑
+Avg. ↑
+Small LLM + pure LLM mode
+Qwen3.6-35B-A3B
+-
+-
+-
+-
+78.76
+65.79
+63.07
+69.21
+Qwen3.8-27B
+-
+-
+-
+-
+78.92
+68.09
+68.13
+71.71
+Qwen3.8-Flash
+-
+-
+-
+-
+77.85
+68.72
+67.72
+71.43
+DeepSeek-V4.1-Flash
+-
+-
+-
+-
+79.42
+67.94
+66.40
+71.25
+Closed-source strong LLM + pure LLM mode
+Qwen3.8-Max-0902
+-
+-
+-
+-
+80.05
+71.25
+68.17
+73.16
+GPT-6-Luna
+-
+-
+-
+-
+80.16
+67.50
+67.68
+71.78
+GPT-6.1-Sol
+-
+-
+-
+-
+81.12
+68.89
+70.05
+73.35
+GPT-6-Astra
+-
+-
+-
+-
+81.91
+68.44
+70.30
+73.55
+LLMs + our clinical agent (CliAgent) mode
+Qwen3.6-35B-A3B + CliAgent
+-
+-
+-
+-
+75.64
+66.66
+65.85
+69.38
+Qwen3.8-27B + CliAgent
+-
+-
+-
+-
+74.87
+71.39
+66.39
+70.88
+Qwen3.8-Flash + CliAgent
+-
+-
+-
+-
+76.92
+70.82
+69.54
+72.43
+DeepSeek-V4.1-Flash + CliAgent
+-
+-
+-
+-
+77.39
+68.98
+65.18
+70.52
+Qwen3.8-Max-0902 + CliAgent
+-
+-
+-
+-
+78.70
+70.21
+69.37
+72.76
+GPT-6-Luna + CliAgent
+-
+-
+-
+-
+78.24
+66.44
+69.55
+71.41
+GPT-6.1-Sol + CliAgent
+-
+-
+-
+-
+81.28
+69.32
+70.66
+73.75
+GPT-6-Astra + CliAgent
+-
+-
+-
+-
+81.01
+68.83
+71.29
+73.71
+RSI frameworks optimized on the development set. Base LLM: Qwen3.6-35B-A3B
+Initial CliAgent for OPRO (H0)
+80.99
+66.88
+66.77
+71.55
+76.20
+68.13
+61.17
+68.50
+OPRO
+82.41
+71.44
+68.11
+73.99
+78.26
+64.82
+64.32
+69.13
+Initial CliAgent for Penguin-RSI (H0)
+80.99
+66.88
+66.77
+71.55
+76.20
+68.13
+61.17
+68.50
+Penguin-RSI
+85.23
+68.87
+68.95
+74.35
+77.49
+65.60
+63.79
+68.96
+Initial CliAgent for ACE (H0)
+80.99
+66.88
+66.77
+71.55
+76.20
+68.13
+61.17
+68.50
+ACE
+83.34
+69.88
+66.71
+73.31
+77.86
+66.21
+59.99
+68.02
+Baseline H0 (Ours, Qwen3.6-35B-A3B)
+82.87
+66.73
+64.18
+71.26
+77.37
+65.67
+59.11
+67.38
+PID-RSI (Ours)
+83.19
+70.24
+67.26
+73.56
+77.27
+68.26
+65.38
+70.30
+∆(PID-RSI −H0)
++0.32
++3.51
++3.08
++2.30
+-0.10
++2.59
++6.27
++2.92
+mantic PID-RSI all improve pN AUC on development, yet
+the selected revisions have different effects on held-out pa-
+tients. OPRO achieves the largest development gain, from
+66.88 to 71.44, while its test AUC falls from 68.13 to 64.82.
+Penguin-RSI gains 1.99 points on development and loses
+2.53 on test, while ACE gains 3.00 points on development
+and loses 1.92 on test. In contrast, Semantic PID-RSI gains
+3.51 points on development and 2.59 on test, yielding the
+highest held-out pN AUC among the four optimizers. Sur-
+vival shows a second advantage: the 6.27-point increase
+over our initial program exceeds the corresponding changes
+for ACE (-1.18), OPRO (+3.15), and Penguin-RSI (+2.62).
+Across these two endpoints, the revisions selected with Se-
+mantic PID yield larger held-out improvements over their
+own initialization than the competing optimizers.
+Comparison with direct inference and fixed clinical
+agents.
+On the held-out cohorts, evolving CliAgent with
+the 3B-activated Qwen3.6-35B-A3B backbone achieves a
+three-task mean of 70.30.
+Compared with larger mod-
+els under direct inference, our program attains 98.67%
+and 98.03% of the mean scores of DeepSeek-V4.1-Flash
+(71.25) and Qwen3.8-27B (71.71), respectively, while
+reaching 95.58% of the strongest direct-inference propri-
+etary model, GPT-6-Astra (73.55). These results indicate
+that our evolved 3B-activated agent closely approaches the
+performance of substantially stronger models.
+Furthermore, equipping GPT-6.1-Sol with our fixed
+CliAgent raises its mean score from 73.35 to 73.75, estab-
+lishing the strongest fixed-agent baseline. Against this up-
+per bound, our evolved 3B-activated program (70.30) still
+retains 95.32% of the overall performance. At the task level,
+Semantic PID-RSI maintains stable tumor-depth staging
+performance (77.27 versus 77.37 initial pT AUC, reaching
+94.34% of the 81.91 best baseline by GPT-6-Astra), while
+substantially boosting held-out pN AUC by 2.59 points
+and survival C-index by 6.27 points. Achieving substan-
+tial gains over initialization while retaining over 95% of the
+6
+
+
+Semantic PID: An Example Search Round
+Independent analyses of the same frozen candidate batch
+Proposed edit
+Add two bone-window views to the ten existing
+soft-window images. Keep the original images.
+P · Current evidence
+The current request lacks bone-window detail.
+Two added slices still give limited coverage,
+so the expected gain is uncertain.
+I · Relevant history
+The earlier visual candidate
+replaced native views and regressed. This
+proposal preserves those views, which changes
+the conditions of the test.
+D · Response / risk
+Verify successful rendering and
+changed image inputs. Preserve the ten
+original views; adding images
+may dilute attention.
+Reviewer
+Test both shortlisted plans. Retain
+coverage concerns and check
+actual changes to model inputs.
+Observed evaluation
+Probe: text ledger untriggered; bone-window
+proposal passed.
+Full-dev C-index:
+67.46 → 68.43 (+0.97); 108/108 valid.
+D-post · Response audit
+The observed gain remains confounded by
+image count and prompt changes.
+Adoption judge
+Adopt the candidate; retain the attribution
+limits in the research history.
+Figure 2. An adopted revision in Semantic PID-RSI. Adding
+two bone-window views while preserving existing images im-
+proves the development-set C-index by 0.97 points. The judge
+adopts the revision while retaining the attribution limits identified
+by D-post.
+strongest proprietary baselines confirms the effectiveness of
+Semantic PID-RSI on a lightweight backbone.
+4.3. Out-of-Distribution generalization
+To assess the out-of-distribution (OOD) generalization of
+the framework evolved through PID-RSI, we evaluate it on
+an external T/N staging dataset from a collaborating hospi-
+tal. As shown in Table 2, the evolved framework improves
+pT and pN AUC by 6.01 and 8.78 points, respectively, over
+the initial framework. These results support the effective-
+ness of PID-RSI under distribution shift.
+4.4. Case study of an adopted revision
+In round R03, Semantic PID-RSI evaluated a proposal to
+add two bone-window views while preserving the ten ex-
+isting soft-tissue-window images, as shown in Fig.
+2.
+The three roles independently assessed the same candidate
+batch. P identified missing bone-window detail but noted
+that the limited coverage of two additional slices made the
+expected benefit uncertain.
+I distinguished this proposal
+from an earlier revision that replaced the original views and
+degraded performance. D-pre highlighted possible atten-
+tion dilution and requested verification of image rendering
+and actual model inputs. Following reviewer selection, the
+proposal passed preliminary evaluation and improved the
+full development-set C-index from 67.46 to 68.43 (+0.97
+points), with valid outputs for all 108 cases. D-post nev-
+ertheless flagged concurrent changes in image count and
+prompting, which prevented attributing the gain solely to
+bone-window information. The independent adoption judge
+accepted the candidate while preserving these attribution
+limits in the research history.
+4.5. Ablation Studies
+Current errors and trial history provide complementary
+feedback.
+Table 3 tests which feedback sources account
+for the improvement in survival prediction. Each search
+starts from the same CliAgent and uses the same predic-
+tion model, patient splits, and evaluation budget. The full
+method raises held-out C-index from 59.11 to 65.38. Re-
+moving historical-evidence analysis (I) reduces the score to
+60.15, the largest drop of any ablation (5.23 points). With
+access to current errors and response analysis, this vari-
+ant gains only 1.04 points over initialization. Removing
+current-error analysis (P) produces a similarly large drop of
+4.79 points, where the remaining I and D roles reach 60.59.
+These results support the two distinct questions built into
+the improver. P identifies which failures in the current pro-
+gram merit intervention, while I provides evidence about
+what happened when related changes were tried.
+Omit-
+ting either source leaves most of the full method’s prognosis
+gain unrealized.
+Response analysis improves on the strongest two-role
+configuration.
+The strongest two-role search retains P
+and I. It reaches 63.24 C-index, 4.13 points above the ini-
+tial program.
+Restoring D raises the score by a further
+2.14 points to 65.38. This comparison addresses the sec-
+ond challenge in the introduction: even after the improver
+identifies a recurring error and reviews earlier attempts, it
+must still judge how a proposed edit will affect the pro-
+gram. D-pre examines the expected reach of the edit and
+the behaviors at risk of regression. D-post compares those
+expectations with the observed response before independent
+adoption. The ablation removes both stages together. Their
+inclusion yields the best held-out survival ranking across all
+four configurations. Overall, on this challenging long-term
+prognosis endpoint, ablating historical-evidence analysis (I)
+induces an even steeper degradation of 5.23 points com-
+pared with 4.79 points when removing current-error anal-
+7
+
+
+Table 2. External evaluation on the OOD cohort (n = 50).
+Method
+pT ↑
+pN ↑
+H0
+69.18
+57.39
+PID-RSI
+75.19
+66.17
+∆
++6.01
++8.78
+Table 3. Ablation of Semantic PID roles on prognosis predic-
+tion. Checkmarks indicate enabled roles, and H0 denotes the ini-
+tial model before optimization. C-index is evaluated over the full
+follow-up.
+Role
+H0
+w/o P
+w/o I
+w/o D
+Full PID-RSI
+P
+×
+×
+✓
+✓
+✓
+I
+×
+✓
+×
+✓
+✓
+D
+×
+✓
+✓
+×
+✓
+C-index ↑
+59.11
+60.59
+60.15
+63.24
+65.38
+
+
+
+	
+
+
+
+
+
+	
+
+
+
+
+	
+
+
+
+
+
+	
+	
+
+
+
+	
+
+
+
+
+
+	
+
+
+
+
+	
+
+
+
+
+
+	
+
+Follow-up time (years)
+Follow-up time (years)
+Follow-up time (years)
+Follow-up time (years)
+Survival Probability
+Survival Probability
+Figure 3.
+Kaplan–Meier curves for the prognosis ablation
+study.
+Results are shown for (a) w/o P, (b) w/o I, (c) w/o D,
+and (d) the full model. Blue and orange curves represent the low-
+est and highest predicted-risk quartiles, respectively, with cutoffs
+computed separately for each setting on the common held-out co-
+hort (n = 108). Intermediate-risk patients are omitted from these
+plots, and tied scores are kept together. Shaded regions indicate
+95% pointwise confidence intervals, and crosses mark censored
+observations. Risk grouping is post hoc and exploratory.
+ysis (P), which underscores the critical role of longitudinal
+trial memory in noisy clinical optimization.
+4.6. Mechanism Analysis
+Search Trajectories.
+Figure 4 shows the survival can-
+didates at initialization and even-numbered search rounds.
+The two curves report development and held-out full-
+follow-up C-index for the same candidates. Lines connect
+the displayed observations, and stars identify the final se-
+lected candidate from round 16. This view contrasts the
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	
+
+
+
+
+
+
+
+
+Round
+C-index
+Figure 4.
+Survival optimization trajectory across search
+rounds. Orange and blue curves denote development and held-
+out test full-follow-up C-index, respectively, from initialization
+(H0, Round 0) to Round 18. Dashed lines with hollow mark-
+ers show raw candidate scores at each round (‘raw’), while bold
+solid curves depict smoothed progression trends (‘fitted’). De-
+spite exploratory fluctuations (e.g., Round 8), both development
+and test trends rise consistently without divergence, reaching the
+final adopted program at Round 16 (Dev: 0.6726, Test: 0.6538 vs.
+0.5911 at Round 0).
+evaluated alternatives with the program retained at the end
+of search.
+The displayed development scores decrease to 0.6028
+at round 8 and reach 0.6726 at round 16.
+The final se-
+lected program has a held-out C-index of 0.6538, compared
+with 0.5911 for H0. At round 18, the candidate scores are
+0.6562 on development and 0.6320 on the test set, while the
+round-16 program remains the final incumbent. These ob-
+servations distinguish exploration of new candidates from
+replacement of the retained program.
+5. Conclusion
+We presented a unified agentic architecture and self-
+improvement framework for high-uncertainty vertical med-
+ical decision-making.
+We first orchestrated CliAgent to
+ground clinical reasoning in structured patient evidence,
+and introduced Semantic PID-RSI to recursively evolve
+medical agents by improving the improver.
+By evaluat-
+ing candidate modification batches through complementary
+current-error (P), historical-evidence (I), and response-risk
+(D-pre/D-post) analyses, and enforcing disciplined updates
+via behavior contracts, staged probing, and independent
+adoption judging, our approach resolves feedback ambigu-
+ity while resisting development-set overfitting. Instantiated
+on postoperative pathological staging and survival progno-
+sis, evolving CliAgent with Semantic PID-RSI empowers
+a lightweight 3B-activated open-weight model to outper-
+form existing RSI baselines and approach frontier propri-
+etary models equipped with CliAgent.
+8
+
+
+LLM Usage Statement
+The authors take full responsibility for all submitted con-
+tent, and no full manuscript or major parts were provided to
+an LLM for reviewer-style feedback. Generative AI tools
+were used in this work at two levels of involvement: at the
+Assist level (editing or refining author-produced content)
+for writing and text editing, related work and citations, ex-
+periments including design, execution, and analysis, figures
+and visual material, and research ideas, hypotheses, claims,
+or conclusions; and at the Generate level (where authors re-
+viewed, edited, and approved tool-generated output through
+one-shot or interactive use) for code and implementation,
+as well as data preparation including synthetic data, dataset
+creation, and annotation.
+References
+[1] Lakshya A Agrawal, Shangyin Tan, Dilara Soylu, Noah
+Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi,
+Herumb Shandilya, Michael J Ryan, Meng Jiang, et al. Gepa:
+Reflective prompt evolution can outperform reinforcement
+learning. In International Conference on Learning Repre-
+sentations, pages 8479–8565, 2026. 2
+[2] Mahul B Amin, Stephen B Edge, Frederick L Greene,
+David R Byrd, Robert K Brookland, Mary Kay Washing-
+ton, Jeffrey E Gershenwald, Carolyn C Compton, Kenneth R
+Hess, Daniel C Sullivan, et al. AJCC cancer staging manual.
+Springer, 2017. 1
+[3] Karl J Astr¨om and Tore H¨agglund. Advanced PID control.
+John Wiley & Sons, 2005. 2
+[4] Richard J Chen, Ming Y Lu, Drew FK Williamson, Tiffany Y
+Chen, Jana Lipkova, Zahra Noor, Muhammad Shaban, Maha
+Shady, Mane Williams, Bumjin Joo, et al. Pan-cancer in-
+tegrative histology-genomic analysis via multimodal deep
+learning. Cancer cell, 40(8):865–878, 2022. 1
+[5] Huan-ang Gao, Jiayi Geng, Wenyue Hua, Mengkang Hu,
+Xinzhe Juan, Hongzhang Liu, Shilong Liu, Jiahao Qiu, Xuan
+Qi, Yiran Wu, et al. A survey of self-evolving agents: What,
+when, how, and where to evolve on the path to artificial super
+intelligence. arXiv preprint arXiv:2507.21046, 2025. 2
+[6] Paul Hager, Friederike Jungmann, Robbie Holland, Kunal
+Bhagat, Inga Hubrecht, Manuel Knauer, Jakob Vielhauer,
+Marcus Makowski, Rickmer Braren, Georgios Kaissis, et al.
+Evaluation and mitigation of the limitations of large lan-
+guage models in clinical decision-making. Nature medicine,
+30(9):2613–2622, 2024. 1
+[7] Frank E Harrell, Robert M Califf, David B Pryor, Kerry L
+Lee, and Robert A Rosati. Evaluating the yield of medical
+tests. Jama, 247(18):2543–2546, 1982. 1
+[8] Shengran Hu, Cong Lu, and Jeff Clune. Automated design
+of agentic systems. In International Conference on Learning
+Representations, pages 21344–21377, 2025. 1, 2
+[9] Yuming Jiang, Cheng Jin, Heng Yu, Jia Wu, Chuanli Chen,
+Qingyu Yuan, Weicai Huang, Yanfeng Hu, Yikai Xu, Zhiwei
+Zhou, et al. Development and validation of a deep learning
+ct signature to predict survival and chemotherapy benefit in
+gastric cancer: a multicenter, retrospective study. Annals of
+surgery, 274(6):e1153–e1161, 2021. 1
+[10] Omar Khattab, Arnav Singhvi, Paridhi Maheshwari, Zhiyuan
+Zhang, Keshav Santhanam, Saiful Haq, Ashutosh Sharma,
+Thomas Joshi, Hanna Moazam, Heather Miller, et al. Dspy:
+Compiling declarative language model calls into state-of-
+the-art pipelines. In International Conference on Learning
+Representations, pages 54928–54958, 2024. 1, 2
+[11] Yubin Kim, Chanwoo Park, Hyewon Jeong, Yik S Chan,
+Xuhai Xu, Daniel McDuff, Hyeonhoon Lee, Marzyeh Ghas-
+semi, Cynthia Breazeal, and Hae W Park. Mdagents: An
+adaptive collaboration of llms for medical decision-making.
+Advances in Neural Information Processing Systems, 37:
+79410–79452, 2024. 3
+[12] Junkai Li, Yunghwei Lai, Weitao Li, Jingyi Ren, Meng
+Zhang, Xinhui Kang, Siyu Wang, Peng Li, Ya-Qin Zhang,
+Weizhi Ma, et al.
+Agent hospital:
+A simulacrum of
+hospital with evolvable medical agents.
+arXiv preprint
+arXiv:2405.02957, 2024. 1, 3
+[13] Chris Lu, Cong Lu, Robert Tjarko Lange, Jakob Foerster,
+Jeff Clune, and David Ha. The ai scientist: Towards fully
+automated open-ended scientific discovery. arXiv preprint
+arXiv:2408.06292, 2024. 3
+[14] Sheng Lu, Hao Chen, Rui Yin, Juyan Ba, Yu Zhang, and
+Yuanzhe Li. Gastric-x: A multimodal multi-phase bench-
+mark dataset for advancing vision-language models in gas-
+tric cancer analysis. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR)
+2026, 2026. 5
+[15] Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hal-
+linan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha Dziri,
+Shrimai Prabhumoye, Yiming Yang, et al. Self-refine: It-
+erative refinement with self-feedback. Advances in neural
+information processing systems, 36:46534–46594, 2023. 1
+[16] Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hal-
+linan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha Dziri,
+Shrimai Prabhumoye, Yiming Yang, et al. Self-refine: It-
+erative refinement with self-feedback. pages 46534–46594,
+2023. 3
+[17] Bertrand Meyer. Applying’design by contract’. Computer,
+25(10):40–51, 1992. 2
+[18] Harsha Nori, Nicholas King, Scott Mayer McKinney, Dean
+Carignan, and Eric Horvitz. Capabilities of gpt-4 on medical
+challenge problems. arXiv preprint arXiv:2303.13375, 2023.
+1
+[19] Alexander Novikov, Ngˆan V˜u, Marvin Eisenberger, Emi-
+lien Dupont, Po-Sen Huang, Adam Zsolt Wagner, Sergey
+Shirobokov, Borislav Kozlovskii, Francisco JR Ruiz, Abbas
+Mehrabian, et al. Alphaevolve: A coding agent for scientific
+and algorithmic discovery. arXiv preprint arXiv:2506.13131,
+2025. 1
+[20] Bernardino Romera-Paredes, Mohammadamin Barekatain,
+Alexander Novikov, Matej Balog, M Pawan Kumar, Emilien
+Dupont, Francisco JR Ruiz, Jordan S Ellenberg, Pengming
+Wang, Omar Fawzi, et al. Mathematical discoveries from
+program search with large language models.
+Nature, 625
+(7995):468–475, 2024. 2
+[21] Samuel Schmidgall, Rojin Ziaei, Carl Harris, Eduardo Reis,
+Jeffrey Jopling, and Michael Moor. Agentclinic: a multi-
+9
+
+
+modal agent benchmark to evaluate ai in simulated clinical
+environments. arXiv preprint arXiv:2405.07960, 2024. 3
+[22] Samuel Schmidgall, Yusheng Su, Ze Wang, Ximeng Sun,
+Jialian Wu, Xiaodong Yu, Jiang Liu, Michael Moor, Zicheng
+Liu, and Emad Barsoum.
+Agent laboratory: Using llm
+agents as research assistants.
+Findings of the Association
+for Computational Linguistics: EMNLP 2025, pages 5977–
+6043, 2025. 3
+[23] Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik
+Narasimhan, and Shunyu Yao. Reflexion: Language agents
+with verbal reinforcement learning. pages 8634–8652, 2023.
+1, 3
+[24] Karan Singhal, Shekoofeh Azizi, Tao Tu, S Sara Mahdavi,
+Jason Wei, Hyung Won Chung, Nathan Scales, Ajay Tan-
+wani, Heather Cole-Lewis, Stephen Pfohl, et al.
+Large
+language models encode clinical knowledge. Nature, 620
+(7972):172–180, 2023. 1
+[25] Elizabeth C Smyth, Magnus Nilsson, Heike I Grabsch,
+Nicole CT van Grieken, and Florian Lordick. Gastric can-
+cer. The Lancet, 396(10251):635–648, 2020. 1
+[26] Xiangru Tang, Anni Zou, Zhuosheng Zhang, Ziming Li,
+Yilun Zhao, Xingyao Zhang, Arman Cohan, and Mark Ger-
+stein. Medagents: Large language models as collaborators
+for zero-shot medical reasoning. In Findings of the Associ-
+ation for Computational Linguistics: ACL 2024, pages 599–
+621, 2024. 1, 3
+[27] Tao Tu, Mike Schaekermann, Anil Palepu, Khaled Saab, Jan
+Freyberg, Ryutaro Tanno, Amy Wang, Brenna Li, Mohamed
+Amin, Yong Cheng, et al. Towards conversational diagnostic
+artificial intelligence. Nature, 642(8067):442–450, 2025. 1
+[28] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Mandlekar,
+Chaowei Xiao, Yuke Zhu, Linxi Fan, and Anima Anandku-
+mar. Voyager: An open-ended embodied agent with large
+language models. arXiv preprint arXiv:2305.16291, 2023. 3
+[29] Chengrun Yang, Xuezhi Wang, Yifeng Lu, Hanxiao Liu,
+Quoc V Le, Denny Zhou, and Xinyun Chen. Large language
+models as optimizers. In International Conference on Learn-
+ing Representations, pages 12028–12068, 2024. 1, 2
+[30] Xunjian Yin, Xinyi Wang, Liangming Pan, Li Lin, Xi-
+aojun Wan, and William Yang Wang.
+G¨odel agent:
+A self-referential agent framework for recursively self-
+improvement. In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 27890–27913, 2025. 2
+[31] Mert Yuksekgonul, Federico Bianchi, Joseph Boen, Sheng
+Liu, Pan Lu, Zhi Huang, Carlos Guestrin, and James
+Zou. Optimizing generative ai by backpropagating language
+model feedback. Nature, 639(8055):609–616, 2025. 1, 2
+[32] Eric Zelikman, Eliana Lorch, Lester Mackey, and Adam Tau-
+man
+Kalai.
+Self-taught
+optimizer
+(stop):
+Recur-
+sively self-improving code generation.
+arXiv preprint
+arXiv:2310.02304, 2023. 2
+[33] Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng,
+Xionghui Chen, Jiaqi Chen, Mingchen Zhuge, Xin Cheng,
+Sirui Hong, Jinlin Wang, et al. Aflow: Automating agentic
+workflow generation. In International Conference on Learn-
+ing Representations, pages 34040–34077, 2025. 1
+[34] Qizheng Zhang, Changran Hu, Shubhangi Upasani, Boyuan
+Ma, Fenglu Hong, Vamsidhar Kamanuru, Jay Rainton, Chen
+Wu, Mengmeng Ji, Hanchen Li, et al. Agentic context en-
+gineering: Evolving contexts for self-improving language
+models. In International Conference on Learning Represen-
+tations, pages 86069–86100, 2026. 1, 2
+[35] Andrew Zhao, Daniel Huang, Quentin Xu, Matthieu Lin,
+Yong-Jin Liu, and Gao Huang. Expel: Llm agents are ex-
+periential learners. In Proceedings of the AAAI Conference
+on Artificial Intelligence, pages 19632–19642, 2024. 3
+10

@@ -1,0 +1,3659 @@
+SAEPO: Sparse-Autoencoder-Guided
+Credit Assignment for Policy Optimization
+Yusong Zhao1, Zihao Zhao1, Zirui Zhang2, Tunyu Zhang2,
+Ziyan Wang3, Yi Wang1, Chengzhi Mao2, Hao Wang1,2
+1University of Illinois Urbana-Champaign, 2Rutgers University, 3Georgia Institute of Technology
+Abstract
+Reinforcement Learning with Verifiable Rewards (RLVR) has demonstrated strong performance in im-
+proving large language model (LLM) reasoning, yet its credit-assignment signal remains coarse. Outcome
+verifiers provide scalable supervision by judging whether a completed response is correct, but they do
+not directly indicate which intermediate reasoning tokens contribute to success or failure. As a result,
+policy optimization can be inefficient, especially when training base models directly from sparse outcome
+feedback. In this paper, we introduce SAEPO, a Sparse AutoEncoder-guided token-level credit assignment
+method for outcome-supervised Policy Optimization. Rather than treating correctness only as a rollout-level
+(sequence-level) signal, SAEPO uses a pretrained sparse autoencoder (SAE) to build token-level semantic
+representations within reasoning trajectories; it scores each token based on the SAE concepts (e.g., pe-
+nalizing wrong “final-answer” tokens but rewarding correct “reasoning-process” tokens), learned in an
+unsupervised manner, to achieve fine-grained credit assignment. SAEPO is a plug-in advantage-shaping
+module compatible with various policy optimization algorithms. We instantiate SAEPO with both GRPO
+and GSPO, covering token-ratio and sequence-ratio policy-gradient objectives, and evaluate SAEPO across
+three LLM backbones on six math and two code benchmarks. Empirical results show that SAEPO improves
+both the math and code benchmark averages over the matched baselines, with gains of up to 6.63% and
+5.57%, respectively. On Qwen3-1.7B-Base, training curves also show faster early accuracy growth.
+Feature and token-level analyses suggest that the SAE-derived signal favors question-relevant concepts and
+reasoning tokens.
+Contact: yusongz@illinois.edu
+1
+Introduction
+Reinforcement Learning with Verifiable Rewards (RLVR) has become an effective paradigm for improving the reasoning
+ability of Large Language Models (LLMs) on tasks with rule-based correctness signals. In mathematical reasoning
+(Shao et al., 2024; Team, 2025a; Yu et al., 2025; Wen et al., 2025; Wang et al., 2025d), code generation (Le et al., 2022;
+Dai et al., 2024; Wang et al., 2025c; Jiang et al., 2026), and theorem proving (Lample et al., 2022; Zhang et al., 2025; Ji
+et al., 2025), outcome verifiers can judge whether a completed response is correct without requiring human-written
+reasoning traces. This makes RLVR particularly attractive for training models on challenging reasoning tasks. Recent
+outcome-supervised policy-gradient methods, including GRPO (Shao et al., 2024) and GSPO (Zheng et al., 2025), have
+made this recipe practical by updating the model from sampled solutions and verifiable final-answer rewards. Although
+these methods differ in their policy-ratio and clipping designs, their supervision ultimately arrives at the response level:
+a completed rollout (sequence) is judged correct or incorrect, and the same resulting scalar learning signal must then be
+arXiv:2611.29936v1  [cs.AI]  23 Nov 2026
+
+
+Token-Level Credit:
+Strong – (Penalized)
+Near-Zero
+Strong + (Rewarded)
+SAEPO Assigns Fine-Grained Token-Level Credits in the Reasoning Trace
+GRPO Assigns Uniform Rollout-Level Credits across the Reasoning Trace
+Question Type: Geometry
+…
+The
+third
+interior
+angle
+of
+the
+triangle
+has
+measure
+$ 1 8 0 - 6 3 - 7 8 = 3 9 $,
+so
+…
+Therefore ,
+the
+sum
+of
+the
+measures
+of
+the
+three
+exterior
+angles
+is
+$ 1 4 1 + 6 3 + 7 8
+= …
+8 6 6 ), Arrow );↵
+…
+7 3 2 / 3 ), The
+interior
+angle
+to
+the
+right
+of
+the
+first
+drawn
+dotted
+arrow
+is
+$ 6 3 ^\ circ
+…
+The
+third
+interior
+angle
+of
+the
+triangle
+has
+measure
+$ 1 8 0 - 6 3 - 7 8 = 3 9 $,
+so
+…
+Therefore ,
+the
+sum
+of
+the
+measures
+of
+the
+three
+exterior
+angles
+is
+$ 1 4 1 + 6 3 + 7 8
+=
+8 6 6 ), Arrow );↵
+…
+7 3 2 / 3 ), The
+interior
+angle
+to
+the
+right
+of
+the
+first
+drawn
+dotted
+arrow
+is
+$ 6 3 ^\ circ
+…
+#34675 "concept of 'inside', regardless of word form and language"
+Top Words: internal, inner, interior, internally, inside, 内
+#70930 "concept of interior / exterior"
+Top Words: interior, exterior, interiors, Interior, Exterior
+Most 
+Related Concepts: 
+Figure 1 Comparison of credit assignment mechanisms in outcome-supervised policy optimizations. GRPO assigns the same
+rollout-level credit to all tokens in a generated reasoning trace, so decisive reasoning steps and incidental tokens receive identical
+credit. Our SAEPO assigns question-local, token-level semantic credit based on semantic representations from the SAE feature space;
+therefore it rewards question-relevant reasoning tokens while penalizing uninformative or misleading tokens with more fine-grained
+credit assignment. Top words of the most related concepts to an example rewarded token “interior” show that our SAEPO can achieve
+interpretable token-level credit assignment.
+broadcast into distinct token-level policy-gradient updates, as shown in Fig. 1(top).
+This broadcast is the source of the credit-assignment bottleneck. The KTAE study by Sun et al. (2025) observes that
+GRPO- and DAPO-style methods compute rollout-level advantages and assign the same value to every token in the
+sequence, failing to capture token-specific contributions. OAR similarly describes standard GRPO as propagating
+group-level rewards uniformly to every token, neglecting the varying contribution of individual reasoning steps (Li et al.,
+2026). GTPO/GRPO-S frames the same issue as a coarse-grained assignment that applies a uniform reward to all tokens
+in long-chain reasoning (Tan and Pan, 2025). These observations point to the same limitation: outcome supervision
+separates successful from failed rollouts, but does not explain how credit should be distributed within each rollout.
+To obtain finer-grained credit, we need a signal that can distinguish the internal reasoning states of successful and
+unsuccessful rollouts, rather than relying only on their final scalar outcomes. The model’s hidden states provide a natural
+source of such information, but dense activations are difficult to compare and interpret directly. Sparse Autoencoders
+(SAEs) (Bricken et al., 2023; Huben et al., 2024; Templeton et al., 2024; Lieberum et al., 2024) offer a scalable way
+to project dense hidden states into sparse latent features, which often correspond to more interpretable and less noisy
+components of model computation. This sparse feature space gives us a semantic interface for RLVR: successful and
+unsuccessful rollouts of the same question can be contrasted not only by their token identities or final rewards, but by
+the internal features activated along their reasoning trajectories.
+Based on this intuition, it is natural to use the sparse feature space to construct token-level credit signals during policy
+optimization. We introduce SAEPO, a Sparse AutoEncoder-guided token-level credit assignment method for outcome-
+supervised Policy Optimization. Rather than treating correctness only as a rollout-level signal, SAEPO compares correct
+and incorrect rollouts of the same question in semantic space constructed with SAE. Intuitively, in each group of rollouts
+during GRPO variants, each token’s reward depends on how many of its similar tokens are in correct and incorrect
+rollouts; a token with more similar tokens in correct rollouts than in incorrect rollouts receives a higher reward (more
+details in Fig. 1(bottom) and a more sophisticated algorithm in Sec. 3.3).
+This design makes SAEPO a plug-in for different policy optimization algorithms without requiring a separately trained
+reward model. Specifically, the SAE-derived score only reshapes the token-level advantage used during training; the
+verifier reward, policy ratio, clipping rule, and KL regularizer remain unchanged. As a result, the same SAEPO module
+can be inserted into different outcome-supervised policy-gradient algorithms, including token-ratio methods such as
+GRPO (Shao et al., 2024) and sequence-ratio methods such as GSPO (Zheng et al., 2025). SAEPO incurs minimal
+inference overhead: the SAE is used only during fine-tuning; therefore the final policy requires no SAE computation at
+2
+
+
+inference time.
+We instantiate SAEPO with GRPO and GSPO and evaluate it on both mathematical reasoning and coding tasks using
+Qwen3-1.7B-Base, Qwen3-4B-Base and OLMo-3-7B-Base. Across these settings, SAEPO improves average
+accuracy on both math and code benchmarks over the corresponding vanilla algorithms and shows improved training
+efficiency. Further analysis shows that the SAE-derived signal concentrates on semantically meaningful reasoning
+positions, suggesting that sparse internal representations provide a useful interface for fine-grained credit assignment in
+outcome-supervised RLVR. Our contributions are summarized as follows:
+• We propose SAEPO, a token-level credit-assignment method that uses SAE features to construct question-local
+contrasts between correct and incorrect rollouts.
+• We show that SAEPO can be used as a plug-in advantage-shaping module for different policy optimization
+algorithms, without modifying the verifier reward, policy ratio, clipping rule, or KL regularizer.
+• Interpretability analyses of the SAE-derived credit signal show that SAEPO concentrates on semantically mean-
+ingful reasoning positions and highlights question-relevant SAE features, offering a transparent view of how
+token-level credit is assigned.
+• Experiments with different LLM backbones show improved average accuracy and training efficiency over the
+corresponding base policy optimization algorithms.
+2
+Related Work
+RLVR and Policy Optimization for Reasoning. Reinforcement Learning with Verifiable Rewards (RLVR) has become a
+central paradigm for improving LLM reasoning on tasks with rule-based correctness signals, including mathematical
+reasoning, code generation, and theorem proving. Recent systems such as DeepSeek-R1 (Team, 2025a), Kimi k1.5
+(Team, 2025b), and Qwen2.5-Math (Yang et al., 2024) demonstrate the effectiveness of outcome-supervised post-training
+at scale. Algorithmically, GRPO (Shao et al., 2024) replaces PPO’s learned critic with a group-normalized baseline
+computed from multiple rollouts of the same question. Subsequent variants refine different aspects of this recipe: DAPO
+(Yu et al., 2025) introduces decoupled clipping, dynamic sampling, and token-level loss aggregation; Dr. GRPO (Liu
+et al., 2025) analyzes length and group-normalization biases; REINFORCE++ (Hu et al., 2025) revisits normalized
+policy-gradient updates without a learned critic; GSPO (Zheng et al., 2025) moves importance sampling and clipping to
+the sequence level. These methods differ in their ratio construction, clipping rule, and normalization scheme, but they
+remain driven by outcome-level correctness signals. In contrast, our work focuses on improving the within-trajectory
+token-level credit assignment of such outcome-supervised updates.
+Fine-Grained Credit Assignment from Outcome Rewards. A growing line of work seeks to extract denser supervision
+from coarse outcome feedback. Process Reward Models (PRMs) provide step-level feedback using human-labeled
+or automatically generated supervision (Lightman et al., 2024; Wang et al., 2024; Zhang et al., 2024), but require an
+auxiliary reward model and additional annotation or search. Other methods infer denser training signals from preference
+or outcome data: PRIME (Cui et al., 2026) trains an implicit process reward model online, RTO (Zhong et al., 2025)
+extracts rewards from a DPO-style implicit reward model, and offline preference-optimization methods such as cDPO
+(Lin et al., 2025), Step-DPO (Lai et al., 2024), TDPO (Zeng et al., 2024), and SVPO (Chen et al., 2024) modify
+the preference-learning objective to better account for multi-step responses. These methods rely on auxiliary reward
+modeling, additional supervision, or preference-objective design. SAEPO instead uses a frozen SAE to shape token-level
+advantages while keeping the verifier reward, policy ratio, and clipping rule unchanged.
+A second family constructs training signals directly from sampled rollouts without a separate reward model. VinePPO
+(Kazemnejad et al., 2025) uses Monte Carlo rollouts from intermediate states, Beyond-80/20 (Wang et al., 2025b)
+focuses updates on high-entropy forking positions, GTPO (Tan and Pan, 2025) uses entropy and correctness asymmetry,
+Token Hidden Reward (Deng et al., 2026) reweights advantages by likelihood dynamics, and KTAE (Sun et al., 2025)
+computes bonuses from correct-versus-incorrect token occurrence statistics. SAEPO differs from these approaches in
+the signal it uses: it (1) derives fine-grained signals by contrasting rollouts in a sparse semantic space, rather than over
+token identity or likelihood statistics, and (2) provides concept-level interpretability through its SAE features.
+Sparse Autoencoders for Representation-Level Reasoning and Control. Sparse Autoencoders (SAEs) decompose
+dense LLM activations into sparse latent features and have become a standard tool for mechanistic interpretability
+(Bricken et al., 2023; Huben et al., 2024; Templeton et al., 2024; Lieberum et al., 2024). Architectural improvements such
+3
+
+
+(Token Pos 𝑡 & from Rollout 𝑔 
+& Token Pos u in other rollouts 𝒉≠𝒈) 
+Question
+q
+Samples G rollouts
+CORRECT Cq  Rollouts
+o1
+✓
+og
+o|C|
+token t
+INCORRECT 𝜤q Rollouts
+o|C|+1
+✗
+oG
+ℝd
+Apply at Every Token and Every Rollout.
+(Step 3.1) Soft Semantic Alignment
+Alignment Weight:
+softmax over 
+SAE-feature cosine 
+similarity to Token t
+𝒐𝒈
+𝝓𝒕
+(Step 3.2) Token-level Semantic Score 𝑺
+Token 𝒕′s initial score: 𝑺𝒒𝒈,𝒕= 𝝆𝒒𝒔𝒒𝒈,𝒕
++
+−𝒔𝒒𝒈,𝒕
+,
+ 
+𝝆𝒒: correct / incorrect balance weight
+Token 𝒕′s final score: 5𝑺𝒒𝒈,𝒕= 𝑩𝒂𝒕𝒄𝒉𝑵𝒐𝒓𝒎(𝑺𝒒𝒈,𝒕)
+↑ Positive
+Shaped Token Advantage
+𝑨𝒒𝒈,𝒕= 𝑨𝒒𝒈
+𝒐𝒖𝒕+ 𝜶5𝑺𝒒𝒈,𝒕
+Policy Update
+Use Original 𝐿(𝜃) in Outcome-
+Supervised Policy Optimization
+Step 1: Split Rollouts by 
+Outcome Correctness
+⋮
+⋮
+Policy Model
+𝜋/
+⋮
+✗
+Step 2: Encode Token 
+Hidden States into 
+Sparse Features  
+Retrieve hidden states 𝐻01,2 
+from  token at position t of 
+rollout 𝑔 for question q
+Dense Hidden States 𝐻01,2
+Sparse AutoEncoder
+(SAE) Encoder fenc
+Sparse Feature Code 𝜙01,2
+ℝn  (𝒏≫ 𝒅)
+Step 3: Calculate Token-level Semantic Score
+✓
+✓
+Step 4: Advantage Shaping
+↓Negative
+o1
+og
+o|C|
+⋮
+⋮
+⋮
+o|C|+1
+oG
+Original
+Outcome-Level 
+Advantage 𝑨𝒒𝒈
+𝒐𝒖𝒕
+Our 
+Token-Level 
+Score 5𝑺𝒒𝒈,𝒕
+Batch-normalized 5𝑺𝒒𝒈,𝒕
+Rollout Alignment:
+weighted sum of 
+cosine similarity over 
+the rollout’s tokens
+Each token’s weighted cosine similarity to Token 𝒕
+correct rollouts
+0.1 0.7 0.1 = 0.9
+0.5 0.1 0.1 = 0.7
+𝒔𝒒𝒈,𝒕
+*
+ = 0.8
+incorrect rollouts
+0.1 0.0 0.2 = 0.3
+0.0 0.1 0.0 = 0.1
+𝒔𝒒𝒈,𝒕
++
+ = 0.2
+avg over rollouts
+Figure 2 Overview of SAEPO. A frozen SAE encodes token hidden states from grouped rollouts into sparse features. For each
+token, its counts of similar tokens in correct and incorrect rollouts determine its token-level reward, with higher reward assigned
+when more similar tokens appear in correct rollouts than in incorrect ones. The token-level reward is normalized and added to the
+outcome advantage, while the verifier reward, policy-ratio construction, clipping rule, and KL regularizer remain unchanged.
+as Top-K SAEs (Gao et al., 2025), Gated SAEs (Rajamanoharan et al., 2024a), and JumpReLU SAEs (Rajamanoharan
+et al., 2024b) further improve reconstruction quality and feature sparsity. These developments make SAE features useful
+not only as post-hoc explanations, but also as structured coordinates for analyzing and manipulating model behavior. This
+view connects to a broader line of representation-level control, where behavioral directions are obtained by contrasting
+internal activations from positive and negative examples. Methods such as Contrastive Activation Addition (Rimsky
+et al., 2024), Inference-Time Intervention (Li et al., 2023), and Representation Engineering (Zou et al., 2023) show that
+such contrasts can isolate behaviorally meaningful directions in activation space. Recent SAE-based reasoning work
+applies this idea in sparse feature space: ReasonScore studies SAE features associated with uncertainty, exploration, and
+reflection (Galichin et al., 2026); SAE-Steering controls reasoning strategies such as backtracking and cross-verification
+(Fang et al., 2026); and ReSA uses SAE-Tuning to transfer reasoning abilities without reasoning traces (Wang et al.,
+2025a). SAE features have also been incorporated into alignment and reward-modeling pipelines, including FPO (Yin
+et al., 2025), SARM (Zhang et al., 2026), SAFER (Shi et al., 2025), and SparseRM (Liu et al., 2026). These methods
+use SAE features for interpretation, steering, tuning, or reward model training. In contrast, our SAEPO uses SAE to
+shape token-level advantages during policy optimization.
+3
+Methodology
+3.1
+Preliminary: Sparse Autoencoders
+Sparse Autoencoders (SAEs) decompose dense model activations into sparse latent features. Given an activation vector
+x ∈Rd from a target layer, an SAE encoder maps it to an overcomplete sparse code f = fenc(x) ∈Rn, typically with
+n ≫d, and a decoder reconstructs the original activation. Standard SAEs can be written as
+f = fenc(x) = σ(Wenc(x −b)) ,
+bx = fdec(f) = Wdecf + b,
+(1)
+where Wenc ∈Rn×d, Wdec ∈Rd×n, b is a centering bias, and σ is an activation or sparsification function. The SAE
+is trained to reconstruct activations while encouraging sparse codes:
+LSAE(x) = ∥x −bx∥2
+2 + λ S(fenc(x)).
+(2)
+Here S is commonly chosen as an ℓ1 penalty on the sparse code f. In this work, we use a BatchTopK SAE (Bussmann
+et al., 2024), which imposes hard sparsity by selecting the largest latent activations across a minibatch. This allows
+different samples to activate different numbers of features while controlling the average number of active latents.
+4
+
+
+The SAE is trained before policy optimization and kept frozen throughout RL training. We use it only as a sparse
+representation space for constructing token-level credit signals.
+3.2
+Preliminary: Outcome-Supervised Policy Optimization
+We consider outcome-supervised RL training for reasoning tasks. For each question q, the policy samples G rollouts
+{oqg}G
+g=1, where g indexes the rollout sampled for the same question, and receives a scalar verifier reward rqg for
+each completed rollout. Let Jqg denote the set of positions of the generated response tokens; this is used in the policy
+objective for rollout oqg. Accordingly, |Jqg| is the generated response length used for the objective.
+Outcome Advantage.
+The rollout-level outcome advantage is computed by normalizing rewards within each question
+group, following the group-relative normalization used in GRPO-style RLVR training (Shao et al., 2024):
+Aout
+qg =
+
+
+
+0,
+σr
+q < ϵstd,
+rqg−µr
+q
+σrq+ϵstd ,
+otherwise,
+(3)
+where µr
+q and σr
+q are the mean and standard deviation of {rq1, . . . , rqG}, and ϵstd is a small numerical constant. In typical
+outcome-supervised training (including GRPO and GSPO), this scalar advantage is broadcast to every generated token:
+Aqg,t = Aout
+qg , t ∈Jqg. This provides group-relative credit across rollouts but does not distinguish the contributions of
+individual tokens within a rollout.
+GRPO. GRPO can be viewed as a critic-free variant of PPO-style clipped policy optimization, where the learned value
+baseline is replaced by group-relative reward normalization (Schulman et al., 2017; Shao et al., 2024). It uses token-level
+policy ratios in the clipped surrogate:
+rqg,t(θ) =
+πθ(oqg,t|q,oqg,<t)
+πθold(oqg,t|q,oqg,<t).
+(4)
+With the per-token advantage Aqg,t, the GRPO objective can be written as
+LGRPO(θ) = −Eq,g,t∈Jqg [min (rqg,t(θ)Aqg,t, clip(rqg,t(θ), 1 −ϵclip, 1 + ϵclip) Aqg,t)]
++ β KL[πθ∥πref] .
+(5)
+GSPO. GSPO replaces token-level importance ratios with a length-normalized sequence-level likelihood ratio and
+applies clipping at the sequence level (Zheng et al., 2025). For rollout oqg, the sequence ratio is
+sqg(θ) = exp
+
+1
+|Jqg|
+X
+t∈Jqg log πθ(oqg,t | q, oqg,<t)
+πθold(oqg,t | q, oqg,<t)
+
+.
+(6)
+With a rollout-level advantage Aqg, the original GSPO surrogate can be written as
+LGSPO(θ) = −Eq,g
+
+min  sqg(θ)Aqg, clip sqg(θ), 1 −ϵclip, 1 + ϵclip
+
+Aqg
+
++ β KL[πθ∥πref] .
+(7)
+Since SAEPO supplies token-specific advantages Aqg,t, we use the token-wise GSPO variant introduced for advantage
+customization (Zheng et al., 2025). This variant preserves the same sequence-level ratio value and clipping condition,
+but writes the loss over token positions so that Aqg,t can be substituted directly. We provide the full token-wise GSPO
+surrogate in Appendix A.1.
+In vanilla GRPO and GSPO, Aqg,t = Aout
+qg for all t ∈Jqg. In SAEPO, we replace it with a shaped token-level advantage,
+while leaving the verifier reward, policy-ratio construction, clipping rule, and KL regularizer unchanged.
+3.3
+Plug-in Outcome-Supervised Policy Optimization with SAEPO
+Our SAEPO is a plug-in advantage-shaping module for outcome-supervised policy optimization. Fig. 2 shows an
+overview of SAEPO. It constructs a question-local token-level semantic signal from SAE features of the current
+policy’s rollouts, then adds the normalized signal to the standard outcome advantage. The verifier reward, policy-ratio
+construction, clipping rule, and KL regularizer are left unchanged, while advantage shaping changes the policy update.
+5
+
+
+Appendix B provides an on-policy analysis of the expected SAE update through a local surrogate and relates it to a
+question-weighted success-rate gradient plus an error term.
+Step 1: Split Rollouts by Outcome Correctness. For each question q, the current policy samples G rollouts {oqg}G
+g=1,
+where g indexes the rollout. After grading the final answer of each rollout, we split the group into correct and incorrect
+rollout sets:
+yqg = 1{the final answer of oqg is correct},
+Cq = {g : yqg = 1},
+Iq = {g : yqg = 0}.
+(8)
+We use this split to construct the SAE feature contrast. If either Cq or Iq is empty, the question has no correct-versus-
+incorrect contrast and receives no SAE signal for that update.
+Step 2: Encode Token Hidden States into Sparse Features. For each generated-token position t ∈Jqg, let Hqg,t ∈Rd
+denote the target-layer hidden state corresponding to the policy-loss token. We encode this hidden state with the
+pretrained SAE:
+ϕqg,t = fenc(Hqg,t) ∈Rn,
+(9)
+which generates SAE features for later semantic alignment.
+Step 3.1: Semantic Alignment across Rollouts. The core of our method is comparing each token within a rollout
+against other rollouts of its own question group, rather than unrelated questions. Since different rollouts of the same
+question may reach the same intermediate result at different positions, we do not require tokens to align by position. For
+token t in rollout g of question q, we compare its SAE feature with those of every generated token u in another rollout
+h̸ = g of the same question. A softmax with temperature τ > 0 assigns larger weights to tokens with higher cosine
+similarity. The weighted sum of these similarities gives one score for rollout h:
+ω(h)
+qg,t,u =
+exp
+ cos(ϕqg,t,ϕqh,u)/τ
+
+P
+u′∈Jqh exp
+ cos(ϕqg,t,ϕqh,u′)/τ
+,
+m(h)
+qg,t =
+X
+u∈Jqh ω(h)
+qg,t,u cos(ϕqg,t, ϕqh,u).
+(10)
+Repeating this comparison for each rollout h̸ = g yields one score m(h)
+qg,t for every other rollout h. We then average
+these scores separately over the correct and incorrect rollouts:
+s+
+qg,t =
+1
+|Cq\{g}|
+X
+h∈Cq\{g} m(h)
+qg,t,
+s−
+qg,t =
+1
+|Iq\{g}|
+X
+h∈Iq\{g} m(h)
+qg,t.
+(11)
+We exclude g to avoid matching token t to itself. The resulting s+
+qg,t and s−
+qg,t measure its average similarity to correct
+and incorrect rollouts of the same question, respectively. If either set in Eqn. (11) is empty, rollout g receives no SAE
+score.
+Step 3.2: Calculate Token-Level Semantic Score. We then compute the difference of two alignment scores from Step
+3.1 and scale it by the balance of correct and incorrect rollouts for question q:
+Sqg,t = ρq
+
+s+
+qg,t −s−
+qg,t
+
+,
+t ∈Jqg,
+(12)
+We call Sqg,t the semantic score. Here ρq = 2 min(|Cq|, |Iq|)/(|Cq| + |Iq|) downweights imbalanced correct/incorrect
+splits. A positive Sqg,t means more token t’s similar tokens are in correct rollouts than in incorrect rollouts, and therefore
+token t aligns more strongly with correct than incorrect rollouts of the same question; a negative value means the reverse.
+Step 4: Advantage Shaping with Token-Level Semantic Score. The raw semantic scores have batch-dependent scale,
+so we standardize them before adding them to the outcome advantage. Specifically, for each update batch, we compute
+the mean µS and standard deviation σS over all defined raw scores Sqg,t. For these tokens, we set
+bSqg,t = Sqg,t−µS
+σS+ϵscore ,
+where ϵscore is a small numerical constant for stability. For unscored tokens, we set bSqg,t = 0. If no scores are defined
+in a batch, all tokens receive bSqg,t = 0. The final shaped advantage is
+Aqg,t = Aout
+qg + α bSqg,t,
+t ∈Jqg,
+(13)
+6
+
+
+0
+50
+100
+150
+200
+250
+Training steps
+0.1
+0.2
+0.3
+0.4
+0.5
+GRPO + SAEPO (Ours)
+GRPO + KTAE
+Vanilla GRPO
+GRPO + THR
+GRPO + GTPO
+0
+50
+100
+150
+200
+250
+Training steps
+0.1
+0.2
+0.3
+0.4
+0.5
+Accuracy
+Accuracy
+GSPO + SAEPO (Ours)
+GSPO + KTAE
+Vanilla GSPO
+GSPO + THR
+GSPO + GTPO
+Figure 3 Training dynamics on Qwen3-1.7B-Base. We plot training accuracy curves during RL training for GRPO and GSPO,
+comparing each vanilla policy optimization algorithm with its SAEPO-augmented variant and with credit-assignment baselines (i.e.,
+KTAE, THR, and GTPO). SAEPO shows faster convergence in training accuracy and generally reaches higher training accuracy.
+where α controls the strength of the SAE signal. When α = 0, the update reduces to the vanilla outcome-only update.
+Tokens in unscored rollouts also use the outcome-only advantage.
+Plug-in Policy Optimization. We instantiate SAEPO as GRPO + SAEPO and GSPO + SAEPO by substituting Eqn. (13)
+into the corresponding objective (Eqn. (5) and Eqn. (15)). In both cases, the only change from the vanilla optimizer is
+replacing the broadcast rollout-level (sequence-level) advantage Aout
+qg with the shaped token-level advantage Aqg,t. The
+verifier reward, policy-ratio construction, clipping rule, and KL regularizer are unchanged. The SAE is used only during
+fine-tuning to compute bSqg,t, and the final policy requires no SAE computation at inference time.
+4
+Experiments
+In this section, we evaluate whether SAEPO’s token-level credit improves outcome-supervised RLVR.
+4.1
+Experimental Setup
+Training Data and Reward. For mathematical reasoning, all models are trained on the DeepScaleR-Preview-
+Dataset (Luo et al., 2025b), which contains around 40K math problem-answer pairs from competition-style sources
+such as AIME, AMC, Omni-MATH, and STILL. For each question, the policy samples a group of rollouts and receives
+an outcome reward from the final answer. The reward combines a binary correctness score from math_verify
+with a small format bonus for producing a boxed answer. For code generation, we train on the TACO, PrimeIntellect
+SYNTHETIC-1, and LiveCodeBench-v5 training splits of the DeepCoder-Preview-Dataset (Luo et al., 2025a).
+Backbones and Baselines. We use Qwen3-1.7B-Base and Qwen3-4B-Base (Team, 2025c) and OLMo-3-7B-
+Base (Olmo et al., 2025) as policy backbones. For each backbone, we compare GRPO + SAEPO against vanilla GRPO,
+and GSPO + SAEPO against vanilla GSPO. We also include three state-of-the-art token-level credit-assignment methods
+as baselines: KTAE (Sun et al., 2025), THR (Deng et al., 2026), and GTPO (Tan and Pan, 2025).
+Evaluation. We evaluate accuracy on six mathematical reasoning benchmarks: MATH-500 (Lightman et al., 2023),
+GSM8K (Cobbe et al., 2021), AIME25 (Zhang and Math-AI, 2025), AMC (Li et al., 2024), Minerva Math (Lewkowycz
+et al., 2022), and OlympiadBench (He et al., 2024). For code generation, we report LiveCodeBench-v5 (Jain et al., 2025;
+Luo et al., 2025a) and LeetCode Dataset v0.3.1 (Xia et al., 2025) (228 held-out test problems), executing every unit test
+and counting a problem as solved only if all tests pass. More implementation details are in Appendix C and Appendix D.
+4.2
+Results
+Main Results. Table 1 compares SAEPO with vanilla GRPO and GSPO, as well as three credit-assignment baselines,
+i.e., KTAE, THR, and GTPO, across all three LLM backbones and both task types. On Qwen3-1.7B-Base, SAEPO
+successfully enhances both policy optimization algorithms, improving GRPO from 35.56% to 38.68% and GSPO
+from 36.63% to 39.55%. On Qwen3-4B-Base, SAEPO improves the six-benchmark math average from 48.43% to
+7
+
+
+Table 1 Accuracy (%) on six math and two code benchmarks across three LLM backbones, with unweighted averages. Bold marks
+the best result within each backbone’s GRPO or GSPO block.
+Math
+Code
+Backbone
+Method
+MATH-500 GSM8K AIME25 AMC Minerva Olympiad
+Avg.
+LCB-v5 LeetCode
+Avg.
+Vanilla GRPO
+63.2
+74.9
+3.3
+26.5
+23.9
+21.5
+35.56
+4.66
+12.28
+8.47
+GRPO + KTAE
+61.6
+76.1
+0.0
+22.9
+27.6
+20.2
+34.73
+5.38
+11.84
+8.61
+GRPO + THR
+62.8
+76.4
+3.3
+27.7
+26.8
+23.3
+36.72
+5.73
+7.02
+6.38
+GRPO + GTPO
+45.2
+74.0
+3.3
+13.3
+19.9
+9.3
+27.50
+3.58
+4.82
+4.20
+GRPO + SAEPO (Ours)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+6.81
+11.40
+9.11
+Vanilla GSPO
+62.8
+76.9
+6.7
+27.7
+23.9
+21.8
+36.63
+5.73
+9.65
+7.69
+GSPO + KTAE
+60.4
+75.0
+0.0
+22.9
+27.2
+19.3
+34.13
+4.66
+10.09
+7.37
+GSPO + THR
+64.6
+77.0
+10.0
+24.1
+26.5
+20.6
+37.12
+4.66
+8.33
+6.50
+GSPO + GTPO
+36.8
+73.2
+0.0
+9.6
+17.6
+7.3
+24.09
+1.43
+7.02
+4.23
+Qwen3-1.7B-Base
+GSPO + SAEPO (Ours)
+65.8
+78.7
+6.7
+32.5
+30.5
+23.1
+39.55
+5.02
+11.40
+8.21
+Vanilla GRPO
+77.6
+89.5
+10.0
+44.6
+36.0
+32.9
+48.43
+13.26
+10.96
+12.11
+GRPO + KTAE
+75.6
+88.5
+3.3
+45.8
+41.2
+32.0
+47.74
+13.26
+12.72
+12.99
+GRPO + THR
+77.0
+88.9
+6.7
+42.2
+32.0
+33.7
+46.74
+11.47
+11.40
+11.44
+GRPO + GTPO
+53.2
+87.9
+0.0
+26.5
+24.6
+12.9
+34.19
+6.81
+5.26
+6.04
+GRPO + SAEPO (Ours)
+78.0
+90.8
+10.0
+47.0
+39.7
+34.3
+49.97
+12.54
+22.81
+17.68
+Vanilla GSPO
+77.0
+90.0
+6.7
+43.4
+36.4
+32.9
+47.73
+12.90
+13.16
+13.03
+GSPO + KTAE
+73.2
+89.3
+10.0
+39.8
+39.0
+30.6
+46.97
+11.47
+8.33
+9.90
+GSPO + THR
+74.4
+88.8
+10.0
+42.2
+34.2
+33.8
+47.23
+11.11
+12.28
+11.70
+GSPO + GTPO
+47.6
+85.7
+0.0
+18.1
+23.5
+12.2
+31.17
+6.81
+5.26
+6.04
+Qwen3-4B-Base
+GSPO + SAEPO (Ours)
+78.4
+90.1
+10.0
+43.4
+43.8
+35.2
+50.15
+14.34
+18.86
+16.60
+Vanilla GRPO
+55.2
+86.6
+0.0
+25.3
+24.6
+20.0
+35.29
+8.60
+7.89
+8.25
+GRPO + KTAE
+62.0
+86.6
+3.3
+28.9
+29.4
+22.3
+38.75
+8.96
+7.89
+8.43
+GRPO + THR
+60.0
+87.3
+0.0
+28.9
+23.2
+22.4
+36.96
+9.68
+7.89
+8.79
+GRPO + GTPO
+41.0
+85.4
+0.0
+18.1
+19.9
+9.5
+28.98
+4.30
+3.95
+4.12
+GRPO + SAEPO (Ours)
+65.4
+88.3
+6.7
+37.3
+26.8
+27.0
+41.92
+9.68
+10.96
+10.32
+Vanilla GSPO
+67.2
+86.0
+10.0
+36.1
+25.0
+26.0
+41.71
+11.11
+9.21
+10.16
+GSPO + KTAE
+63.6
+85.5
+6.7
+32.5
+25.7
+26.7
+40.13
+8.60
+8.33
+8.47
+GSPO + THR
+60.8
+85.5
+10.0
+27.7
+25.0
+20.5
+38.25
+9.68
+8.33
+9.01
+GSPO + GTPO
+50.4
+84.8
+0.0
+21.7
+18.8
+9.6
+30.88
+4.66
+5.70
+5.18
+OLMo-3-7B-Base
+GSPO + SAEPO (Ours)
+68.6
+85.6
+6.7
+36.1
+30.1
+31.3
+43.07
+9.68
+14.47
+12.08
+49.97% with GRPO, and from 47.73% to 50.15% with GSPO. Importantly, SAEPO also consistently outperforms all
+three credit-assignment baselines in average accuracy across every backbone, policy algorithm, and task type. For
+example, on OLMo-3-7B-Base, SAEPO achieves 41.92% and 43.07% average math accuracy with GRPO and GSPO,
+respectively, compared with 38.75% and 40.13% for the strongest credit-assignment baseline. The same advantage
+extends to code generation benchmarks. These results show that SAEPO’s token rewards consistently (1) improve the
+vanilla GRPO/GSPO across all three backbones and both task types, and (2) outperform existing credit-assignment
+approaches.
+Training Efficiency. Fig. 3 compares training accuracy curves on Qwen3-1.7B-Base, including vanilla GRPO/GSPO
+and the credit-assignment baselines KTAE, THR, and GTPO. For both GRPO and GSPO, SAEPO improves early-stage
+accuracy growth and generally reaches higher accuracy under the same training budget. It also enjoys faster convergence
+and generally higher training accuracy than the three credit-assignment baselines throughout training. This suggests
+that the SAEPO-derived token-level signal provides a more informative advantage estimate than broadcasting the same
+rollout-level outcome advantage to all generated tokens, while also providing more effective credit assignment than
+existing token-level alternatives.
+Interpretability of the Credit Signal. Fig. 4 visualizes SAEPO’s SAE features (concepts) that have the highest and
+lowest average token-level semantic scores on Algebra and Geometry rollouts from MATH-500. For each top feature,
+we list its top-4 tokens with the highest activation in the SAE. High-reward features correspond to subject-relevant
+mathematical concepts, such as computation and expression terms, circle/sphere concepts, and geometric measurements.
+8
+
+
+High Reward Features
+Activation: 0
+Max
+Low Reward Features
+Activation: 0
+Max
+Question Type:
+Geometry
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 43216:
+Spherical 3D Shapes spherical
+sine
+sigma
+sin
+0.046
+Feature # 33714:
+Coordinate Systems
+rectangul
+ar
+cylindric
+al
+spherical
+integer
+0.040
+Feature # 22699:
+Volume
+volume
+Volume
+volumes
+volume
+0.031
+Feature # 43101:
+Geometric 
+Measurement
+volume
+rate
+radius
+area
+0.027
+Question Type:
+Geometry
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 46293:
+Conditionals
+if
+If
+If
+When
+-0.047
+Feature # 27004:
+Generic Words
+be
+only
+one
+1
+-0.045
+Feature # 57527:
+Pronoun Filler
+.↵↵
+we
+to
+'s
+-0.041
+Feature # 8831:
+Punctuation
+#
+,
+$
+.
+-0.041
+Question Type:
+Algebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 34732:
+Computation Verbs Calculate calculati
+on
+calculate calculati
+ons
+0.045
+Feature # 65324:
+Expression Parts
+denominat
+or
+dimension
+sides
+ators
+0.018
+Feature # 77456:
+Measured 
+Quantities
+volume
+direction
+degree
+perimeter 0.009
+Feature # 44470:
+Greek Symbols
+omega
+pi
+triangle
+theta
+0.008
+Question Type:
+Algebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 15538:
+Hedging Clause
+,
+can
+we
+problem
+-0.039
+Feature # 18297:
+Discourse Markers
+So
+So
+But
+so
+-0.035
+Feature # 25438:
+Prepositions
+For
+For
+for
+for
+-0.023
+Feature # 57149:
+Copulas
+is
+are
+not
+be
+-0.019
+Figure 4 SAE features (concepts) associated with the highest and the lowest SAEPO token scores, computed from rollouts on the
+“Algebra” and “Geometry” subjects in MATH-500. Feature-level rewards are obtained by averaging semantic scores over tokens
+where each SAE feature is active. Rows show features with highest/lowest rewards and their top activating tokens; color intensity
+indicates normalized activation within each feature. Left: High-reward features correspond to subject-relevant concepts, such as
+spherical and coordinate vocabulary in Geometry, and computation and expression terms in Algebra. Right: Low-reward features
+mostly capture connectives, copulas, punctuation, stop words, and discourse markers. These results suggest that the SAEPO-derived
+signal concentrates on semantically meaningful reasoning features.
+Table 2 Ablation studies with Qwen3-1.7B-Base on GRPO with SAEPO. We report accuracy (%) on the same six-benchmark
+evaluation suite as Table 1. Bold marks the best result.
+Method
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+Olympiad
+Avg.
+Vanilla GRPO
+63.2
+74.9
+3.3
+26.5
+23.9
+21.5
+35.56
+GRPO + Raw-Embedding Contrast
+64.2
+74.5
+0.0
+26.5
+30.1
+23.9
+36.53
+GRPO + Reverse SAEPO Signal
+37.8
+75.4
+0.0
+9.6
+22.4
+7.6
+25.48
+GRPO + SAEPO (Ours)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+In contrast, low-reward features mainly capture connectives, punctuation, generic stop words, copulas, pronouns, and
+discourse markers. This suggests that the positive credit assigned by SAEPO tends to concentrate on sparse features tied
+to question-relevant content.
+Fig. 5 provides a token-level view of SAEPO. Importantly, SAEPO’s signal is not simply a copy of the final rollout
+outcome. In a correct trace for a Prealgebra problem (Fig. 5(top)), SAEPO still assigns negative final advantages to
+unrelated stop words (e.g., “we”), while rewarding tokens involved in the reasoning (e.g., “circle” and “degrees”).
+Conversely, in an incorrect trace for a geometry question (Fig. 5(bottom)), the rollout receives negative outcome
+supervision, but some reasoning tokens still contain relevant concepts (e.g., “length”, “area”, “volume”, and “pyramid”)
+and receive positive final advantages. This illustrates the main advantage of our SAEPO’s token-level signal: it can
+distinguish useful and unhelpful reasoning components within the same trajectory, while a rollout-level advantage would
+assign the same credit to all tokens (more examples in Appendix H).
+Ablation Studies. Table 2 shows the ablation study results for two core components of SAEPO on Qwen3-1.7B-
+Base with GRPO. Replacing SAE features with raw hidden states hurts performance, indicating that the sparse SAE
+basis is important for constructing a useful token-level signal. Flipping the sign of the SAE-derived score leads to a
+large degradation, showing that the success-versus-failure direction carries meaningful training information. The full
+9
+
+
+Question Type: Prealgebra
+Question Type:  Geometry
+Token-Level Credit:
+Strong – (Penalized)
+Near-Zero
+Strong + (Rewarded)
+Reasoning Trace: (Correct Final Outcome)
+Reasoning Trace: (Incorrect Final Outcome)
+Reward Geometry Related Concepts
+within Incorrect Trace
+Penalize Unrelated Words
+within Correct Trace
+…
+First ,
+we
+recognize
+that
+a
+full
+circle
+consists
+of · 3 6 0
+degrees .
+We
+can
+use
+this
+information
+to
+find
+out
+…
+2 5
+\ times · 3 6 0
+= · 9 0
+\ text {
+degrees }
+\ ]↵↵…
+Therefore ,
+she
+will
+be
+facing
+east .↵↵
+Suppose
+the
+side
+length
+of
+the
+cube
+is
+$ s $
+rather
+than
+$ 2 .$
+By
+dividing
+the
+paralle log ram
+in
+$\
+…
+Then
+the
+base
+area
+of
+the
+pyramid
+is
+$\ frac {- 2 }{ \ sqrt { 3 }} \ cdot \ frac { 2
+…
+The
+volume
+of
+the
+pyramid
+is
+$\ frac { 1 }{ 3 }$
+times
+$\ frac {s ^ 2 }{ \ sqrt { 3
+Figure 5 Examples of how SAEPO can assign a fine-grained credit signal to each token. For rollouts from different types of questions,
+we visualize the SAEPO-derived final shaped advantages Aqg,t = Aout
+qg + αbSqg,t from Eqn. (13) assigned to individual tokens in
+the rollouts. Green tokens represent positive credit that rewards the tokens, gray tokens represent near-zero credit, while red tokens
+represent negative credit that penalizes the tokens. SAEPO tends to reward semantically meaningful tokens like question-relevant
+tokens in incorrect trajectories and reasoning tokens in correct trajectories, while penalizing uninformative or misleading tokens even
+when they are in correct trajectories, achieving fine-grained token-level credit assignment over the reasoning trace.
+Table 3 Controlled changes in step correctness produce corresponding changes in semantic scores on average: introducing an error
+lowers the score, while fixing an error raises it.
+Edit
+Samples
+Example: original →edited
+Mean ∆S [95% CI]
+Introduce an error
+304
+8 × 3 = 24 →8 × 3 = 25
+−0.58 [−0.70, −0.47]
+Fix an error
+120
+Cylinder: V = 1
+3πr2h →V = πr2h
++0.16 [+0.06, +0.25]
+GRPO + SAEPO variant achieves the best average performance, supporting the design of our method. More ablations
+are in Appendix F.
+Controlled Evaluation of Token-Level Scores.
+We conduct a paired minimal-edit experiment to examine the links
+between SAEPO’s token-level semantic scores, local-step correctness, and prefix-continuation success rates. We sample
+976 training problems and select 1,864 rollouts from Qwen3-1.7B-Base, comprising 904 correct and 960 incorrect
+rollouts. After removing rollouts with ambiguous step boundaries or steps that are difficult to edit, we retain 403 correct
+and 507 incorrect rollouts as candidates. For each candidate, Qwen3-32B selects one step and proposes a minimal edit:
+either introducing a single verifiable error into a correct step or correcting an error in an incorrect step. A separate blind
+judging pass of the same model evaluates both versions and confirms the intended change in step correctness, yielding
+304 error introductions and 120 fixes for evaluation. All tokens outside the edited span remain unchanged.
+To examine the link between semantic scores and local-step correctness, we feed the original and edited rollouts through
+the policy and recompute their semantic scores S, keeping the reference rollouts and outcome labels fixed. We define
+∆S as the mean score over the edited tokens minus the mean over the original tokens they replace, divided by the
+standard deviation of scores across the original rollout. This normalization makes score changes comparable across
+rollouts.
+Table 3 shows that introducing an error decreases the score on average, whereas fixing an error increases it; both
+confidence intervals exclude zero. Thus, the semantic score responds to controlled changes in local reasoning correctness
+in the intended direction on average, supporting its use as a local credit signal.
+To examine the link between local-step correctness and prefix-continuation success rates, we truncate each rollout
+immediately after the edited tokens and sample 32 continuations from each original prefix and 32 from its edited
+counterpart. Let bP denote the fraction of continuations with correct final answers, and let ∆bP be the edited estimate
+10
+
+
+Table 4 Controlled reasoning-step edits affect continuation success in the expected direction: introducing an error lowers the
+estimated success rate, while fixing an error raises it. These results support the relevance of the constructed edits to final-answer
+correctness.
+Edit
+Samples
+Mean bP: original →edited
+Mean ∆bP [95% CI]
+Lower / higher bP
+Introduce an error
+304
+0.74 →0.17
+−0.57 [−0.61, −0.54]
+95% / 4%
+Fix an error
+120
+0.15 →0.32
++0.17 [+0.12, +0.22]
+23% / 62%
+minus the original estimate.
+As shown in Table 4, introducing an error lowers estimated success in 95% of edits, reducing the mean from 0.74 to 0.17.
+Conversely, fixing an error raises estimated success in 62% of edits, increasing the mean from 0.15 to 0.32. Thus, the
+controlled edits affect both local reasoning correctness and the policy’s ability to reach a correct final answer. Together
+with Table 3, these results show that semantic scores and continuation success respond in the same direction on average,
+providing empirical support for SAEPO’s local credit signal.
+5
+Conclusion
+We introduced SAEPO, a sparse-autoencoder-guided framework for fine-grained token-level credit assignment in
+outcome-supervised RLVR. By contrasting correct and incorrect rollouts of the same question in a sparse SAE feature
+space, SAEPO derives question-local semantic signals to reshape token-level advantages while preserving the verifier
+reward, policy-ratio construction, clipping rule, and KL regularizer. Across GRPO and GSPO, three LLM backbones,
+and math and code tasks, SAEPO improves average accuracy over vanilla methods and credit-assignment baselines.
+Interpretability analyses show that the SAE-derived signal captures meaningful reasoning features. Future work includes
+extending the framework to other verifiable domains, SAE architectures, and optimization algorithms.
+References
+Trenton Bricken, Adly Templeton, Joshua Batson, Brian Chen, Adam Jermyn, Tom Conerly, Nick Turner, Cem Anil, Carson
+Denison, Amanda Askell, Robert Lasenby, Yifan Wu, Shauna Kravec, Nicholas Schiefer, Tim Maxwell, Nicholas Joseph, Zac
+Hatfield-Dodds, Alex Tamkin, Karina Nguyen, Brayden McLean, Josiah E Burke, Tristan Hume, Shan Carter, Tom Henighan, and
+Christopher Olah. Towards monosemanticity: Decomposing language models with dictionary learning. Transformer Circuits
+Thread, 2023. URL https://transformer-circuits.pub/2023/monosemantic-features/index.html.
+Bart Bussmann, Patrick Leask, and Neel Nanda. Batchtopk sparse autoencoders. CoRR, abs/2412.06410, 2024. doi: 10.48550/ARX
+IV.2412.06410. URL https://doi.org/10.48550/arXiv.2412.06410.
+Guoxin Chen, Minpeng Liao, Chengxi Li, and Kai Fan. Step-level value preference optimization for mathematical reasoning. In
+Findings of the Association for Computational Linguistics: EMNLP 2024, pages 7889–7903, 2024.
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry Tworek, Jacob
+Hilton, Reiichiro Nakano, et al. Training verifiers to solve math word problems. arXiv preprint arXiv:2110.14168, 2021.
+Ganqu Cui, Lifan Yuan, Zefan Wang, Hanbin Wang, Yuchen Zhang, Jiacheng Chen, Wendi Li, Bingxiang He, Yuchen Fan, Tianyu
+Yu, Qixin Xu, Weize Chen, Jiarui Yuan, Huayu Chen, Kaiyan Zhang, Xingtai Lv, Shuo Wang, Yuan Yao, Xu Han, Hao Peng,
+Yu Cheng, Zhiyuan Liu, Maosong Sun, Bowen Zhou, and Ning Ding. Process reinforcement through implicit rewards. Trans.
+Mach. Learn. Res., 2026, 2026. URL https://openreview.net/forum?id=9SkkifLopZ.
+Ning Dai, Zheng Wu, Renjie Zheng, Ziyun Wei, Wenlei Shi, Xing Jin, Guanlin Liu, Chen Dun, Liang Huang, and Lin Yan. Process
+supervision-guided policy optimization for code generation. CoRR, abs/2410.17621, 2024. doi: 10.48550/ARXIV.2410.17621.
+URL https://doi.org/10.48550/arXiv.2410.17621.
+Wenlong Deng, Yi Ren, Yushu Li, Boying Gong, Danica Sutherland, Xiaoxiao Li, and Christos Thrampoulidis. Token hidden
+reward: Steering exploration-exploitation in group relative deep reinforcement learning. In International Conference on Learning
+Representations, volume 2026, pages 122109–122133, 2026.
+Yi Fang, Wenjie Wang, Mingfeng Xue, Boyi Deng, Fengli Xu, Dayiheng Liu, and Fuli Feng. Controllable llm reasoning via sparse
+11
+
+
+autoencoder-based steering. In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume
+1: Long Papers), pages 21290–21305, 2026.
+Andrey V Galichin, Alexey Dontsov, Polina Druzhinina, Anton Razzhigaev, Oleg Rogov, Elena Tutubalina, and Ivan Oseledets. I
+have covered all the bases here: Interpreting reasoning features in large language models via sparse autoencoders. In Proceedings
+of the AAAI Conference on Artificial Intelligence, volume 40, pages 30771–30779, 2026.
+Leo Gao, Tom Dupre la Tour, Henk Tillman, Gabriel Goh, Rajan Troll, Alec Radford, Ilya Sutskever, Jan Leike, and Jeffrey Wu.
+Scaling and evaluating sparse autoencoders. In International Conference on Learning Representations, volume 2025, pages
+26721–26754, 2025.
+Chaoqun He, Renjie Luo, Yuzhuo Bai, Shengding Hu, Zhen Thai, Junhao Shen, Jinyi Hu, Xu Han, Yujie Huang, Yuxiang Zhang,
+et al. Olympiadbench: A challenging benchmark for promoting agi with olympiad-level bilingual multimodal scientific problems.
+In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pages
+3828–3850, 2024.
+Jian Hu, Jason Klein Liu, Haotian Xu, and Wei Shen. Reinforce++: Stabilizing critic-free policy optimization with global advantage
+normalization. arXiv preprint arXiv:2501.03262, 2025.
+Robert Huben, Hoagy Cunningham, Logan Smith, Aidan Ewart, and Lee Sharkey. Sparse autoencoders find highly interpretable
+features in language models. In International Conference on Learning Representations, volume 2024, pages 7827–7845, 2024.
+Naman Jain, Alex Gu, Wen-Ding Li, Fanjia Yan, Tianjun Zhang, Sida Wang, Armando Solar-Lezama, Koushik Sen, and Ion Stoica.
+Livecodebench: Holistic and contamination free evaluation of large language models for code. In International Conference on
+Learning Representations, volume 2025, pages 58791–58831, 2025.
+Xingguang Ji, Yahui Liu, Qi Wang, Jingyuan Zhang, Yang Yue, Rui Shi, Chenxi Sun, Fuzheng Zhang, Guorui Zhou, and Kun
+Gai. Leanabell-prover-v2: Verifier-integrated reasoning for formal theorem proving via reinforcement learning. arXiv preprint
+arXiv:2507.08649, 2025.
+Xue Jiang, Yihong Dong, Mengyang Liu, Deng Hongyi, Tian Wang, Yongding Tao, Zhi Jin, Wenpin Jiao, and Ge Li. Coderl+:
+Improving code generation via reinforcement with execution semantics alignment. In Proceedings of the 64th Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers), pages 3608–3622, 2026.
+Amirhossein Kazemnejad, Milad Aghajohari, Eva Portelance, Alessandro Sordoni, Siva Reddy, Aaron C. Courville, and Nicolas Le
+Roux. Vineppo: Refining credit assignment in RL training of llms. In Aarti Singh, Maryam Fazel, Daniel Hsu, Simon Lacoste-
+Julien, Felix Berkenkamp, Tegan Maharaj, Kiri Wagstaff, and Jerry Zhu, editors, Forty-second International Conference on
+Machine Learning, ICML 2025, Vancouver, BC, Canada, July 13-19, 2025, volume 267 of Proceedings of Machine Learning
+Research. PMLR / OpenReview.net, 2025. URL https://proceedings.mlr.press/v267/kazemnejad25a.html.
+Xin Lai, Zhuotao Tian, Yukang Chen, Senqiao Yang, Xiangru Peng, and Jiaya Jia. Step-dpo: Step-wise preference optimization
+for long-chain reasoning of llms.
+CoRR, abs/2406.18629, 2024.
+doi: 10.48550/ARXIV.2406.18629.
+URL https:
+//doi.org/10.48550/arXiv.2406.18629.
+Guillaume Lample, Timothee Lacroix, Marie-Anne Lachaux, Aurelien Rodriguez, Amaury Hayat, Thibaut Lavril, Gabriel Ebner, and
+Xavier Martinet. Hypertree proof search for neural theorem proving. Advances in neural information processing systems, 35:
+26337–26349, 2022.
+Hung Le, Yue Wang, Akhilesh Deepak Gotmare, Silvio Savarese, and Steven Chu Hong Hoi. Coderl: Mastering code generation
+through pretrained models and deep reinforcement learning. Advances in Neural Information Processing Systems, 35:21314–21328,
+2022.
+Aitor Lewkowycz, Anders Andreassen, David Dohan, Ethan Dyer, Henryk Michalewski, Vinay Ramasesh, Ambrose Slone, Cem
+Anil, Imanol Schlag, Theo Gutman-Solo, et al. Solving quantitative reasoning problems with language models. Advances in neural
+information processing systems, 35:3843–3857, 2022.
+Jia Li, Edward Beeching, Lewis Tunstall, Ben Lipkin, Roman Soletskyi, Shengyi Huang, Kashif Rasul, Longhui Yu, Albert Q Jiang,
+Ziju Shen, et al. Numinamath: The largest public dataset in ai4maths with 860k pairs of competition math problems and solutions.
+Hugging Face repository, 13(9):9, 2024.
+Kenneth Li, Oam Patel, Fernanda Viégas, Hanspeter Pfister, and Martin Wattenberg. Inference-time intervention: Eliciting truthful
+answers from a language model. Advances in neural information processing systems, 36:41451–41530, 2023.
+Ziheng Li, Liu Kang, Feng Xiao, Luxi Xing, Qingyi Si, Zhuoran Li, Weikang Gong, Deqing Yang, Yanghua Xiao, and Hongcheng
+Guo. Outcome-grounded advantage reshaping for fine-grained credit assignment in mathematical reasoning. In Proceedings of the
+64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pages 24681–24693, 2026.
+12
+
+
+Tom Lieberum, Senthooran Rajamanoharan, Arthur Conmy, Lewis Smith, Nicolas Sonnerat, Vikrant Varma, János Kramár, Anca
+Dragan, Rohin Shah, and Neel Nanda. Gemma scope: Open sparse autoencoders everywhere all at once on gemma 2. In
+Proceedings of the 7th BlackboxNLP Workshop: Analyzing and Interpreting Neural Networks for NLP, pages 278–300, 2024.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri Edwards, Bowen Baker, Teddy Lee, Jan Leike, John Schulman, Ilya Sutskever,
+and Karl Cobbe. Let’s verify step by step, 2023. URL https://arxiv.org/abs/2305.20050.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike, John Schulman, Ilya
+Sutskever, and Karl Cobbe. Let’s verify step by step. In International Conference on Learning Representations, volume 2024,
+pages 39578–39601, 2024.
+Zicheng Lin, Tian Liang, Jiahao Xu, Qiuzhi Liu, Xing Wang, Ruilin Luo, Chufan Shi, Siheng Li, Yujiu Yang, and Zhaopeng Tu.
+Critical tokens matter: Token-level contrastive estimation enhances llm’s reasoning capability. In Aarti Singh, Maryam Fazel, Daniel
+Hsu, Simon Lacoste-Julien, Felix Berkenkamp, Tegan Maharaj, Kiri Wagstaff, and Jerry Zhu, editors, Forty-second International
+Conference on Machine Learning, ICML 2025, Vancouver, BC, Canada, July 13-19, 2025, volume 267 of Proceedings of Machine
+Learning Research. PMLR / OpenReview.net, 2025. URL https://proceedings.mlr.press/v267/lin25j.html.
+Dengcan Liu, Jiahao Li, Zheren Fu, Yi Tu, Jiajun Li, Zhendong Mao, and Yongdong Zhang. Sparserm: A lightweight preference
+modeling with sparse autoencoder. In Proceedings of the AAAI Conference on Artificial Intelligence, volume 40, pages 32051–
+32059, 2026.
+Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi, Tianyu Pang, Chao Du, Wee Sun Lee, and Min Lin. Understanding r1-
+zero-like training: A critical perspective. CoRR, abs/2503.20783, 2025. doi: 10.48550/ARXIV.2503.20783. URL https:
+//doi.org/10.48550/arXiv.2503.20783.
+Michael Luo, Sijun Tan, Roy Huang, Ameen Patel, Alpay Ariyak, Qingyang Wu, Xiaoxiang Shi, Rachel Xin, Colin Cai, Maurice
+Weber, Ce Zhang, Li Erran Li, Raluca Ada Popa, and Ion Stoica. Deepcoder: A fully open-source 14b coder at o3-mini level,
+2025a. Notion Blog.
+Michael Luo, Sijun Tan, Justin Wong, Xiaoxiang Shi, William Tang, Manan Roongta, Colin Cai, Jeffrey Luo, Tianjun Zhang, Erran
+Li, Raluca Ada Popa, and Ion Stoica. Deepscaler: Surpassing o1-preview with a 1.5b model by scaling rl, 2025b. Notion Blog.
+Team Olmo, Allyson Ettinger, Amanda Bertsch, Bailey Kuehl, David Graham, David Heineman, Dirk Groeneveld, Faeze Brahman,
+Finbarr Timbers, Hamish Ivison, et al. Olmo 3. arXiv preprint arXiv:2512.13961, 2025.
+Senthooran Rajamanoharan, Arthur Conmy, Lewis Smith, Tom Lieberum, Vikrant Varma, János Kramár, Rohin Shah, and Neel Nanda.
+Improving dictionary learning with gated sparse autoencoders. CoRR, abs/2404.16014, 2024a. doi: 10.48550/ARXIV.2404.16014.
+URL https://doi.org/10.48550/arXiv.2404.16014.
+Senthooran Rajamanoharan, Tom Lieberum, Nicolas Sonnerat, Arthur Conmy, Vikrant Varma, János Kramár, and Neel Nanda.
+Jumping ahead: Improving reconstruction fidelity with jumprelu sparse autoencoders. CoRR, abs/2407.14435, 2024b. doi:
+10.48550/ARXIV.2407.14435. URL https://doi.org/10.48550/arXiv.2407.14435.
+Nina Rimsky, Nick Gabrieli, Julian Schulz, Meg Tong, Evan Hubinger, and Alexander Matt Turner. Steering llama 2 via contrastive
+activation addition. In Lun-Wei Ku, Andre Martins, and Vivek Srikumar, editors, Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers), ACL 2024, Bangkok, Thailand, August 11-16, 2024,
+pages 15504–15522. Association for Computational Linguistics, 2024. doi: 10.18653/V1/2024.ACL-LONG.828. URL
+https://doi.org/10.18653/v1/2024.acl-long.828.
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimization algorithms. CoRR,
+abs/1707.06347, 2017. URL http://arxiv.org/abs/1707.06347.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo. Deepseekmath:
+Pushing the limits of mathematical reasoning in open language models. CoRR, abs/2402.03300, 2024. doi: 10.48550/ARXIV.240
+2.03300. URL https://doi.org/10.48550/arXiv.2402.03300.
+Wei Shi, Ziyuan Xie, Sihang Li, and Xiang Wang. SAFER: probing safety in reward models with sparse autoencoder. CoRR,
+abs/2507.00665, 2025. doi: 10.48550/ARXIV.2507.00665. URL https://doi.org/10.48550/arXiv.2507.00665.
+Wei Sun, Wen Yang, Pu Jian, Qianlong Du, Fuwei Cui, Shuo Ren, and Jiajun Zhang. KTAE: A model-free algorithm to key-tokens
+advantage estimation in mathematical reasoning. In Danielle Belgrave, Cheng Zhang, Laura N. Montoya, Hsuan-Tien Lin,
+Razvan Pascanu, Piotr Koniusz, Marzyeh Ghassemi, Nancy Chen, Iván Vladimir Meza Ruíz, and Arturo Loaiza-Bonilla, editors,
+Advances in Neural Information Processing Systems 38: Annual Conference on Neural Information Processing Systems 2025,
+NeurIPS 2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mexico, November 30 - December 5, 2025, 2025. URL
+13
+
+
+http://papers.nips.cc/paper_files/paper/2025/hash/ed05656150804b030366b68df744950a-A
+bstract-Conference.html.
+Hongze Tan and Jianfei Pan.
+GTPO and GRPO-S: token and sequence-level reward shaping with policy entropy.
+CoRR,
+abs/2508.04349, 2025. doi: 10.48550/ARXIV.2508.04349. URL https://doi.org/10.48550/arXiv.2508.04349.
+DeepSeek Team. Deepseek-r1 incentivizes reasoning in llms through reinforcement learning. Nature, 645(8081):633–638, 2025a.
+ISSN 1476-4687. doi: 10.1038/s41586-025-09422-z. URL http://dx.doi.org/10.1038/s41586-025-09422-z.
+Kimi Team. Kimi k1.5: Scaling reinforcement learning with llms. CoRR, abs/2501.12599, 2025b. doi: 10.48550/ARXIV.2501.12599.
+URL https://doi.org/10.48550/arXiv.2501.12599.
+Qwen Team. Qwen3 technical report. CoRR, abs/2505.09388, 2025c. doi: 10.48550/ARXIV.2505.09388. URL https:
+//doi.org/10.48550/arXiv.2505.09388.
+Adly Templeton, Tom Conerly, Jonathan Marcus, Jack Lindsey, Trenton Bricken, Brian Chen, Adam Pearce, Craig Citro, Emmanuel
+Ameisen, Andy Jones, Hoagy Cunningham, Nicholas L Turner, Callum McDougall, Monte MacDiarmid, C. Daniel Freeman,
+Theodore R. Sumers, Edward Rees, Joshua Batson, Adam Jermyn, Shan Carter, Chris Olah, and Tom Henighan. Scaling
+monosemanticity: Extracting interpretable features from claude 3 sonnet. Transformer Circuits Thread, 2024. URL https:
+//transformer-circuits.pub/2024/scaling-monosemanticity/index.html.
+Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui. Math-shepherd: Verify and
+reinforce llms step-by-step without human annotations. In Lun-Wei Ku, Andre Martins, and Vivek Srikumar, editors, Proceedings of
+the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), ACL 2024, Bangkok, Thailand,
+August 11-16, 2024, pages 9426–9439. Association for Computational Linguistics, 2024. doi: 10.18653/V1/2024.ACL-LONG.510.
+URL https://doi.org/10.18653/v1/2024.acl-long.510.
+Shangshang Wang, Julian Asilis, Ömer Faruk Akgül, Enes Burak Bilgin, Ollie Liu, Deqing Fu, and Willie Neiswanger. Resa:
+Transparent reasoning models via saes. CoRR, abs/2506.09967, 2025a. doi: 10.48550/ARXIV.2506.09967. URL https:
+//doi.org/10.48550/arXiv.2506.09967.
+Shenzhi Wang, Le Yu, Chang Gao, Chujie Zheng, Shixuan Liu, Rui Lu, Kai Dang, Xiong-Hui Chen, Jianxin Yang, Zhenru Zhang,
+Yuqiong Liu, An Yang, Andrew Zhao, Yang Yue, Shiji Song, Bowen Yu, Gao Huang, and Junyang Lin. Beyond the 80/20 rule:
+High-entropy minority tokens drive effective reinforcement learning for LLM reasoning. In Danielle Belgrave, Cheng Zhang,
+Laura N. Montoya, Hsuan-Tien Lin, Razvan Pascanu, Piotr Koniusz, Marzyeh Ghassemi, Nancy Chen, Iván Vladimir Meza
+Ruíz, and Arturo Loaiza-Bonilla, editors, Advances in Neural Information Processing Systems 38: Annual Conference on Neural
+Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mexico, November
+30 - December 5, 2025, 2025b. URL http://papers.nips.cc/paper_files/paper/2025/hash/a797c2d2e0c
+1fdabf4d1ab8cd0b465c6-Abstract-Conference.html.
+Yinjie Wang, Ling Yang, Ye Tian, Ke Shen, and Mengdi Wang. Co-evolving LLM coder and unit tester via reinforcement learning.
+In Danielle Belgrave, Cheng Zhang, Laura N. Montoya, Hsuan-Tien Lin, Razvan Pascanu, Piotr Koniusz, Marzyeh Ghassemi,
+Nancy Chen, Iván Vladimir Meza Ruíz, and Arturo Loaiza-Bonilla, editors, Advances in Neural Information Processing Systems
+38: Annual Conference on Neural Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA, December 2-7,
+2025 / Mexico City, Mexico, November 30 - December 5, 2025, 2025c. URL http://papers.nips.cc/paper_files/p
+aper/2025/hash/d38653cdaa8e992549e1e9e1621610d7-Abstract-Conference.html.
+Yiping Wang, Qing Yang, Zhiyuan Zeng, Liliang Ren, Liyuan Liu, Baolin Peng, Hao Cheng, Xuehai He, Kuan Wang, Jianfeng Gao,
+Weizhu Chen, Shuohang Wang, Simon S. Du, and Yelong Shen. Reinforcement learning for reasoning in large language models
+with one training example. In Danielle Belgrave, Cheng Zhang, Laura N. Montoya, Hsuan-Tien Lin, Razvan Pascanu, Piotr Koniusz,
+Marzyeh Ghassemi, Nancy Chen, Iván Vladimir Meza Ruíz, and Arturo Loaiza-Bonilla, editors, Advances in Neural Information
+Processing Systems 38: Annual Conference on Neural Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA,
+December 2-7, 2025 / Mexico City, Mexico, November 30 - December 5, 2025, 2025d. URL http://papers.nips.cc/pap
+er_files/paper/2025/hash/b1ea3f93167c55f3fc2999b68a170ff3-Abstract-Conference.html.
+Xumeng Wen, Zihan Liu, Shun Zheng, Zhijian Xu, Shengyu Ye, Zhirong Wu, Xiao Liang, Yang Wang, Junjie Li, Ziming Miao, Jiang
+Bian, and Mao Yang. Reinforcement learning with verifiable rewards implicitly incentivizes correct reasoning in base llms. CoRR,
+abs/2506.14245, 2025. doi: 10.48550/ARXIV.2506.14245. URL https://doi.org/10.48550/arXiv.2506.14245.
+Yunhui Xia, Wei Shen, Yan Wang, Jason Klein Liu, Huifeng Sun, Siyue Wu, Jian Hu, and Xiaolong Xu. Leetcodedataset: A temporal
+dataset for robust evaluation and efficient training of code llms, 2025. URL https://arxiv.org/abs/2504.14655.
+An Yang, Beichen Zhang, Binyuan Hui, Bofei Gao, Bowen Yu, Chengpeng Li, Dayiheng Liu, Jianhong Tu, Jingren Zhou, Junyang
+Lin, Keming Lu, Mingfeng Xue, Runji Lin, Tianyu Liu, Xingzhang Ren, and Zhenru Zhang. Qwen2.5-math technical report:
+14
+
+
+Toward mathematical expert model via self-improvement. CoRR, abs/2409.12122, 2024. doi: 10.48550/ARXIV.2409.12122.
+URL https://doi.org/10.48550/arXiv.2409.12122.
+Qingyu Yin, Chak Tou Leong, Hongbo Zhang, Minjun Zhu, Hanqi Yan, Qiang Zhang, Yulan He, Wenjie Li, Jun Wang, Yue Zhang,
+and Linyi Yang. Constrain alignment with sparse autoencoders. In Aarti Singh, Maryam Fazel, Daniel Hsu, Simon Lacoste-Julien,
+Felix Berkenkamp, Tegan Maharaj, Kiri Wagstaff, and Jerry Zhu, editors, Forty-second International Conference on Machine
+Learning, ICML 2025, Vancouver, BC, Canada, July 13-19, 2025, volume 267 of Proceedings of Machine Learning Research.
+PMLR / OpenReview.net, 2025. URL https://proceedings.mlr.press/v267/yin25a.html.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong Liu, Juncai Liu,
+Lingjun Liu, Xin Liu, Haibin Lin, Zhiqi Lin, Bole Ma, Guangming Sheng, Yuxuan Tong, Chi Zhang, Mofan Zhang, Ru Zhang,
+Wang Zhang, Hang Zhu, Jinhua Zhu, Jiaze Chen, Jiangjie Chen, Chengyi Wang, Hongli Yu, Yuxuan Song, Xiangpeng Wei,
+Hao Zhou, Jingjing Liu, Wei-Ying Ma, Ya-Qin Zhang, Lin Yan, Yonghui Wu, and Mingxuan Wang. DAPO: an open-source
+LLM reinforcement learning system at scale. In Danielle Belgrave, Cheng Zhang, Laura N. Montoya, Hsuan-Tien Lin, Razvan
+Pascanu, Piotr Koniusz, Marzyeh Ghassemi, Nancy Chen, Iván Vladimir Meza Ruíz, and Arturo Loaiza-Bonilla, editors, Advances
+in Neural Information Processing Systems 38: Annual Conference on Neural Information Processing Systems 2025, NeurIPS
+2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mexico, November 30 - December 5, 2025, 2025. URL
+http://papers.nips.cc/paper_files/paper/2025/hash/a4277440d50f1f15d2cb4c14f7e0c0d2-A
+bstract-Conference.html.
+Yongcheng Zeng, Guoqing Liu, Weiyu Ma, Ning Yang, Haifeng Zhang, and Jun Wang. Token-level direct preference optimization.
+In Ruslan Salakhutdinov, Zico Kolter, Katherine A. Heller, Adrian Weller, Nuria Oliver, Jonathan Scarlett, and Felix Berkenkamp,
+editors, Forty-first International Conference on Machine Learning, ICML 2024, Vienna, Austria, July 21-27, 2024, volume
+235 of Proceedings of Machine Learning Research, pages 58348–58365. PMLR / OpenReview.net, 2024. URL https:
+//proceedings.mlr.press/v235/zeng24c.html.
+Dan Zhang, Sining Zhoubian, Ziniu Hu, Yisong Yue, Yuxiao Dong, and Jie Tang. Rest-mcts*: LLM self-training via process
+reward guided tree search. In Amir Globersons, Lester Mackey, Danielle Belgrave, Angela Fan, Ulrich Paquet, Jakub M.
+Tomczak, and Cheng Zhang, editors, Advances in Neural Information Processing Systems 37: Annual Conference on Neural
+Information Processing Systems 2024, NeurIPS 2024, Vancouver, BC, Canada, December 10 - 15, 2024, 2024. URL http:
+//papers.nips.cc/paper_files/paper/2024/hash/76ec4dc30e9faaf0e4b6093eaa377218-Abstrac
+t-Conference.html.
+Jingyuan Zhang, Qi Wang, Xingguang Ji, Yahui Liu, Yang Yue, Fuzheng Zhang, Di Zhang, Guorui Zhou, and Kun Gai. Leanabell-
+prover: Posttraining scaling in formal reasoning. CoRR, abs/2504.06122, 2025. doi: 10.48550/ARXIV.2504.06122. URL
+https://doi.org/10.48550/arXiv.2504.06122.
+Shuyi Zhang, Wei Shi, Sihang Li, Jiayi Liao, Tao Liang, Hengxing Cai, and Xiang Wang.
+Interpretable reward model via
+sparse autoencoder. In Sven Koenig, Chad Jenkins, and Matthew E. Taylor, editors, Fortieth AAAI Conference on Artificial
+Intelligence, Thirty-Eighth Conference on Innovative Applications of Artificial Intelligence, Sixteenth Symposium on Educational
+Advances in Artificial Intelligence, AAAI 2026, Singapore, January 20-27, 2026, pages 34808–34816. AAAI Press, 2026. doi:
+10.1609/AAAI.V40I41.40783. URL https://doi.org/10.1609/aaai.v40i41.40783.
+Yifan Zhang and Team Math-AI. American invitational mathematics examination (aime) 2025, 2025.
+Chujie Zheng, Shixuan Liu, Mingze Li, Xiong-Hui Chen, Bowen Yu, Chang Gao, Kai Dang, Yuqiong Liu, Rui Men, An Yang, Jingren
+Zhou, and Junyang Lin. Group sequence policy optimization. CoRR, abs/2507.18071, 2025. doi: 10.48550/ARXIV.2507.18071.
+URL https://doi.org/10.48550/arXiv.2507.18071.
+Han Zhong, Zikang Shan, Guhao Feng, Wei Xiong, Xinle Cheng, Li Zhao, Di He, Jiang Bian, and Liwei Wang. DPO meets PPO:
+reinforced token optimization for RLHF. In Aarti Singh, Maryam Fazel, Daniel Hsu, Simon Lacoste-Julien, Felix Berkenkamp,
+Tegan Maharaj, Kiri Wagstaff, and Jerry Zhu, editors, Forty-second International Conference on Machine Learning, ICML 2025,
+Vancouver, BC, Canada, July 13-19, 2025, volume 267 of Proceedings of Machine Learning Research. PMLR / OpenReview.net,
+2025. URL https://proceedings.mlr.press/v267/zhong25b.html.
+Andy Zou, Long Phan, Sarah Li Chen, James Campbell, Phillip Guo, Richard Ren, Alexander Pan, Xuwang Yin, Mantas Mazeika,
+Ann-Kathrin Dombrowski, Shashwat Goel, Nathaniel Li, Michael J. Byun, Zifan Wang, Alex Mallen, Steven Basart, Sanmi
+Koyejo, Dawn Song, Matt Fredrikson, J. Zico Kolter, and Dan Hendrycks. Representation engineering: A top-down approach to
+AI transparency. CoRR, abs/2310.01405, 2023. doi: 10.48550/ARXIV.2310.01405. URL https://doi.org/10.48550/a
+rXiv.2310.01405.
+15
+
+
+Appendix
+A
+Additional Method Details
+A.1
+Token-wise GSPO Surrogate
+For completeness, we describe the token-wise GSPO variant used in our implementation. Recall that the original GSPO
+sequence-level ratio for rollout oqg is
+sqg(θ) = exp
+
+
+1
+|Jqg|
+X
+t∈Jqg
+log πθ(oqg,t | q, oqg,<t)
+πθold(oqg,t | q, oqg,<t)
+
+.
+To support token-specific advantages, we use the token-wise GSPO construction introduced for advantage customization.
+Define the effective token-wise weight as
+esqg,t(θ) = sg[sqg(θ)]
+πθ(oqg,t | q, oqg,<t)
+sg[πθ(oqg,t | q, oqg,<t)],
+(14)
+where sg[·] denotes the stop-gradient operator. Numerically, esqg,t(θ) = sqg(θ), so the clipping condition is still
+determined by the sequence-level ratio. However, the gradient of each token loss term flows through the corresponding
+token log-probability, allowing a token-specific advantage Aqg,t.
+The token-wise GSPO surrogate is
+LGSPO(θ) = −Eq,g,t∈Jqg
+h
+min
+
+esqg,t(θ)Aqg,t, clip
+
+esqg,t(θ), 1 −ϵclip, 1 + ϵhigh
+clip
+
+Aqg,t
+i
++ β KL[πθ∥πref] .
+(15)
+When all tokens in a rollout share the same advantage, this formulation preserves the original GSPO sequence-level ratio
+value and clipping behavior. In SAEPO, we substitute the shaped token-level advantage from Eq. (13) into Eq. (15).
+Clip values used in this paper.
+Because the GSPO ratio is sequence-level and length-normalized, its admissible clip
+range is much tighter than GRPO’s. Following the GSPO paper, all GSPO runs in this paper use asymmetric clipping
+ϵclip = 3×10−4 and ϵhigh
+clip = 4×10−4; GRPO uses the symmetric ϵclip = 0.2 standard. The KL coefficient β = 0.02
+and reference policy πref are shared across all algorithms and arms.
+B
+Theoretical Analysis
+This appendix analyzes the token-level credit and advantage shaping in SAEPO. Let P π(s) be the probability that
+policy π, continuing from prefix s, reaches a correct answer. A token’s local contribution is the change it produces
+in this probability. We first relate the raw score to similarity-weighted success (Lemma 1), then show how score
+changes enter the expected token-level update (Proposition 1). The connection to true local contribution depends on
+the representation, so we also test it through controlled edits and sampled continuations in Section 4.2. Preserving
+the loss form does not establish consistency with the original objective. We therefore further investigate advantage
+shaping: Proposition 2 identifies the local surrogate optimized by the SAE term, and Proposition 3 expresses this term
+as α times a question-weighted success-rate gradient plus a residual from score errors. The verifier reward, policy-ratio
+construction, clipping rule, and KL regularizer remain unchanged, while the advantage and hence the update change.
+The results below provide the full statements, assumptions, and proofs.
+B.1
+Setup
+Questions, Solutions and Success Probabilities.
+Questions q are drawn from a fixed distribution with finite support
+(the training set). For a question q, the policy πθ generates a solution y = (y1, . . . , yT ) token by token from a finite
+vocabulary V. The length T ≤H is random: generation stops at the end-of-sequence token or at the maximum length
+H. The policy is a softmax policy whose probabilities are differentiable in θ, so πθ(a | s) > 0 for every token a and
+prefix s. Let st = (q, y1, . . . , yt) be the prefix after t tokens, with s0 = q, and let gt = ∇θ log πθ(yt | st−1) for t ≤T.
+16
+
+
+For t > T we set st = sT and set every per-token quantity (gt, and mt and bSt below) to zero, so that PT
+t=1 = PH
+t=1.
+The event {t ≤T} (the solution has not ended before step t) is determined by st−1, and gt is determined by st. Let
+r(y) ∈{0, 1} indicate that y is correct, and let pq = Pr(r(y) = 1) for y ∼πθ(· | q). For a prefix s with t tokens, let
+P π(s) = E
+
+r(y) | st = s
+
+be the probability that the policy reaches a correct answer when it continues from s. Thus P π(s0) = pq, P π(sT ) = r(y),
+and E[P π(st) | st−1] = P π(st−1) on {t ≤T}.
+Groups and Batches.
+A batch contains a fixed number B of questions, each drawn from this distribution before any
+solution is generated, and, for each question, G ≥3 solutions y(1), . . . , y(G) sampled independently from πθ(· | q), so
+the batch has M = BG solutions; n+ and n−count the correct and incorrect solutions of a group. Every solution has
+1 ≤T ≤H tokens. All expectations are over batches sampled from the current policy.
+Similarity.
+Let zt ∈RD
+≥0 be the SAE code of the policy’s hidden state at the t-th token of y, and let zu(y′) be the
+code at the u-th token of another solution y′. The codes are nonnegative because the SAE applies a ReLU before
+its top-k selection. The hidden state at token t depends only on st; with a BatchTopK SAE, however, the sparsity
+threshold is computed over all tokens of a solution, so zt can also depend on the rest of y. With temperature τ > 0 and
+cu = cos
+ zt, zu(y′)
+
+∈[0, 1] (set to 0 if either code is zero), the similarity between token t of y and another solution y′
+is the softmax-weighted mean of these cosine similarities,
+kt(y′) =
+|y′|
+X
+u=1
+wu cu,
+wu =
+exp(cu/τ)
+P|y′|
+u′=1 exp(cu′/τ)
+,
+so 0 ≤kt(y′) ≤1. For a fixed solution y′, its average over the continuation of the prefix,
+k(s, y′) = E
+
+kt(y′) | st = s
+
+,
+depends only on s and y′, and 0 ≤k(s, y′) ≤1. If the code at a token depends only on its prefix (as for a TopK SAE),
+then kt(y′) = k(st, y′).
+Scores.
+Consider the i-th solution y = y(i) of a group. Let Ci = {j̸ = i : r(y(j)) = 1} and Wi = {j̸ = i : r(y(j)) =
+0} be the other correct and the other incorrect solutions. The tokens of y are scored if both sets are nonempty (event Ei)
+and unscored otherwise. For a scored token, the raw score is
+mt =
+1
+|Ci|
+X
+j∈Ci
+kt
+ y(j)
+−
+1
+|Wi|
+X
+j∈Wi
+kt
+ y(j)
+,
+and mt = 0 for an unscored token. The SAE score is St = ρ mt, with reliability weight ρ = 2 min(n+, n−)/G. Scores
+are normalized over the scored tokens of the batch:
+bSt =
+St −µB
+σB + ϵscore
+for scored tokens,
+bSt = 0 for unscored tokens,
+where ϵscore > 0, and µB and σB are the mean and sample standard deviation of St over all scored tokens of the batch.
+A group with scored tokens has at least G −1 ≥2 scored solutions, so σB is defined whenever the batch has a scored
+token; if it has none, all bSt = 0 (and we set µB = σB = 0).
+Update.
+SAEPO replaces GRPO’s outcome advantage A, which is shared by all tokens of a solution, by A + αbSt
+with α > 0. We analyze one update on an on-policy batch. At θ = θold the importance ratios equal one and clipping is
+inactive, so the ascent direction (the negative gradient of the loss) is the sum of P
+t(A + αbSt) gt over the solutions of
+the batch, divided by the loss normalizer. As in the implementation, A, bSt (including ρ, µB, σB and the SAE codes) and
+the normalizer are held fixed during differentiation. The KL term is the same as in GRPO and is not analyzed. Let y be a
+solution chosen uniformly at random from the batch, and q its question. We analyze the expected SAE term per solution,
+d(θ) = α E
+h
+T
+X
+t=1
+bSt gt
+i
+.
+17
+
+
+The implemented loss is a token mean: it divides the sum over the batch by the number of tokens NB in the batch,
+which is random. Propositions 1–3 hold for any per-token score, so they apply exactly to the implemented update after
+replacing bSt by (M/NB) bSt, and f below by ef(s) = E
+
+(M/NB) bSt | st = s
+
+; the random factor stays inside this
+conditional expectation. If M/NB is replaced by a deterministic constant β > 0, as Corollary 1 does for ρ, µB and
+σB, the formula for f in Corollary 1 and its coefficient λ are multiplied by β. Since the question distribution has finite
+support, V is finite and T ≤H, all expectations below are finite sums.
+A Basic Identity.
+For every t and every function h of the prefix st−1,
+E
+
+1{t ≤T} h(st−1) gt
+
+= 0.
+(16)
+Indeed, on {t ≤T} the token yt is drawn from πθ(· | st−1), and E[gt | st−1] = P
+a∈V πθ(a | st−1)∇θ log πθ(a |
+st−1) = ∇θ
+P
+a∈V πθ(a | st−1) = 0. Below we write PT
+t=1 = PH
+t=1 1{t ≤T} and apply such identities term by
+term.
+B.2
+What the Score Measures
+To interpret the raw score mt, i.e., the mean similarity to other correct solutions minus that to other incorrect ones,
+define the average similarity and the similarity-weighted success rate
+¯k(s) = Ey′
+k(s, y′)
+
+,
+Pk(s) = Ey′
+k(s, y′) r(y′)
+
+¯k(s)
+,
+y′ ∼πθ(· | q),
+assuming ¯k(s) > 0. Since k ≥0, Pk(s) ∈[0, 1] is a weighted average of success indicators, in which each solution is
+weighted by its similarity to s.
+Lemma 1 (What the Score Measures).
+Let 0 < pq < 1. For every prefix s with t ≥1 tokens of the i-th solution and
+¯k(s) > 0,
+E
+
+mt | st = s, Ei
+
+=
+¯k(s)
+pq(1 −pq)
+ Pk(s) −pq
+
+.
+Proof. Let r−i =
+ r(y(j))
+
+j̸=i be the labels of the other solutions; Ei, Ci and Wi are functions of r−i. Since the G
+solutions are independent, (y(j))j̸=i is independent of y(i). Moreover, conditional on r−i, each y(j), j̸ = i, follows
+πθ(· | q) conditioned on r(y′) = r(y(j)). Let µb(s) = Ey′
+k(s, y′) | r(y′) = b
+
+for b ∈{0, 1}. For j̸ = i, the similarity
+kt(y(j)) depends on y(i) and y(j); averaging first over the continuation of s (which is independent of y(j) and r−i) and
+then over y(j) gives
+E
+
+kt(y(j)) | st = s, r−i
+
+= Ey′
+k(s, y′) | r(y′) = r(y(j))
+
+= µr(y(j))(s).
+On Ei, linearity then gives
+E
+
+mt | st = s, r−i
+
+=
+1
+|Ci|
+X
+j∈Ci
+µ1(s) −
+1
+|Wi|
+X
+j∈Wi
+µ0(s) = µ1(s) −µ0(s).
+This value does not depend on r−i, so averaging over r−i on Ei gives E[mt | st = s, Ei] = µ1(s) −µ0(s).
+Here Pr(Ei) = 1 −pG−1
+q
+−(1 −pq)G−1 > 0, because G ≥3 and 0 < pq < 1. Finally, Ey′[k r] = ¯k Pk and
+Ey′[k (1 −r)] = ¯k (1 −Pk), so, with all quantities evaluated at s,
+µ1 −µ0 =
+¯k Pk
+pq
+−
+¯k (1 −Pk)
+1 −pq
+= ¯k Pk(1 −pq) −pq(1 −Pk)
+pq(1 −pq)
+=
+¯k
+pq(1 −pq)
+ Pk −pq
+
+.
+□
+Intuition and Remark on Lemma 1. Lemma 1 shows that the expected raw score is positive when similarity-weighted
+success exceeds the question’s average. However, Pk weights other solutions by similarity, whereas P π conditions on
+the actual prefix. Using the former as a proxy requires the representation assumption Pk ≈P π; reconstruction and
+sparsity alone do not establish it. This explains the prefix score, but not yet how it credits the token just added. We
+therefore examine its role in the update using Proposition 1 below.
+18
+
+
+B.3
+Credit in the Expected Update
+For a prefix s with t ≥1 tokens, define f(s) = E
+bSt | st = s
+
+. The expectation is over everything else that bSt depends
+on: the other solutions of the group, the rest of the batch through µB and σB, and the continuation of y (for example
+through ρ and the BatchTopK threshold). Let f(s0) be an arbitrary fixed value.
+Proposition 1 (Credit in the Expected Update).
+The expected SAE term satisfies
+E
+h
+T
+X
+t=1
+bSt gt
+i
+= E
+h
+T
+X
+t=1
+f(st) gt
+i
+= E
+h
+T
+X
+t=1
+ f(st) −f(st−1)
+
+gt
+i
+.
+Proof. For each t, the factors 1{t ≤T} and gt are determined by st, so by the tower property
+E
+
+1{t ≤T} bSt gt
+
+= E
+
+1{t ≤T} E[bSt | st] gt
+
+= E
+
+1{t ≤T} f(st) gt
+
+.
+Summing over t gives the first equality. For the second, Eq. (16) with h = f gives E
+
+1{t ≤T}f(st−1)gt
+
+= 0 for
+every t; for t = 1, f(s0) is a fixed value.
+□
+Intuition and Remark on Proposition 1. In other words, in expectation SAEPO credits each token by how much it raises
+or lowers the expected score, i.e., f(st) −f(st−1), just as the exact policy gradient of the success rate credits each token
+by how much it raises or lowers the success probability P π (Proposition 3). This is an equivalence of expected updates,
+not of individual sampled scores: a sampled bSt can differ from f(st) −f(st−1), but the two give the same expected
+update. Lemma 1 links this credit to Pk; Corollary 1 below makes that connection explicit when the reliability weight
+and normalization statistics are held fixed.
+Corollary 1 (Score Differences and Pk).
+Let 0 < pq < 1, replace ρ, µB and σB by deterministic constants with ρ > 0
+and σB ≥0, and let κq = Pr(Ei) = 1 −pG−1
+q
+−(1 −pq)G−1. Then, for every prefix s with t ≥1 tokens and ¯k(s) > 0,
+f(s) =
+κq
+σB + ϵscore
+
+ρ ¯k(s)
+pq(1 −pq)
+ Pk(s) −pq
+
+−µB
+
+.
+For a transition with t ≥2 and ¯k(st) = ¯k(st−1) = ¯k, it follows that
+f(st) −f(st−1) = λ
+ Pk(st) −Pk(st−1)
+
+,
+λ =
+κq ρ ¯k
+(σB + ϵscore) pq(1 −pq) > 0,
+where λ depends on the transition only through ¯k.
+Proof. With these constants, bSt = 1Ei (ρ mt −µB)/(σB + ϵscore). Since Ei depends only on the other solutions,
+Pr(Ei | st = s) = κq, and therefore f(s) = κq
+ ρ E[mt | st = s, Ei] −µB
+
+/(σB + ϵscore). Substituting Lemma 1
+gives the first formula. In the difference, the terms that do not depend on the prefix cancel, which gives the second
+formula.
+□
+Under these conditions, Proposition 1 shows that, for such transitions, the expected SAE update credits token yt by
+λ
+ Pk(st) −Pk(st−1)
+
+, the change in similarity-weighted success that the token produces. In the implementation, ρ
+counts the scored solution’s own label, and µB and σB are batch statistics, so Corollary 1 is an idealization. Whether
+changes in Pk track changes in P π depends on the representation assumption Pk ≈P π.
+B.4
+The Surrogate Objective of the SAE Term
+Fix the current parameters θ0, write f = fθ0, and let the prefixes be visited by πθ0. For a prefix s and a token a, let
+(s, a) denote s followed by a. Define the surrogate
+Lθ0(θ) = Eq Ey∼πθ0(·|q)
+h
+T
+X
+t=1
+X
+a∈V
+πθ(a | st−1) f
+ (st−1, a)
+i
+,
+the expected score of the next token when this token is drawn from πθ, while the visited prefixes and the score function
+stay at θ0.
+19
+
+
+Proposition 2 (The Update and Its Objective).
+The SAE term is α times the gradient of the surrogate at θ0:
+d(θ0) = α ∇θLθ0(θ)
+
+θ=θ0.
+Proof. For a fixed prefix s, since V is finite,
+∇θ
+X
+a∈V
+πθ(a | s) f
+ (s, a)
+
+θ=θ0 =
+X
+a∈V
+πθ0(a | s) ∇θ log πθ(a | s)
+
+θ=θ0 f
+ (s, a)
+
+= E
+
+f(st) gt | st−1 = s
+
+,
+where yt ∼πθ0(· | s). Multiplying by 1{t ≤T}, which is determined by st−1, taking the expectation over the prefixes
+visited by πθ0, and summing over t gives ∇θLθ0(θ0) = E
+ P
+t f(st) gt
+
+. By the first equality of Proposition 1, this
+equals E
+ P
+t bSt gt
+
+= d(θ0)/α.
+□
+Intuition and Remark on Proposition 2. As in PPO, the surrogate is rebuilt after each update, holding f and the prefix
+distribution fixed for that update. Intuitively, Proposition 2 implies that at each prefix, the SAE term moves probability
+toward next tokens whose new prefix has an above-average expected score, i.e., roughly, is more similar to the group’s
+correct and less to its incorrect solutions. However, raising this score alone need not raise the success rate. To address
+this, Proposition 3 below further connects the SAE term to the success rate.
+B.5
+Relation to the Expected Success Rate
+The original objective is J(θ) = Eq
+
+pq(θ)
+
+. The exact policy gradient of the success rate credits token yt with the change
+in success probability it causes, whereas the SAE term credits it with the change in expected score, f(st) −f(st−1)
+(Proposition 1). To compare the two, fix a scale cq > 0 and an offset bq per question and define the remainder e, the part
+of the expected score not explained by success probability, by
+f(s) = cq P π(s) + bq + e(s)
+for every prefix s of question q. This identity defines e; it does not assume that e is small. The remainder absorbs all
+discrepancies, including those from representation similarity, prefix-dependent ¯k, normalization and reliability weighting.
+Let ¯e(st−1) = E
+
+e(st) | st−1
+
+with yt ∼πθ(· | st−1), let gc = Eq
+
+cq∇θpq
+
+, and let Jc(θ′) = Eq
+
+cq pq(θ′)
+
+with the
+weights cq held fixed, so that ∇θJc(θ) = gc.
+Proposition 3 (Relation to the Expected Return).
+(i) For every question q, with y ∼πθ(· | q),
+∇θpq = E
+h
+T
+X
+t=1
+ P π(st) −P π(st−1)
+
+gt
+ q
+i
+.
+(ii) The SAE term decomposes as
+d(θ) = α
+ gc + R
+
+,
+R = E
+h
+T
+X
+t=1
+ e(st) −¯e(st−1)
+
+gt
+i
+.
+(iii) If ∥gt∥≤L and |e(st) −¯e(st−1)| ≤δ for all reachable prefixes, then ∥R∥≤HLδ.
+(iv) g⊤
+c d(θ) ≥α∥gc∥
+ ∥gc∥−∥R∥
+
+. Hence, if ∥R∥< ∥gc∥, a sufficiently small step along d(θ) increases Jc.
+Proof.
+(i) The probability of a solution is QT
+t=1 πθ(yt | st−1) and the set of solutions is finite, so ∇θpq =
+E
+
+r(y) PT
+t=1 gt | q
+
+. For each t, the factors 1{t ≤T} and gt are determined by st, and E[r(y) | st] = P π(st), so
+E
+
+1{t ≤T} r(y) gt | q
+
+= E
+
+1{t ≤T} P π(st) gt | q
+
+. Subtracting E
+
+1{t ≤T} P π(st−1) gt | q
+
+= 0 (Eq. (16)) and
+summing over t gives (i).
+(ii) By Proposition 1, d(θ) = α E
+ P
+t f(st) gt
+
+. Conditional on its question q, the solution y is drawn from πθ(· | q).
+Substitute f = cqP π + bq + e and condition on q. The first term gives cq E
+ P
+t P π(st) gt | q
+
+= cq∇θpq, by (i) and
+20
+
+
+Eq. (16). The second term vanishes by Eq. (16). The third term equals E
+ P
+t
+ e(st) −¯e(st−1)
+
+gt | q
+
+, by Eq. (16)
+with h = ¯e. Averaging over questions gives (ii).
+(iii) By the triangle inequality, ∥R∥≤E
+ PT
+t=1 |e(st) −¯e(st−1)| ∥gt∥
+
+≤E[T] δL ≤HLδ.
+(iv) By the Cauchy–Schwarz inequality, g⊤
+c d = α
+ ∥gc∥2 + g⊤
+c R
+
+≥α
+ ∥gc∥2 −∥gc∥∥R∥
+
+. If ∥R∥< ∥gc∥, then
+gc̸ = 0 and g⊤
+c d > 0. Since Jc is differentiable with gradient gc, Jc(θ + ηd) = Jc(θ) + η g⊤
+c d + o(η) > Jc(θ) for all
+sufficiently small η > 0.
+□
+Remarks.
+(a) Which Errors Matter. Let ¯f(st−1) = E[f(st) | st−1]. Since E[P π(st) | st−1] = P π(st−1),
+e(st) −¯e(st−1) =
+ f(st) −¯f(st−1)
+
+−cq
+ P π(st) −P π(st−1)
+
+.
+Hence R depends only on how f and cqP π compare alternative next tokens at the same prefix. An error that is shared
+by all next tokens at a prefix, and a per-question offset, cancel.
+(b) Comparison with GRPO: Question Weighting. The SAE term changes GRPO’s policy update. We make this change
+explicit by comparing both updates with the gradient of the expected return J, i.e., the average success rate that both
+methods aim to increase. Apart from R, the SAE term follows the gradient of the weighted success rate Jc rather than of
+J: the weights cq > 0 change how much each question counts, and Jc is a positive scalar multiple of J if all cq are equal.
+GRPO’s division by the group’s reward standard deviation also reweights questions. Consider the per-solution summed
+update in an idealized analysis with binary rewards, in which the group mean and standard deviation of the rewards
+are replaced by their population values pq and
+p
+pq(1 −pq) (the large-group limit). For a question with 0 < pq < 1,
+A = (r(y) −pq)/
+p
+pq(1 −pq), and using E
+
+r(y) P
+t gt | q
+
+= ∇θpq and E
+ P
+t gt | q
+
+= 0,
+E
+h
+T
+X
+t=1
+A gt
+ q
+i
+=
+∇θpq
+p
+pq(1 −pq)
+= ∇θ 2 arcsin √pq,
+because
+d
+dp 2 arcsin √p = 1/
+p
+p(1 −p). If pq ∈{0, 1}, all solutions of q have the same label; we define A = 0, and
+pq does not depend on θ, so these questions contribute zero gradient. Averaging over questions, this idealized GRPO
+outcome term is the gradient of Eq
+
+2 arcsin √pq
+
+, which weights each question with 0 < pq < 1 by 1/
+p
+pq(1 −pq).
+Writing wq = 1/
+p
+pq(1 −pq) for these questions and wq = 0 at the boundaries, Proposition 3 gives the combined
+per-solution summed outcome and SAE update under the same on-policy idealization, excluding the KL term:
+E
+h
+T
+X
+t=1
+(A + αbSt) gt
+i
+= Eq
+
+(wq + αcq)∇θpq
+
++ αR.
+Relative to GRPO, SAEPO therefore changes the update in only two ways: it changes the weight of each question from
+wq to wq + αcq, which stays positive, and it adds the error αR discussed above.
+(c) Connection to Empirical Results. Note that here we do not claim that δ is small everywhere. The weight α scales
+both gc and R relative to the outcome term. We also provide empirical results from controlled edits and sampled
+continuations in Section 4.2 to support the theoretical analysis. Specifically, the experiments examine the two-hop
+connection: SAEPO’s token-level semantic score →correctness of a local step →prefix-continuation success rates
+(final accuracy). Table 3 evaluates the first connection, and Table 4 evaluates the second. Together, these theoretical and
+empirical results connect SAEPO’s token-level scores to local reasoning quality and continuation success.
+C
+Training Details
+C.1
+Training Data
+For math, RL runs use the DeepScaleR-Preview-Dataset (Luo et al., 2025b), loaded from agentica-org
+/DeepScaleR-Preview-Dataset. Its training split contains 40,315 math problems from competition-style
+sources, including AIME, AMC, Omni-MATH, and STILL. We do not apply subject filtering, a difficulty curriculum, or
+additional subsampling. Matched methods use the same training pool and data order.
+21
+
+
+For code generation, we use the TACO, PrimeIntellect SYNTHETIC-1, and LiveCodeBench-v5 training splits of
+the DeepCoder-Preview-Dataset (Luo et al., 2025a). These splits provide executable unit tests, and matched
+methods use the same problems.
+Disjoint from evaluation.
+The DeepScaleR training pool is disjoint from the six-benchmark math evaluation suite. Its
+internal AIME content is restricted to historical (pre-2024) competitions, so it is also disjoint from AIME25.
+C.2
+Prompt and Generation Settings
+For math, training rollouts and downstream evaluation use the same MINERVA_MATH prompt template. The demonstra-
+tions are three worked-out math problems plus the target problem, in the format
+Problem:\n{example_1}\n\nSolution:\n{worked_solution_1}\nFinal Answer:
+...\n
+\n (×3) Problem:\n{problem}\n\nSolution:\n
+where each demonstration solution terminates in a \boxed{...} expression so the model copies that surface form.
+The string Problem: is registered as a vLLM stop token so a generation cannot leak into a hallucinated next problem;
+the model EOS token <|endoftext|> is the other stop signal.
+All runs sample G = 8 rollouts per question at temperature T = 1.0; evaluation uses greedy decoding. The maximum
+generation length is 8192 tokens for math and 4096 for code. For the Qwen math runs, we use vLLM 0.16 with
+top-p = 1.0, maximum prompt length 1280, and no length penalty. Weights are synchronized from the HuggingFace
+policy to vLLM every 10 training steps via CuMemAllocator wake/sleep, with gpu_memory_utilization set to
+0.50 for 1.7B and 0.85 for 4B.
+C.3
+Reward Construction
+For math, the scalar outcome reward is Rout = Racc + Rfmt, where Racc ∈{0, 1} records final-answer correctness and
+Rfmt ∈{0, 0.1} rewards a boxed answer. We extract the final boxed answer and grade it with math_verify. For
+code, Rout ∈{0, 1} is one only when every unit test for the problem passes.
+The GRPO/GSPO outcome advantage Aout
+qg is computed from Rout. For SAEPO, the correct/incorrect split uses Racc
+for math and test-suite success for code; a math rollout with only the format bonus remains incorrect. After group
+normalization of the outcome reward and batch standardization of the semantic score, only the advantage changes, as
+in Eqn. (13).
+C.4
+Optimization Hyperparameters
+Within each matched vanilla/SAEPO pair, the verifier reward, policy-ratio construction, clipping rule, KL regularizer,
+sampling configuration, and optimizer hyperparameters are identical. SAEPO replaces the broadcast rollout-level
+advantage Aout
+qg with the token-level advantage Aqg,t from Eqn. (13).
+All runs use full-parameter fine-tuning, without LoRA or adapters. We use torch.optim.AdamW with β1 = 0.9,
+β2 = 0.999, weight decay 0, and numerical constant ϵ = 10−8. The learning rate is 10−5 on a constant schedule (no
+warmup, no decay). We use KL coefficient β = 0.02 against a frozen reference policy πref (the SFT initialization),
+bf16 mixed precision, gradient checkpointing, micro-batch size 4, and 4 gradient-accumulation steps. Randomness is
+controlled with seed 42 for Python, NumPy, PyTorch, vLLM, and rollout sampling.
+The additional random-seed comparison in Appendix F.5 also includes seeds 43 and 44.
+The Qwen3-4B and OLMo-3-7B runs use 8 questions per batch, corresponding to 64 rollouts per training step. The
+Qwen3-1.7B runs use 32 questions per batch, corresponding to 256 rollouts per training step. The 4B and 7B runs are
+trained for 1000 steps and the 1.7B runs for 250 steps. Both settings therefore consume the same budget of 64,000
+rollouts, so results across model scales are compared at matched sampling cost. All main results are reported at the last
+checkpoint rather than selecting the best checkpoint independently for each method.
+22
+
+
+Table 5 Time and memory for Qwen3-1.7B-Base. Dedicated SAE feature extraction and semantic alignment add 1.11 s per
+GRPO step and 0.97 s per GSPO step, while peak GPU memory increases by 1.1 GB. The 250-step wall-clock times cover RL
+training.
+Component / measurement
+Vanilla GRPO
+SAEPO (GRPO)
+Vanilla GSPO
+SAEPO (GSPO)
+Rollout generation (per step)
+33.1 s
+37.8 s
+32.9 s
+34.5 s
+Reward grading (per step)
+3.5 s
+2.7 s
+3.8 s
+2.7 s
+Old/reference log-probs (per step)
+12.3 s
+13.6 s
+12.3 s
+13.1 s
+Policy update (per step)
+32.4 s
+36.6 s
+32.7 s
+34.7 s
+SAE feature extraction (per step)
+–
+0.77 s
+–
+0.68 s
+Semantic alignment (per step)
+–
+0.34 s
+–
+0.29 s
+Total per step
+81.4 s
+92.0 s
+81.8 s
+86.0 s
+Wall-clock, 250 RL steps
+5.66 h
+6.39 h
+5.68 h
+5.97 h
+Peak GPU memory
+17.3 GB
+18.4 GB
+17.3 GB
+18.4 GB
+Table 6 Training accuracy (%) under matched RL wall-clock budgets on Qwen3-1.7B-Base. SAEPO improves accuracy over
+the corresponding vanilla optimizer at every reported time point. These budgets begin with RL training and reuse the pretrained SAE.
+RL wall-clock
+Vanilla GRPO
+SAEPO (GRPO)
+Vanilla GSPO
+SAEPO (GSPO)
+1 h
+12.9
+15.8
+11.8
+13.3
+2 h
+16.9
+25.8
+14.6
+21.2
+3 h
+20.0
+28.1
+17.3
+28.0
+4 h
+20.0
+28.8
+20.1
+24.9
+5 h
+20.7
+28.2
+21.6
+27.4
+5.66 h
+22.2
+28.7
+20.7
+25.5
+Single-GPU compute.
+Each math run occupies a single NVIDIA RTX PRO 6000 Blackwell (∼97 GB HBM); vLLM,
+the HF policy, πref, and the SAE all share that GPU through CuMemAllocator wake/sleep. End-to-end wall-clock is
+approximately 80 hours for a 7B run, 36 hours for a 4B run and 14 hours for a 1.7B run. Training, evaluation, and SAE
+encoding are all single-GPU and require no inter-node communication.
+C.5
+Computational Cost and Wall-clock Efficiency
+We ran additional experiments to document the time and peak GPU memory consumption of all computation steps in
+SAEPO and vanilla GRPO/GSPO RL training on Qwen3-1.7B-Base. Results are summarized in Table 5.
+We can see that during training, the extra time introduced by the SAE consists of token feature extraction and cross-
+rollout semantic alignment: 1.11 s per step for GRPO, i.e., 1.4% of a vanilla GRPO step (81.4 s), and 0.97 s per step for
+GSPO, i.e., 1.2% of a vanilla GSPO step (81.8 s). The rest of the difference in total time comes from SAEPO policies
+generating longer responses. Therefore, the direct computational overhead of SAE feature extraction and semantic
+alignment is minimal.
+Note that SAE pretraining is a one-time cost: the SAE is trained once per backbone and reused across runs. Our SAE
+used by Qwen3-1.7B-Base remains unchanged for both math and code and takes 8.1 GPU-hours to pretrain. On our
+single-GPU setup, this pretraining plus one 250-step SAEPO RL run takes approximately 14 hours in total. Next, we
+compare SAEPO with vanilla GRPO/GSPO under matched RL wall-clock budgets and report the training-set accuracies
+across methods in Table 6, with the pretrained SAE reused.
+These results show that SAEPO reaches the respective vanilla optimizers’ final training accuracies after 1.35 hours
+(GRPO) and 1.75 hours (GSPO), while vanilla GRPO and vanilla GSPO need 5.66 hours and 5.68 hours, respectively.
+This highlights SAEPO’s advantage in accelerating convergence in RL training.
+23
+
+
+C.6
+Sparse Autoencoder Details
+For each backbone, we train a BatchTopK SAE (Bussmann et al., 2024) on target-layer hidden activations before RL.
+During RL, the frozen encoder provides ϕqg,t = fenc(Hqg,t) for cross-rollout semantic alignment in Eqn. (10); the SAE
+is not used at inference time.
+For Qwen3-4B-Base, the SAE uses layer 27, hidden dimension 2560, a 32× expansion, and 81,920 latent features.
+For Qwen3-1.7B-Base, it uses layer 21, hidden dimension 2048, a 32× expansion, and 65,536 latent features. The
+target average sparsity is k = 16 for 4B and k = 8 for 1.7B. The OLMo-3-7B-Base SAE uses layer 21, a 32×
+expansion, and target average sparsity k = 16. The Qwen SAEs are trained on FineWeb-Edu hidden activations dumped
+from the corresponding base models using the EleutherAI sparsify library, with Adam and learning rate 10−4.
+The SAE parameters remain fixed throughout policy optimization, and no SAE forward pass is required at inference
+time. We set α = 2 and τ = 0.05 for all three backbones and both tasks.
+D
+Evaluation Details
+We evaluate accuracy with greedy decoding on six math benchmarks: MATH-500 (Lightman et al., 2023), GSM8K
+(Cobbe et al., 2021), AIME25 (Zhang and Math-AI, 2025), AMC (Li et al., 2024), Minerva Math (Lewkowycz et al.,
+2022), and OlympiadBench (He et al., 2024). The number of problems per benchmark is (500, 1319, 30, 83, 272, 674),
+for a total of 2878 problems. We report the unweighted average across these six benchmarks. AIME25 has only 30
+problems, so one problem changes its accuracy by 3.3 percentage points. For math, answers are extracted as the last
+boxed expression and graded by math_verify.
+For code generation, we evaluate on LiveCodeBench-v5 (Jain et al., 2025; Luo et al., 2025a) and LeetCode Dataset
+v0.3.1 (Xia et al., 2025) (228 held-out problems). A problem counts as solved only if all its unit tests pass. The reported
+code average weights the two benchmarks equally.
+Unless otherwise stated, comparisons use endpoint checkpoints under matched training budgets. This avoids selecting
+each method’s best checkpoint independently.
+E
+Interpretability Analysis Details
+E.1
+Feature-Level Heatmap Construction
+Stage 1: Rollout pool.
+We draw a stratified subsample of 200 problems from the MATH-500 test split. The seven
+subject labels are Algebra, Geometry, Number Theory, Counting & Probability, Prealgebra, Intermediate Algebra, and
+Precalculus. Sampling uses numpy.random.default_rng with seed 42, with approximately 200/7 problems per
+subject. For each question, we generate G = 8 rollouts with Qwen3-4B-Base at T = 1.0, max_new_tokens = 512,
+and the math prompt described in Appendix C.2. We grade each rollout with math_verify and keep groups with at
+least two correct and two incorrect rollouts, so every retained rollout has both comparison sets after self-exclusion.
+Stage 2: SAE encoding.
+For every retained rollout, we capture each generated token’s layer-27 hidden state and encode
+it with the frozen Qwen3-4B SAE. We store the (top_idx, top_acts) pairs, with k = 16 active features per token
+on average and 81,920 latent features in total.
+Stage 3: Cross-rollout semantic alignment.
+For each token, we compute soft alignment against all generated positions
+in every other rollout of the same question, then average those alignment scores over correct and incorrect rollouts
+separately. The resulting raw semantic score Sqg,t follows Eqn. (10)–Eqn. (12). The token’s own rollout is excluded,
+and rollouts need not align by generation position.
+Stage 4: Feature-level aggregation.
+For each subject and SAE feature, we average Sqg,t over tokens where that feature
+is active. We rank features by this mean score and display the five highest and five lowest for each subject in the figure.
+Each row lists the four token strings with highest mean activation for that feature; token strings must occur at least twice,
+and displayed features must fire at least 30 times. Cell color is normalized within each feature row, showing relative
+activation among its tokens.
+24
+
+
+Table 7 Ablation study of SAE hook layer selection for Qwen3-1.7B-Base with GRPO + SAEPO. We report accuracy (%) on
+six math benchmarks and their unweighted average. Boldface marks the best value in each column.
+Layer
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+Olympiad
+Avg.
+Layer 3
+66.0
+74.5
+3.3
+25.3
+28.7
+23.1
+36.82
+Layer 9
+64.4
+75.6
+3.3
+24.1
+29.4
+23.7
+36.75
+Layer 15
+64.8
+70.2
+3.3
+25.3
+29.8
+22.1
+35.92
+Layer 21
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+Layer 27
+64.4
+75.9
+0.0
+33.7
+27.6
+22.4
+37.33
+Table 8 Ablation of SAE sparsity k for Qwen3-1.7B-Base with GRPO + SAEPO. We report accuracy (%) on six math
+benchmarks and their unweighted average.
+Method
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+Olympiad
+Avg.
+Vanilla GRPO
+63.2
+74.9
+3.3
+26.5
+23.9
+21.5
+35.56
+SAEPO (k=4)
+65.6
+74.7
+3.3
+27.7
+26.1
+21.8
+36.54
+SAEPO (k=8)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+SAEPO (k=16)
+64.6
+79.0
+0.0
+30.1
+30.1
+21.8
+37.61
+SAEPO (k=32)
+63.6
+72.3
+3.3
+37.3
+32.4
+22.1
+38.50
+SAEPO (k=64)
+66.2
+72.0
+0.0
+28.9
+33.5
+23.4
+37.34
+F
+Ablation Details
+The component ablation appears in Table 2. Here we give its scoring details and report the SAE sparsity and hook-layer
+ablations on Qwen3-1.7B-Base in Tables 7 and 8.
+Raw-Embedding Contrast.
+This ablation replaces the SAE code ϕqg,t with the raw target-layer hidden state Hqg,t,
+while keeping the cross-rollout soft-alignment and correct-minus-incorrect scoring rules. Its lower average in Table 2
+suggests that the sparse feature representation matters for this credit signal.
+Reverse SAEPO Signal.
+This ablation reverses the raw semantic score, Srev
+qg,t = −Sqg,t, before batch standardization
+and advantage shaping. Its lower accuracy indicates that the correct-minus-incorrect direction matters.
+Table 8 varies target average sparsity k, with k = 8 giving the highest average among the tested values. Table 7 varies
+the SAE hook layer, with layer 21 giving the highest reported average.
+F.1
+Comparison with Dense Learned Representations
+In Table 2, we compare credit assignment using SAE representations with raw hidden states from the language model,
+and SAE representations show better performance. We run additional experiments to compare SAE, autoencoder (AE),
+and MLP-based encoders with the same latent dimension of 65,536. For training budgets, we train all three encoders
+on the policy’s own math rollouts: 32,275 trajectories generated by Qwen3-1.7B-Base from our RL training set,
+comprising approximately 43.8 million tokens. We train the SAE with reconstruction and sparsity constraints, the AE
+with reconstruction alone, and the MLP to predict the outcomes of math rollouts using binary cross-entropy through a
+linear readout. We then freeze all three encoders and run RL training with the SAEPO pipeline, with only the latent
+code differing. Table 9 reports the accuracies on the six math benchmarks.
+The comparison in Table 9 shows that SAEPO with sparse semantic decomposition achieves higher average accuracy
+than the dense AE and MLP representations. SAE representations achieve 40.12% average accuracy, compared with
+38.50% for the dense AE and 35.40% for the MLP, gains of 1.62 and 4.72 percentage points, respectively. Moreover,
+SAE’s latent code makes the credit signal interpretable. Each token activates only a few sparse, largely monosemantic
+latents, so the similarity that determines its credit decomposes into contributions from the concepts it shares with
+aligned tokens in correct and incorrect rollouts. This lets us identify which concepts are rewarded or penalized and track
+them across problems and over training. Dense AE or MLP codes spread the same information over many entangled
+25
+
+
+Table 9 Comparison of encoders trained on the same math rollouts with 65,536 latent dimensions. SAE-based credit assignment
+achieves the highest six-benchmark average, supporting the contribution of sparse semantic representations beyond a general learned
+transformation.
+Representation
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+SAE latent code
+65.8
+78.0
+6.7
+34.9
+33.1
+22.3
+40.12
+MLP latent code
+59.0
+77.5
+3.3
+26.5
+26.5
+19.6
+35.40
+AE latent code
+63.8
+74.1
+3.3
+34.9
+33.1
+21.8
+38.50
+Table 10 Similarity and alignment ablations. Cosine similarity with soft alignment achieves the highest benchmark average among
+the tested alternatives. The hard-alignment comparison supports matching semantically corresponding content across token positions.
+Metric / alignment
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+Cosine + soft alignment (default)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+Jaccard + soft alignment
+63.4
+77.6
+0.0
+31.3
+29.4
+23.3
+37.50
+Negative L2 + soft alignment
+64.8
+75.4
+3.3
+30.1
+30.1
+22.1
+37.63
+Inner product + soft alignment
+64.0
+75.8
+3.3
+34.9
+29.0
+21.7
+38.12
+Cosine + hard alignment
+62.6
+78.7
+0.0
+33.7
+28.7
+20.8
+37.41
+coordinates with no individual meaning; therefore their credit cannot be traced back to human-interpretable concepts in
+Appendix E.
+F.2
+Similarity Metrics and Alignment
+Our SAEPO is a general framework and can support different similarity metrics and alignment rules. We chose cosine
+similarity and soft alignment because of their stable performance in our preliminary experiments. We run additional
+experiments as ablation studies on the choice of similarity metric and alignment rule. Specifically, we first examine
+whether these choices affect performance on Qwen3-1.7B-Base with GRPO. We compare cosine similarity with
+Jaccard similarity, negative L2 distance, and inner product, retaining soft semantic alignment for each metric. We also
+replace soft semantic alignment with hard alignment, which compares tokens at the same positions across rollouts,
+while retaining cosine similarity. Unless varied, these and the following ablations use the default α = 2 and τ = 0.05.
+Table 10 shows the results.
+Table 10 supports both design choices. Similarity metrics: Cosine similarity, the default metric for SAEPO, achieves the
+highest average accuracy among the tested metrics, supporting its use as our default. Alignment rules: Replacing soft
+alignment with hard alignment lowers the average from 38.68% to 37.41%. This supports the use of our soft alignment
+rule, i.e., matching tokens by semantic similarity across positions: corresponding reasoning content need not occur at
+the same token position in different rollouts.
+F.3
+Sensitivity to the SAE Weight and Alignment Temperature
+We run additional experiments to analyze the sensitivity of the SAE weight α and alignment temperature τ. Tables 11
+and 12 show the results. We vary the two hyperparameters independently: Table 11 varies α with τ = 0.05, while
+Table 12 varies τ with α = 2.
+Table 11 Sensitivity to the SAE weight α at τ = 0.05. The default α = 2 yields the highest average among the tested weights,
+supporting a moderate contribution from the semantic signal.
+Setting
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+Default (α = 2)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+α = 0.5
+65.4
+74.6
+3.3
+27.7
+27.2
+22.6
+36.80
+α = 1
+66.6
+75.5
+0.0
+32.5
+30.1
+23.6
+38.06
+α = 4
+63.0
+75.9
+0.0
+28.9
+24.3
+22.6
+35.77
+26
+
+
+Table 12 Sensitivity to alignment temperature τ at α = 2. The intermediate temperatures 0.02 and 0.05 outperform both 0.01 and
+0.15; τ = 0.02 achieves the highest average in this sweep.
+Setting
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+Default (τ = 0.05)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+τ = 0.01
+63.2
+76.5
+3.3
+26.5
+28.3
+22.6
+36.73
+τ = 0.02
+61.8
+78.6
+6.7
+36.1
+29.0
+23.7
+39.32
+τ = 0.15
+63.8
+70.4
+3.3
+33.7
+30.1
+22.7
+37.33
+Table 13 Sensitivity to correctness-balance weighting. The default γ = 1 outperforms both removing the weight and squaring it,
+supporting the original balance between contributions from different rollout groups.
+Setting
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+Default (γ = 1)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+No balance weight (γ = 0)
+63.0
+73.2
+3.3
+31.3
+27.6
+23.0
+36.90
+Squared balance weight (γ = 2)
+65.2
+76.1
+0.0
+31.3
+26.1
+22.4
+36.85
+The best average accuracy occurs at α = 2 among the tested values, while increasing the weight to α = 4 harms
+performance, lowering the average from 38.68% to 35.77%. Thus, stronger SAE guidance is not always better, which
+supports a moderate weight for α.
+For τ, the best average accuracy occurs at τ = 0.02, reaching 39.32% and exceeding our default τ = 0.05 by 0.64
+percentage points; both outperform the lower temperature of 0.01 and the higher temperature of 0.15. This indicates
+that alignment sharpness affects performance. The results favor an intermediate temperature among the tested settings,
+balancing concentration on close matches with contributions from other relevant tokens.
+F.4
+Correctness-Balance Weighting and Score Normalization
+We further run experiments to examine the sensitivity of SAEPO to the correctness-balance weight ρq. Since S
+is standardized over the batch, we vary the shape of the weighting as Sqg,t = ργ
+q(s+
+qg,t −s−
+qg,t) for scored tokens.
+Here γ = 0 removes the weighting, γ = 1 is the default, and γ = 2 strengthens the downweighting of imbalanced
+correct/incorrect groups. Unscored tokens retain the original zero-SAE-signal convention. Table 13 reports the final RL
+evaluation results of Qwen3-1.7B-Base on the math task.
+Table 13 shows that the default weighting achieves 38.68% average accuracy, compared with 36.90% without weighting
+and 36.85% with squared weighting. This supports using the balance of correct and incorrect rollouts to regulate the
+contribution of each group’s semantic contrast.
+We also test our current batch-level normalization method against normalizing the scored tokens of correct solutions and
+those of incorrect solutions separately. Table 14 shows the final RL evaluation results of Qwen3-1.7B-Base on the
+math task.
+The sensitivity results show that SAEPO is generally robust to the tested hyperparameters, and our batch-level normal-
+ization performs better than normalizing separately. As shown in Table 14, joint normalization achieves 38.68% average
+accuracy, compared with 36.60% for separate normalization, an improvement of 2.08 percentage points.
+Table 14 Joint versus separate score normalization. Normalizing scored tokens together improves the six-benchmark average over
+separate normalization of correct and incorrect rollouts, supporting the shared batch-level statistics used by SAEPO.
+Setting
+MATH-500
+GSM8K
+AIME25
+AMC
+Minerva
+OlympiadBench
+Avg.
+Joint normalization (SAEPO default)
+65.6
+76.3
+3.3
+34.9
+29.8
+22.1
+38.68
+Separate correct/incorrect normalization
+64.0
+69.1
+3.3
+33.7
+27.2
+22.3
+36.60
+27
+
+
+Table 15 Final six-benchmark math averages (%) across three random seeds. SAEPO outperforms vanilla GRPO and THR at every
+seed, showing that its accuracy gains are consistent across these runs.
+Method
+Seed 42
+Seed 43
+Seed 44
+Mean ± s.d.
+Vanilla GRPO
+35.56
+36.29
+36.25
+36.03 ± 0.41
+THR
+36.72
+36.58
+37.02
+36.77 ± 0.22
+SAEPO
+38.68
+39.82
+39.47
+39.32 ± 0.58
+F.5
+Results across Random Seeds
+Next, we compare the final evaluation results of SAEPO, vanilla GRPO, and the strongest baseline, THR, using multiple
+random seeds. We use Qwen3-1.7B-Base with seeds 42, 43, and 44. Table 15 reports each run’s final six-benchmark
+math average, together with the mean and standard deviation across seeds.
+SAEPO achieves a mean accuracy of 39.32±0.58%, compared with 36.03±0.41% for vanilla GRPO and 36.77±0.22%
+for THR. It improves the mean by 3.29 and 2.55 percentage points, respectively, and ranks highest at all three seeds.
+Two-sided paired t-tests across seeds yield p = 0.0207 and p = 0.0014 for comparisons against THR and vanilla GRPO,
+respectively, both lower than 0.05. This indicates that both reported improvements are statistically significant.
+G
+SAE Quality
+Table 16 reports SAE reconstruction quality on MATH rollouts generated by each backbone. For each completion token,
+we compute the cosine similarity between its residual-stream activation and its SAE reconstruction, then average over
+all evaluated tokens. We exclude the prompt using prompt_len and truncate the completion at Problem: if the
+marker appears.
+For Qwen3-1.7B-Base, Qwen3-4B-Base, and OLMo-3-7B, we collect activations after decoder blocks 21, 27, and
+21, respectively. We record activations in bf16 and compute cosine similarities in float32. Because BatchTopK
+selects latent activations across tokens in a batch, we use the same batch sizes as in SAE training: 4,096 tokens for
+Qwen3-1.7B-Base, 2,048 for Qwen3-4B-Base, and 1,024 for OLMo-3-7B.
+Table 16 SAE reconstruction quality on MATH.
+Backbone
+Reconstruction cosine
+Qwen3-1.7B-Base
+0.960
+Qwen3-4B-Base
+0.799
+OLMo-3-7B
+0.847
+G.1
+Cross-Task Transfer of the SAE and Its Stability during RL
+The SAE for Qwen3-1.7B-Base is trained on a general corpus (FineWeb-Edu web text), and the same SAE is
+used without fine-tuning for both math and code, i.e., without any task-specific adaptation. To show how consistent a
+general-corpus SAE is across tasks, we ran additional tests to measure its reconstruction quality on the base model’s
+own math and code rollouts used for RL training. We report the reconstruction cosine, i.e., the cosine similarity between
+each token’s hidden state and its SAE reconstruction. On math and code rollouts, our general-corpus SAE maintains
+reconstruction cosine similarities of 0.957 and 0.952, respectively. Therefore, a general-corpus SAE provides consistent
+representations across tasks without task-specific adaptation.
+We ran additional experiments to evaluate reconstruction quality before and after RL training. Our results show that the
+frozen SAE maintains high reconstruction quality and substantial overlap in frequently activated features as the policy
+evolves during RL.
+Details on the Experiments. We feed identical code and math rollouts to Qwen3-1.7B-Base checkpoints before and
+after RL, so changes in SAE activations reflect changes in the model rather than the input text. Besides reconstruction
+28
+
+
+Table 17 The frozen SAE maintains high reconstruction cosine and substantial overlap in frequently activated features across tasks
+and RL checkpoints. Final policies retain 94.3–97.1% of the base model’s top-1,000 active features, supporting reuse of the pretrained
+SAE throughout policy optimization.
+Task
+Model checkpoint
+Reconstruction cosine
+Concept overlap (top-1000)
+Math
+Base model
+0.957
+100%
+SAEPO + GRPO (Final)
+0.932
+94.3%
+SAEPO + GSPO (Final)
+0.940
+94.8%
+Code
+Base model
+0.952
+100%
+SAEPO + GRPO (Final)
+0.945
+96.6%
+SAEPO + GSPO (Final)
+0.949
+97.1%
+cosine similarity, we measure concept overlap (top-1000) with the base model (step 0): the fraction of its 1,000 most
+frequently activated SAE features that remain among the 1,000 most frequent after RL. Table 17 shows the results.
+Results. From Table 17, we can see that reconstruction quality remains high after training: cosine similarity decreases
+modestly from 0.957 to 0.932–0.940 for math and from 0.952 to 0.945–0.949 for code. Final checkpoints also retain
+94.3–97.1% of the base model’s top-1,000 features, indicating that the most frequently activated concepts remain largely
+consistent. Together, these results support the robustness of the pretrained, frozen SAE to policy evolution during RL.
+29
+
+
+H
+Case Study Examples
+Token-Level Credit:
+Question Type:  Algebra   (Correct Final Outcome)
+Problem:
+What is the smallest real number $x$ in the domain of the function $$g(x) = \sqrt{(x-3)^2-(x-8)^2}~?$$
+Final Answer:
+The final answer is $\frac{11}{2}$.
+Reasoning Trace:
+…
+\ begin { align * }↵…
+\ end { align * } Thus ,
+our
+function
+reduces
+to ↵↵
+…
+$$ 5 ( 2 x - 1 1 )
+\ ge · 0 .$$ Since
+$ 5 $
+is
+always
+positive ,
+this
+is
+…
+$$ 2 x - 1 1
+\ ge · 0 .$$ S olving
+this
+inequality ,
+we
+find ↵↵
+Question Type:  Geometry   (Correct Final Outcome)
+Problem:
+In a regular polygon, the measure of an interior angle is 6.5 times the measure of an exterior angle. How many sides does the polygon 
+have?
+Final Answer:
+The final answer is $15$.
+Reasoning Trace:
+…
+1 .
+** Define
+the
+angles : **↵··
+-
+Let
+\(
+e
+\ )
+be
+the
+measure
+of
+an
+exterior
+angle .↵
+…
+** Sum
+of
+interior
+and
+exterior
+angles : …
+5 }
+= · 2 4 ^\ circ
+\ ).↵↵4 .
+** D etermine
+the
+number
+of
+sides :
+Question Type:  Algebra   (Correct Final Outcome)
+Problem:
+If $a\star b = 9a+2b-ab+5$, what is the value of $5\star1$?
+Final Answer:
+The final answer is $47$.
+Reasoning Trace:
+…
+To
+solve
+the
+problem
+of
+finding
+the
+value
+of
+\( 5
+\ star · 1 \)
+given
+the
+operation
+\( a
+\ star
+b
+…
+Let 's
+do
+this
+step
+by
+step .↵↵The
+expression
+for
+\( a
+\ star
+b \)
+is :↵…
+def
+star (a ,
+b ):↵
+Strong – (Penalized)
+Near-Zero
+Strong + (Rewarded)
+Question Type:  Algebra   (Incorrect Final Outcome)
+Problem:
+Consider the function \[ f(x) = \begin{cases} ax^2 & \text{if } x \geq a,\\ ax +2a& \text{if } x <a, \end{cases} \]where $a$ is some number. 
+What is the largest value of $a$ such that the graph of $y=f(x)$ intersects every horizontal line at least once?
+Final Answer:
+The final answer is $\frac{3a^2}{4}$.
+Reasoning Trace:
+…
+Since
+this
+is
+a
+straight
+line ,
+we
+can
+do
+something
+a
+bit
+different
+for
+this
+case .
+…
+On
+the
+other
+hand ,
+any
+horizontal
+line
+below
+will
+be
+no
+closer
+than · 2 a
+to
+the
+vertex
+of
+the
+par ab
+…
+The
+x -inter cept
+is
+in
+the
+second
+quadrant ,
+and
+no
+horizontal
+line
+is
+closer
+to
+the
+vertex
+than · 2 a .
+Question Type:  Prealgebra   (Incorrect Final Outcome)
+Problem:
+A math club is having a bake sale as a fundraiser to raise money for an upcoming trip. They sell $54$ cookies at three for $\$1$, and $20$ 
+cupcakes at $\$2$ each, and $35$ brownies at $\$1$ each. If it cost the math club $\$15$ to bake these items, what was their profit?
+Final Answer:
+The final answer is $\$.
+Reasoning Trace:
+…
+1 0 + 4 0 + 2 0 =\ · 3 5 0 ↵…
+Then
+their
+profit
+was ↵\ begin { align * }↵
+…
+**↵↵3 .
+** Find
+how
+many
+times
+Ter rell
+must
+lift
+two · 1 5 -pound
+weights
+in
+order
+to
+lift
+the
+same
+…
+** Calculate
+the
+profit
+of
+the
+math
+club
+based
+on
+the
+given
+sales
+and
+expenses .
+Question Type:  Algebra   (Incorrect Final Outcome)
+Problem:
+Consider the geometric series $4+\frac{12}{a}+\frac{36}{a^2}+\cdots$. If the sum is a perfect square, what is the smallest possible value of 
+$a$ where $a$ is a positive integer?
+Final Answer:
+The final answer is $7$.
+Reasoning Trace:
+…
+We 're
+given
+that
+this
+sum
+must
+equal
+a
+perfect
+square ,
+so
+we
+must
+have
+that
+$\ frac { 4 a }{ a
+…
+For
+the
+smallest
+choices
+of
+$ a $,
+the
+values
+of
+$\ frac { 4 a }{ a - 3 }$
+are · 1
+…
+We
+see
+that
+the
+smallest
+choice
+for
+$ a $
+is
+$\ boxed { 7 }$ ,
+because
+$\ frac { 4 ( 7
+draw (O -- ( 1 6 , 0 ), linewidth ( 1 ));↵
+Figure 6 More Case Study Examples.
+30
+
+
+I
+More Top Feature Analysis
+High Reward Features
+Activation: 0
+Max
+Low Reward Features
+Activation: 0
+Max
+Question Type:
+Prealgebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 75367:
+Comparatives
+acute
+smallest
+green
+largest
+0.050
+Feature # 48539:
+Part-Whole Words
+the
+originall
+y
+off
+total
+0.032
+Feature # 40448:
+Shaded Parts
+simplifie
+d
+shaded
+colored
+combined
+0.028
+Feature # 75160:
+Angles
+angle
+angles
+angle
+$
+0.021
+Feature # 41935:
+Equality
+equal
+equality
+equals
+ating
+0.015
+Question Type:
+Prealgebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 16807:
+Global Quantifiers
+all
+their
+of
+one
+-0.079
+Feature # 33094:
+Demonstratives
+This
+This
+this
+above
+-0.053
+Feature # 8831:
+Punctuation
+$,
+.
+,$
+,
+-0.050
+Feature # 511:
+Agent Articles
+an
+a
+who
+wants
+-0.046
+Feature # 8125:
+Demonstrative Filler
+that
+this
+This
+This
+-0.045
+Question Type:
+Number Theory
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 16270:
+Integer Qualifiers
+$
+unique
+positive
+possible
+0.016
+Feature # 30876:
+Set Structure
+center
+endpoint
+isors
+subset
+0.015
+Feature # 28037:
+Divisibility
+divided
+iding
+it
+divisible 0.012
+Feature # 47253:
+Integer Types
+decimal
+integer
+whole
+-digit
+0.011
+Feature # 1728:
+Digit Compounds
+-digit
+-number
+ilateral
+life
+0.011
+Question Type:
+Number Theory
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 5461:
+Indefinite Reference
+some
+a
+an
+this
+-0.041
+Feature # 27992:
+Deictic Now
+now
+to
+we
+We
+-0.026
+Feature # 28446:
+Markdown Emphasis
+**
+.
+**:
+$.
+-0.026
+Feature # 13294:
+Sentence 
+Punctuation
+).
+.↵
+?
+;
+-0.024
+Feature # 6091:
+Causal Connectives
+since
+for
+as
+of
+-0.022
+Figure 7 More feature analysis results on “Number Theory” and “Prealgebra” subjects in MATH-500.
+High Reward Features
+Activation: 0
+Max
+Low Reward Features
+Activation: 0
+Max
+Question Type:
+Precalculus
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 23436:
+Equations
+equation
+equ
+ation
+equations 0.020
+Feature # 45250:
+Points
+point
+-point
+Points
+points
+0.018
+Feature # 59740:
+Function Objects
+integer
+function
+vectors
+number
+0.017
+Feature # 22030:
+Vectors and Planes
+vectors
+line
+vector
+plane
+0.016
+Feature # 40899:
+Dot Product
+product
+area
+length
+dot
+0.015
+Question Type:
+Precalculus
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 11677:
+Paren Comma
+),$
+$,
+,
+$
+-0.012
+Feature # 64784:
+Comma Markup
+$,
+,
+),$
+,$
+-0.009
+Feature # 24476:
+Comma Variants
+$,
+,
+,$
+),
+-0.009
+Feature # 33684:
+Brace Comma
+},
+$,
+,$
+2
+-0.008
+Feature # 537:
+Dollar Comma
+$,
+,$
+$
+,
+-0.007
+High Reward Features
+Activation: 0
+Max
+Low Reward Features
+Activation: 0
+Max
+Question Type:
+Intermediate 
+Algebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 16270:
+Extremal Words
+smallest
+possible
+maximum
+minimum
+0.022
+Feature # 76415:
+Solving Verbs
+solve
+ving
+following
+olving
+0.020
+Feature # 26236:
+Triangles
+triangle
+triangle
+triangles
+ilateral
+0.018
+Feature # 79871:
+Standard Form
+standard
+possible
+negative
+desired
+0.018
+Feature # 22102:
+Number Types
+ilateral
+real
+odd
+0
+0.013
+Question Type:
+Intermediate 
+Algebra
+Rank1
+Rank2
+Rank3
+Rank4
+Mean
+Reward
+Feature # 44360:
+Brace Markup
+{
+}{
+to
+it
+-0.011
+Feature # 2798:
+Closing Brackets
+).
+)}
+\
+2
+-0.001
+Feature # 58750:
+Math Delimiters
+)).
+$$
+$$
+)))
+-0.001
+Feature # 36854:
+Operators
+C
++
+-
+,
+-0.001
+Feature # 16316:
+LaTeX Separators
+&
+\\↵
+↵
+frac
+-0.001
+Figure 8 More feature analysis results on “Intermediate Algebra” and “Precalculus” subjects in MATH-500.
+31

@@ -1,0 +1,1752 @@
+From Reward Engineering to Data-Centric Reinforcement Learning for
+Effective Agentic Visual Tool Use
+Jin Cui1 †, Xinyue Long1,2 †, Jiepeng Zhou3, Boran Zhao1,2*, Pengju Ren1, Hao Dong4
+1State Key Laboratory of Human-Machine Hybrid Augmented Intelligence,
+and Institute of Artificial Intelligence and Robotics, Xi’an Jiaotong University
+2School of Software Engineering, Xi’an Jiaotong University
+3The Hong Kong University of Science and Technology (Guangzhou)
+4ELLIS Institute Finland and Tampere University
+Abstract
+Multimodal large language models (MLLMs) increas-
+ingly use external visual tools to acquire evidence during
+reasoning, yet learning when to invoke these tools remains
+challenging. Existing tool-use reinforcement learning (RL)
+methods often rely on call-contingent rewards to encourage
+beneficial tool use, but such reward engineering can distort
+the task objective and lead to degenerate calling behaviors.
+We argue that effective tool-use learning requires identify-
+ing not merely which questions are difficult, but which fail-
+ures are attributable to missing visual evidence and can
+therefore be corrected through tool observations. We pro-
+pose AOVO, a data-centric framework that enables MLLMs
+to learn effective tool use through perception attribution
+and policy-adaptive data sampling (PADS), without intro-
+ducing tool-specific rewards. It counterfactually probes the
+model’s reasoning states to identify observation-sensitive
+questions, distinguishing them from reasoning-dominated
+ones. PADS then periodically estimates category-level ob-
+servation effects from recent policy rollouts and dynami-
+cally reallocates the training distribution toward questions
+where visual observations provide informative learning sig-
+nals, while optimizing solely for final-answer correctness.
+Experiments across diverse visual perception and multi-
+modal reasoning benchmarks demonstrate consistent im-
+provements over competitive tool-use MLLMs, with causal
+analysis further validating the data-centric perspective for
+learning effective visual tool use.
+†Equal contribution
+*Corresponding author.
+1. Introduction
+Multimodal large language models (MLLMs) increas-
+ingly reason with images rather than merely about them:
+thinking-with-images methods enable models to crop,
+zoom, or query external vision experts during reasoning
+to recover evidence missed by the initial visual encoding
+[10, 35, 43, 53, 56]. Yet effective tool use requires knowing
+when additional observations matter, which remains poorly
+calibrated. Recent audits show that many questions solved
+with tools are also solvable without them [9], returned ob-
+servations often leave answers unchanged [40], and tool-use
+RL improves largely by avoiding tool-induced harm rather
+than repairing intrinsic failures [24]. Existing methods ad-
+dress this problem through call bonuses [56], sample-level
+benefit weights [36], judge-scored evidence paths [22], or
+counterfactual call credit [7, 30]. These call-contingent ob-
+jectives introduce additional incentives that can distort task
+optimization and induce either excessive or insufficient tool
+use [13, 14, 43]. We revisit tool-use learning from a data-
+centric perspective: rather than rewarding calls, we identify
+the questions that provide informative signals for learning
+when to observe.
+Our key insight is that tool-use learning requires at-
+tributing outcome variation to observation rather than
+reasoning stochasticity. A failure is repairable only when
+missing visual evidence, rather than reasoning over avail-
+able evidence, is the bottleneck; with heterogeneous ex-
+perts, this effect is expert-specific. We identify it by branch-
+ing from the learner’s own reasoning states and compar-
+ing continuations without observation and with each ex-
+pert, assigning questions to five categories: Repairable (at
+least one expert improves answer success), Harmful (expert
+observations reduce success), Reasoning-dominated (out-
+comes vary across continuations but remain largely unaf-
+fected by observation), Saturated (consistently solved), and
+1
+arXiv:2611.28558v1  [cs.CL]  21 Nov 2026
+
+
+Hard (largely unsolved regardless of observation). These
+categories characterize the learner’s response to observa-
+tion rather than intrinsic question difficulty. We retain ini-
+tial question assignments during RL but periodically re-
+estimate category-level observation effects under the evolv-
+ing policy, enabling the training distribution to adapt with-
+out repeatedly reclassifying individual questions.
+This distinction explains why tool-use RL remains unsta-
+ble even with carefully designed rewards. On Reasoning-
+dominated questions, outcomes vary across continuations
+but remain largely unaffected by observation; calls may be
+reinforced simply because they co-occur with successful
+reasoning, diluting observation-specific signals and desta-
+bilizing training, resulting in increased ineffective calls. We
+retain Hard questions separately to assess whether alterna-
+tive experts can recover them. Moreover, directly reward-
+ing estimated repairability can drive near-never- or near-
+always-call regimes without improving call selection, while
+outcome-only RL can reinforce useful calls only when
+training exposes the learner’s own repairable failures, which
+teacher demonstrations may not capture [25, 45]. These ob-
+servations motivate a data-centric alternative: rather than
+introducing increasingly elaborate tool rewards, iden-
+tify and prioritize questions that provide observation-
+attributable learning signals.
+This perspective comple-
+ments adaptive sampling based on difficulty, competence,
+or generic learning signals by prioritizing questions accord-
+ing to counterfactual observation effects [49, 51, 57].
+We therefore propose AOVO (Attributing Outcome
+Variation to Observation), a data-centric framework for
+visual tool-use learning through learner-conditioned ini-
+tialization and policy-adaptive data sampling rather than
+tool-contingent rewards. Self-aware repair distillation first
+probes the learner’s own reasoning states with each ex-
+pert and converts successful repairs into supervision, es-
+tablishing tool-use support where observation is useful to
+the learner itself.
+Outcome-only GRPO optimizes the
+policy solely for final-answer correctness, without intro-
+ducing call-dependent reward terms. During RL, Policy-
+Adaptive Data Sampling (PADS) periodically re-estimates
+category-level observation effects under the current pol-
+icy and dynamically routes training toward perception-
+dependent questions while retaining Reasoning-dominated
+and Hard examples as complementary training signals,
+so that sampling tracks the current perception boundary,
+thereby turning the outcome into a signal about looking
+rather than about reasoning. By reusing available trajec-
+tories and asynchronously generating only missing counter-
+factual branches, PADS incurs only 3.5%–3.8% additional
+rollout compute. Experiments across 13 benchmarks show
+consistent improvements over competitive tool-use models,
+with causal analysis further validating the call effectiveness.
+Our contributions are:
+• A data-centric perspective on agentic visual tool use.
+To our knowledge, we are the first to shift the focus from
+increasingly elaborate call-contingent rewards to identi-
+fying and prioritizing questions that provide observation-
+attributable learning signals.
+• AOVO with policy-adaptive data sampling. The frame-
+work tracks category-level observation effects under the
+evolving policy and adaptively reallocates RL training
+data according to the current perception boundary.
+• Comprehensive empirical experiments and causal val-
+idation. Experiments across perception, reasoning, and
+general understanding benchmarks demonstrate leading
+performance on 12 accuracy-based benchmarks. Causal
+analyses further demonstrate consistent positive net gains.
+2. Related Work
+Agentic Visual Tool Use in MLLMs.
+Recent work en-
+ables MLLMs to acquire visual evidence through crop-
+ping, zooming, code execution, and external vision experts
+[10, 35, 56, 57].
+Most RL methods optimize a group-
+relative policy gradient with a composite trajectory reward:
+R(τ) = r(τ)
+|{z}
+outcome
++λf rfmt(τ) +
+h
+λt w(q) rtool(τ) −λn n(τ)
+i
+where rfmt enforces call and answer formats, n(τ)
+counts tool calls, and the bracketed terms are tool-
+contingent.
+Existing methods instantiate these terms
+through conditional bonuses, rewarding correct tool-using
+trajectories [56]; necessity weighting, scaling bonuses by
+offline-estimated per-question tool benefits, often with an
+overuse penalty [25, 36]; mode-adaptive rewards, discount-
+ing tool-using rollouts when tool-free alternatives succeed
+within the same group [38]; and process rewards, evaluating
+calls against judge assessments or teacher-derived evidence
+paths [22].
+Counterfactual credit instead leaves R un-
+changed and adjusts call-token advantages as Ai,t ←Ai +
+η κ(c), where κ(c) estimates call utility through branching
+or call replacement [7, 30]. Some methods use only out-
+come and format rewards after supervised cold-start [10].
+These approaches shape tool-use behavior through re-
+ward design or credit assignment, yet improved accuracy
+does not necessarily imply effective tool use. MED [24]
+finds that gains primarily arise from improved intrinsic ca-
+pability and reduced tool-induced harm, with limited repair
+of intrinsic failures, while CauAudit [40] reveals that many
+calls have little causal influence on final answers. Beyond
+call-contingent rewards or credit assignment, we use obser-
+vation attribution to select informative training samples and
+optimize solely for outcome correctness.
+Adaptive Data Sampling.
+Curriculum and self-paced
+learning adapt training examples to the learner’s evolv-
+2
+
+
+Question
+①Student Rollout
+MLLM Agent
+Re-arranged Trajectory
+<request expert=“……” query=“……”></request>
+<observation expert=“……”> …… </observation>
+Teacher
+Harmful
+25%
+Repairable
+50%
+Hard
+15%
+RL-Data
+④Training Procedures
+MLLM Agent
+SFT
+Π0
+SFT-DS
+RL-DS
+PADS
+RLD0
+Train
+PADS
+RLD1
+Train
+PAD
+S
+RLD2
+Train
+···
+Finish RL
+MLLM Agent
+Toolbox
+Zoom
+Chart
+OCR
+Tool Call
+Observation
+Perception
+Saturated
+Harmful
+Repairable
+Reasoning
+Rollouts
+③Teacher Rewrite
+②Counterfactual Probe
+Pass@8
+Rollouts
+Π1
+Π2
+Πfinal
+Harmful
+10%
+Reasoning
+10%
+Saturated
+5%
+Repairable
+75%
+SFT-Data
+Qwen3-VL-
+235B-A22B
+Reasoning
+10%
+Btw. branches
+Hard
+No variance
+Within branches
+Figure 1. Overview of AOVO. (a) Student rollout.(b) Counterfactual probe: from the same reasoning state, the student continues both
+without and with each expert’s observation. Comparing the outcomes assigns each question to one of five categories. (c) Teacher rewrite:
+the teacher corrects only the reasoning after the observation in Repairable trajectories, which then form the SFT data. (d) Training: after
+SFT, the model is trained with outcome-only GRPO, and PADS periodically adjusts how often each category is sampled.
+ing competence [3, 15]. Recent RL methods extend this
+idea through reward-variance filtering (DAPO) [49], adap-
+tive sampling of informative prompts (Reinforce-Ada) [46],
+and policy-adaptive difficulty scheduling (RLVE and ADS)
+[47, 51].
+Unlike these methods, which prioritize sam-
+ples based on difficulty, competence, or generic learning
+signals, we track a policy-dependent perception frontier:
+whether expert observations change the task outcome. We
+periodically re-estimate this boundary and adjust sampling
+frequencies across the four question groups, prioritizing
+perception-dependent questions while revisiting the others
+as the policy evolves.
+3. Attribute Outcome Variation to Observation
+We first describe how we attribute outcome variation to
+observation and build the initial training data (Sec. 3.1),
+how the training distribution tracks the moving percep-
+tion boundary during RL (Sec. 3.2), and the outcome-
+only objective that optimizes the policy on the routed data
+(Sec. 3.3). Fig. 1 gives an overview.
+Problem setup.
+Each question q = (I, x, y⋆) consists of
+an image I, a text query x, and a verifiable answer y⋆.
+The policy πθ has access to a set of vision experts E =
+{e1, . . . , eK} (e.g., zoom, OCR, chart parsing) as tools. A
+trajectory τ interleaves reasoning tokens with expert calls.
+A call is issued as <request expert=e query=u>,
+and the environment returns an observation o = e(I, u).
+The trajectory terminates with a predicted answer ˆy(τ). We
+denote a reasoning state, i.e., a prefix of a trajectory, by s,
+and answer correctness by r(τ) = ⊮[ˆy(τ) = y⋆].
+3.1. Training Data Curation
+Counterfactual probe.
+Starting from student rollouts on
+the candidate dataset, we probe each reasoning state s with
+every visual expert e. For each expert, the policy issues a
+request at s, and we sample m continuations both with and
+without the returned observation:
+ˆp e(s) = 1
+m
+Pm
+j=1 r(τ s⊕oe
+j
+),
+ˆp ∅(s) = 1
+m
+Pm
+j=1 r(τ s
+j ).
+(1)
+Here, s is the prefix preceding the first call, or the final an-
+swer if the rollout makes no call. We use m = 4 and tem-
+perature 1.0. Let ∆e(s) = ˆp e(s) −ˆp ∅(s), we attribute
+the outcome variation at s either to observation (between
+branches) or to reasoning stochasticity (within branches).
+A state is Repairable if some expert satisfies ∆e(s) ≥δ,
+and Harmful if no expert repairs it and the policy-selected
+expert yields ∆e(s) ≤−δ. Otherwise, it is Saturated if
+3
+
+
+all branches achieve success rates of at least 1 −ϵ, Hard if
+all are at most ϵ, and Reasoning-dominated otherwise. This
+separates observation-attributable outcome changes across
+branches from reasoning stochasticity within branches. We
+set δ = 0.5 and ϵ = 1/m. Hard and Reasoning-dominated
+states are merged as Reasoning for SFT.
+SFT initialization.
+We construct supervision according
+to the assigned categories (Fig. 1). Repairable states yield
+call trajectories preserving the student’s reasoning prefix
+and expert request, followed by the returned observation
+and a correct continuation.
+For Harmful and Saturated
+states, we retain the student’s correct tool-free continua-
+tions, while Hard and Reasoning-dominated states receive
+teacher-corrected tool-free supervision.
+Label validation.
+We validate assignments through three
+controls. (i) Observation literacy: Limited ability to ex-
+ploit expert observations may cause underestimation. Af-
+ter observation-conditioned warm-up, a student copy repro-
+duces 94.1% of assignments (Cohen’s κ = 0.89), with cat-
+egory proportions differing by at most 1.6%. (ii) Sampling
+noise: observation-free null probes yield only 2.3% ± 0.5%
+false Repairable/Harmful assignments, versus 53% under
+actual observations, motivating δ = 0.5. (iii) Continuation
+faithfulness: Qwen3-VL-235B-A22B verifies Repairable
+trajectories and revises only the post-observation continua-
+tions that misinterpret or underuse the observation (approx-
+imately 12%), preserving the original prefix and request.
+RL initialization.
+For the remaining candidate questions,
+we apply pass@8 filtering using eight spontaneous rollouts
+from the SFT policy. Uniformly correct questions are as-
+signed to Saturated, while uniformly incorrect questions
+with no expert repair are assigned to Hard; the remaining
+questions are categorized by counterfactual probing. This
+yields five fixed categories, with Saturated examples ex-
+cluded from RL and PADS adapting the sampling proba-
+bilities over the other four (Sec. 3.2).
+3.2. Policy-Adaptive Data Sampling
+The initial categorization reflects the SFT policy, whereas
+the effect of visual observations evolves during RL. Reclas-
+sifying individual questions would require repeated coun-
+terfactual evaluations with limited statistical support. In-
+stead, we retain the initial category assignments and adapt
+the sampling distribution using category-level estimates of
+observation effects under the evolving policy.
+Let Dgain, Dharm, Dreason, Dhard, and Dsat denote the
+five data subsets. At each RL step, questions are sampled
+according to category probabilities wk, followed by uniform
+sampling within the selected subset. The Saturated subset
+is excluded, while the other remain eligible for training.
+Counterfactual effect estimation.
+Every T optimization
+steps, we estimate category-level observation effects from
+rollouts collected over the preceding W steps, reusing fac-
+tual outcomes and generating only missing counterfactuals.
+For called trajectories, we branch from the prefix preceding
+the first call with tool requests disabled; for tool-free trajec-
+tories, we introduce a call opportunity before the final an-
+swer, allowing the policy to select an expert and formulate
+its query. Both branches share the same reasoning prefix.
+For category k, let Ck and Uk denote trajectories with and
+without expert calls, respectively. We estimate the average
+treatment effects on treated and untreated trajectories as
+ATTk =
+1
+|Ck|
+X
+i∈Ck
+
+ycall
+i
+−y∅
+i
+
+,
+ATUk =
+1
+|Uk|
+X
+i∈Uk
+
+ycall
+i
+−y∅
+i
+
+,
+(2)
+where ycall, y∅∈{0, 1} indicate answer correctness
+with and without observation. ATT captures the effect of
+actual calls, while ATU estimates their effect at abstained
+states. Let ck denote the category-level calling rate.
+We define the sampling priority of category k as
+sk =
+ck[ATTk]+
+|
+{z
+}
+observed call benefit
++ (1 −ck)[ATUk]+
+|
+{z
+}
+missed potential benefit
++ ck[−ATTk]+
+|
+{z
+}
+observed call harm
+,
+(3)
+where [x]+ = max(x, 0). The three terms capture re-
+alized call benefits, missed opportunities, and call-induced
+harm, respectively. Harmful calls remain informative for
+learning when to abstain.
+For Hard questions, we additionally probe failed call tra-
+jectories with an alternative expert. Let ALThard denote the
+success rate of alternative-expert continuations conditioned
+on original-call failure. We augment the score by
+shard += chard(1 −¯ycall
+hard)ALThard,
+(4)
+where ¯ycall
+hard is the mean correctness of original call tra-
+jectories, capturing additional repair opportunities through
+expert reselection.
+Adaptive sampling distribution.
+We normalize category
+scores and update sampling probabilities via an exponential
+moving average:
+˜wk =
+sk
+P
+j∈K sj
+,
+wk ←(1 −α)wk + α ˜wk,
+(5)
+where K = {gain, harm, reason, hard} and α = 0.5.
+Updates are skipped if P
+j sj < 0.01.
+To maintain coverage of all active categories, we enforce
+minimum sampling probabilities of (0.40, 0.20, 0.10, 0.05)
+for Repairable, Harmful, Reasoning-dominated, and Hard
+examples, respectively, and redistribute the remaining prob-
+ability mass proportionally. These constraints preserve ex-
+posure to successful repairs, harmful calls, general rea-
+soning examples, and unresolved questions with potential
+4
+
+
+expert-assisted solutions.
+Sampling starts from w(0) =
+(0.50, 0.25, 0.10, 0.15), with T = 100 and W = 15.
+Efficient online probing.
+We reduce probing overhead
+by reusing stored reasoning prefixes and expert observa-
+tions, limiting sampling to two trajectories per question
+and restricting evaluation to recent rollouts.
+Categories
+with fewer than 32 distinct questions are supplemented
+with probe-only rollouts. Counterfactual continuations are
+excluded from GRPO and used solely for sampling up-
+dates.
+Compared with DAPO’s rejection-based dynamic
+sampling, which incurs an expected oversampling overhead
+of r/(1 −r) for rejection ratio r, our approach adds only
+3.5%–3.8% rollout compute, equivalent to a rejection rate
+of 3.4%–3.7% under equal per-group generation costs [49].
+3.3. Outcome-Only Policy Optimization
+We optimize the policy with GRPO [32] on the adaptive
+sampling distribution Dt induced by PADS, using final-
+answer correctness as the sole reward:
+R(τ) = r(τ) = ⊮[ˆy(τ) = y⋆].
+(6)
+Trajectories that yield no valid, parseable answer receive
+zero reward, eliminating the need for a separate format
+term. For each q ∼Dt, we sample G trajectories {τi}G
+i=1
+from πθold and compute group-normalized advantages:
+Ai = R(τi) −meanj R(τj)
+stdj R(τj) + ϵnorm .
+(7)
+We then maximize
+J (θ) = E
+"
+1
+P
+i |Mi|
+G
+X
+i=1
+X
+t∈Mi
+min
+
+ρi,tAi,
+clip(ρi,t, 1 −ε, 1 + ε)Ai
+#
+−β DKL
+ πθ ∥πref
+
+,
+(8)
+where ρi,t = πθ(τi,t | τi,<t)/πθold(τi,t | τi,<t), and Mi
+indexes the policy-generated tokens of τi; expert observa-
+tions are excluded from the policy loss.
+Under this objective, the expected return difference be-
+tween calling and abstaining at a reasoning state s is
+∆call(s) = E[R | s, call] −E[R | s, abstain]
+= P(correct | s, call) −P(correct | s, abstain).
+(9)
+Dynamic sampling therefore determines which ques-
+tions drive learning, while outcome-only optimization de-
+termines which behaviors are reinforced.
+The complete
+training procedure is summarized in the Appendix.
+4. Experiments
+4.1. Experimental Setup
+Benchmarks.
+We evaluate our models on four comple-
+mentary benchmark groups. Perception includes DocVQA
+[27], OCRBench [21], and InfographicVQA [28], cover-
+ing graphical and structural information from visual doc-
+uments. Reasoning comprises MathVerse [52], MathVista
+[23], and MathVision [37] for challenging logical and visual
+mathematical reasoning. General includes GQA [12] for
+compositional and relational visual understanding, along-
+side MMBench [20] and MME [8] for comprehensive mul-
+timodal evaluation. Finally, we include V* [44] and HR-
+Bench at 4K and 8K resolutions [39] to further assess fine-
+grained perception under high-resolution settings.
+Baselines.
+We compare against four groups of base-
+lines.
+Proprietary models include GPT-4o and Gemini-
+2.5-Pro [6, 29].
+Open-source MLLMs Qwen2.5-VL-7B
+[2], Qwen3-VL-8B [1], and InternVL3-8B [58]. For ex-
+plicit tool-use models, we compare against Pixel-Reasoner-
+7B, Thyme-7B, Mini-o3-7B, CodeV-7B, DeepEyes-7B, and
+DeepEyesV2-7B [10, 11, 16, 34, 54, 56]. We also include
+methods that internalize inspection without inference-time
+tool calls (implicit tool augmented models), namely Vision-
+OPD-4B, ZwZ-7B, and Imagine-OPD-8B [4, 42, 50].
+Data Curation.
+Our SFT dataset comprises 10K exam-
+ples from GQA [12], ChartQA [26], TextVQA [33], RobuT-
+WTQ [55], UReader-IE [48], and A-OKVQA [31], fol-
+lowing the data composition in Fig. 1.
+This data mix-
+ture balances general and structured visual perception and
+multimodal reasoning while ensuring broad task cover-
+age. The RL dataset comprises 20K examples from GQA,
+RobuT-WTQ, and UReader-IE retained after pass@8 filter-
+ing, with 50% Repairable, 25% Harmful, 10% Reasoning-
+dominated, and 15% Hard; Saturated questions are dis-
+carded for training efficiency. For OCR-related samples, we
+conduct answer verifiability and formatting constraints. To
+prevent evaluation leakage, we apply a decontamination fol-
+lowing Rufus-Air [5] when constructing the train/test splits.
+Training Details.
+We initialize our models from Qwen2.5
+-VL-7B. For cold-start SFT, we train for 3 epochs, using
+AdamW with an initial learning rate of 1 × 10−5. For RL,
+we perform GRPO [32] for up to 600 steps, with a learning
+rate of 2 × 10−6 and a KL coefficient of 0.01. Each update
+consists of 32 prompts with 8 rollouts per prompt, yielding
+256 trajectories per update. Our toolbox comprises three
+experts: GOT-OCR 2.0 [41] for OCR, DePlot [18] for chart
+parsing, and Grounding DINO [19] with cropping for visual
+localization. We further validate the framework’s flexibility
+5
+
+
+Table 1. Main results on perception, reasoning, and general multimodal benchmarks with Qwen2.5-VL-7B-Instruct as the base model.
+All entries are accuracy (%), except MME (total score). Within the tool-use groups (explicit, implicit, and ours), the best result per column
+is in bold and the second best is underlined. The last row reports the gain of AOVO over vanilla GRPO trained on the same data.
+Model
+Perception
+Reasoning
+General
+POPE
+DocVQA
+OCRBench
+InfoVQA
+HR-4K
+HR-8K
+V∗
+MVision
+MVista
+MVerse
+GQA
+MMBench
+MME
+Proprietary models
+GPT-4o
+92.8
+73.6
+–
+62.4
+58.9
+62.3
+43.8
+71.6
+49.9
+83.3
+86.0
+2329
+Gemini-2.5-Pro
+92.6
+86.6
+–
+83.9
+81.5
+79.1
+39.8
+80.9
+76.9
+–
+88.3
+–
+Open-source MLLMs (no visual tools)
+Qwen2.5-VL-7B
+87.6
+69.7
+72.3
+72.5
+68.5
+78.5
+22.7
+68.2
+35.2
+51.5
+86.5
+2309
+87.2
+Qwen3-VL-8B
+88.8
+72.7
+75.6
+76.2
+72.4
+82.2
+23.0
+77.2
+62.1
+53.5
+87.3
+2573
+89.6
+InternVL3-8B
+85.6
+66.4
+72.3
+71.0
+62.0
+74.9
+24.2
+70.4
+29.2
+53.2
+87.5
+2495
+90.3
+Explicit tool-use models (each with its distinct tools)
+Pixel-Reasoner-7B
+86.9
+77.5
+72.0
+73.0
+63.6
+84.3
+26.9
+71.2
+45.9
+50.1
+88.2
+2373
+85.5
+DeepEyes-7B
+86.1
+79.8
+75.0
+73.9
+69.8
+84.3
+27.9
+70.1
+42.1
+53.2
+86.0
+2375
+88.0
+Mini-o3-7B
+83.8
+78.9
+69.2
+75.5
+68.5
+88.2
+21.1
+67.2
+45.4
+55.2
+85.5
+2336
+88.1
+Thyme-7B
+83.0
+86.3
+68.0
+75.0
+71.8
+82.2
+23.0
+70.0
+39.1
+55.2
+89.6
+2341
+85.6
+DeepEyesV2-7B
+–
+88.2
+–
+76.3
+73.8
+81.8
+28.9
+71.8
+52.7
+53.2
+87.5
+2375
+–
+CodeV-RL-7B
+–
+85.6
+–
+76.1
+71.3
+84.8
+–
+71.8
+49.2
+53.2
+87.6
+2235
+88.7
+Implicit tool augmented models
+ZwZ-7B
+86.4
+64.6
+63.8
+75.4
+72.9
+88.0
+25.0
+70.0
+45.0
+49.5
+88.3
+2199
+88.6
+Imagine-OPD-8B
+89.1
+76.1
+74.0
+74.2
+74.4
+86.9
+26.8
+63.7
+41.2
+48.2
+87.9
+2420
+87.5
+Vision-OPD-4B
+89.0
+80.8
+76.8
+64.1
+59.6
+62.8
+27.6
+63.7
+41.2
+53.8
+78.8
+2470
+86.7
+Vanilla GRPO
+89.3
+81.4
+75.3
+73.8
+71.4
+81.5
+20.7
+67.0
+40.7
+53.2
+87.6
+2406
+88.3
+Ours-7B
+93.2
+88.3
+77.9
+77.0
+74.9
+84.3
+25.3
+71.9
+42.7
+57.2
+90.0
+2550
+89.3
+△(vs Vanilla GRPO)
++3.9
++6.9
++2.6
++3.2
++3.5
++2.8
++4.6
++4.9
++2.0
++4.0
++2.4
++144
++1.0
+SFT
+300
+600
+87
+90
+93
+96
+93.2
+(+3.9)
+DocVQA
+SFT
+300
+600
+72.5
+75.0
+77.5
+80.0
+77.9
+(+2.6)
+InfoVQA
+SFT
+300
+600
+72
+80
+88
+96
+88.3
+(+6.9)
+OCRBench
+SFT
+300
+600
+80
+84
+88
+92
+84.3
+(+2.8)
+V*
+SFT
+300
+600
+74
+76
+78
+77.0
+(+3.2)
+HR-Bench 4K
+SFT
+300
+600
+68
+72
+76
+80
+74.9
+(+3.5)
+HR-Bench 8K
+AOVO · Perception
+AOVO · Reasoning
+AOVO · General
+AOVO (no sched.)
+Vanilla GRPO
+Cold-start SFT
+AOVO-7B (step 600)
+GRPO (step 600)
+Qwen2.5-VL-7B
+Prior tool-use SOTA
+SFT
+300
+600
+20
+24
+28
+32
+25.3
+(+4.6)
+MathVision
+SFT
+300
+600
+64
+68
+72
+71.9
+(+4.9)
+MathVista
+SFT
+300
+600
+38
+40
+42
+44
+42.7
+(+2.0)
+MathVerse
+52.7
+SFT
+300
+600
+52
+56
+60
+57.2
+(+4.0)
+GQA
+SFT
+300
+600
+87.0
+88.5
+90.0
+91.5
+90.0
+(+2.4)
+MMBench
+SFT
+300
+600
+2250
+2400
+2550
+2700
+2550
+(+144)
+MME
+SFT
+300
+600
+87.0
+88.5
+90.0
+89.3
+(+1.0)
+POPE
+RL step
+Figure 2. Benchmark performance during RL. Accuracy from cold-start SFT (open circles) to RL step 600. Solid blue, orange, and green
+lines denote AOVO on perception, reasoning, and general benchmarks; dashed lines denote AOVO without scheduling (fixed w(0)), and
+gray lines denote vanilla GRPO. Shading indicates the AOVO–GRPO gap. Stars and diamonds mark final AOVO and GRPO checkpoints.
+Dotted and red dashed lines indicate Qwen2.5-VL-7B and prior tool-use SOTA for each benchmark, respectively.
+by extending it to additional tools in the Appendix. Train-
+ing and experiments are conducted on three nodes, each
+equipped with four NVIDIA GH200 GPUs.
+4.2. Main Results
+Perception and general multimodal understanding.
+AOVO achieves the best results within the tool-use groups
+on five of six perception benchmarks (Tab. 1), averaging
+82.6 and surpassing DeepEyes (78.2) and Imagine-OPD
+(79.1) by 4.4 and 3.5 points, respectively. The only ex-
+ception is V∗, where models specialized for iterative vi-
+sual search (Mini-o3, ZwZ) remain ahead. Gains are largest
+on text-dense documents (+6.9 on OCRBench and +3.9 on
+DocVQA over vanilla GRPO), where missing evidence can
+be recovered through a single expert observation. Beyond
+perception, AOVO outperforms all tool-use methods on all
+6
+
+
+0
+200
+400
+600
+RL step
+0.4
+0.6
+0.8
+Rollout accuracy
+vanilla
+peak
+0.77
+0.52
+(a) Overall rollout accuracy
+0
+200
+400
+600
+RL step
+0.2
+0.4
+0.6
+0.8
+Rollout accuracy
+Δ
+0.18
+Δ
+0.25
+(b) With call vs. no call
+1
+2
+3
+4
+5
+6*
+Interval (×100 steps)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Sampling prob. wk
+V P
+V P
+V P
+V P
+V P
+V P
+(c) Category sampling distribution
+0.0
+0.4
+0.8
+Repairable
+Harmful
+1
+3
+6
+0.0
+0.4
+0.8
+Reasoning-dom.
+1
+3
+6
+Hard
+Effective-prompt ratio
+Interval (×100 steps)
+(d) Effective-prompt ratio
+PADS (Ours)
+Vanilla GRPO
+with call
+no call
+Repairable
+Harmful
+Reasoning-dom.
+Hard
+Figure 3. Training dynamics of PADS vs. vanilla GRPO. (a) Rollout accuracy, showing PADS’s steady improvement versus GRPO’s
+late collapse. (b) Accuracy with (solid) and without (dashed) expert calls; ∆denotes their final gap. (c) Category composition per 100-step
+interval: P denotes PADS sampling probabilities wk, while V (hatched) denotes vanilla GRPO composition re-probed under its current
+policy (6∗: final probe at step 600). (d) Per-category effective-prompt ratio, indicating the fraction of groups with nonzero advantage.
+0
+200
+400
+600
+Steps
+0.00
+0.05
+0.10
+Probability
+OCRBench
+0
+200
+400
+600
+Steps
+0.00
+0.02
+0.04
+Probability
+MMBench
+0
+200
+400
+600
+Steps
+−0.05
+0.00
+0.05
+0.10
+0.15
+Probability
+MathVision
+Gain (T1+T2)
+Harm (T3+T4)
+Net Gain (Gain − Harm)
+T1: Call Gain
+T2: Schema Gain
+T3: Call Harm
+T4: Schema Harm
+Figure 4. Causal decomposition of tool-induced effects following MED [24] on OCRBench, MMBench, and MathVision (perception,
+general, and reasoning). At each RL checkpoint, the tool-available vs. tool-free accuracy gap is decomposed into Call/Schema Gain
+(T1/T2) and Call/Schema Harm (T3/T4). Curves show total Gain (T1+T2), Harm (T3+T4), and Net Gain (Gain−Harm).
+four general multimodal benchmarks. This suggests that
+learning when to look transfers beyond training domains,
+improving general understanding while preserving tool-free
+competence, consistent with fewer hallucinated objects on
+POPE [17] and the causal analysis in Fig. 4.
+Reasoning.
+AOVO improves over vanilla GRPO on all
+three math benchmarks (+4.6, +4.9, and +2.0 on Math-
+Vision, MathVista, and MathVerse) and achieves the best
+result on MathVista, but still trails the strongest explicit
+tool-use models on MathVision and MathVerse.
+This
+reflects PADS down-weighting Reasoning-dominated and
+Hard questions, whose outcomes are not attributable to ob-
+servation: increasing their share improves reasoning only at
+the cost of perception and net gain (Tab. 2). We attribute
+the observed gains primarily to improved visual grounding
+rather than substantial improvements in reasoning; disen-
+tangling the two causally remains beyond our scope.
+Causal analysis of tool use.
+Following MED [24], we de-
+compose the tool-induced accuracy gap into Call Gain (T1),
+Schema Gain (T2), Call Harm (T3), and Schema Harm
+(T4). MED finds that tool use accounts for only 22–30%
+of the improvement in crop-and-zoom RL, where gains pri-
+marily come from reduced harm while Call Gain stagnates.
+AOVO breaks this pattern despite using heterogeneous ex-
+perts (Fig. 4): on OCRBench, Call Harm declines while
+Call Gain rises, increasing net gain from −2.8 after SFT to
++4.4; MMBench likewise turns positive, while MathVision
+remains near zero, consistent with the reasoning results.
+This difference stems from data rather than reward design.
+Engineered call rewards favor harm reduction by incentiviz-
+ing the suppression of risky calls, whereas AOVO’s net gain
+depends on data composition (Tab. 2): removing Harmful
+data or oversampling Repairable or Reasoning-dominated
+data drives net gain to −3.5, −4.3, and −3.1, respec-
+tively.
+Separating perception-dependent from reasoning-
+dominated questions thus suppresses spurious calls while
+retaining those that repair failures.
+5. Analysis
+Training dynamics.
+Fig. 3 contrasts PADS with vanilla
+GRPO. Vanilla GRPO peaks at 0.66 around step 400 be-
+7
+
+
+Table 2. Sensitivity to the initial data mixture. Each exper-
+iment scales one category and renormalizes the others (exclud-
+ing Saturated), varying the three categories shared by SFT and
+RL. SFT stage: vary SFT proportions with default RL initializa-
+tion w(0); RL stage: vary w(0) with SFT and PADS fixed. Ref-
+erence rows report the base model, cold-start SFT, and vanilla
+GRPO (vGRPO). Share: category proportion (%); NG: OCR-
+Bench net gain (Gain−Harm, Fig. 4, ×100), omitted for Call
+< 10%; Call: test-time call rate (%). Shading indicates signifi-
+cant deviations from the default ( over-calling , under-calling ).
+Results use Qwen2.5-VL-7B, averaged over three seeds.
+SFT-stage mixture
+RL-stage initial mixture w(0)
+Category ScaleShare Perc. Reas. NG Call Share Perc. Reas. NG
+Call
+Base model
+–
+74.9 42.0
+–
+–
+–
+74.9 42.0
+–
+–
+SFT / vGRPO
+–
+76.2 41.0 -2.8 57.6
+–
+78.8 42.8 0.6
+31.0
+Default
+–
+82.6 46.6 4.4 45.2
+–
+82.6 46.6 4.4
+45.2
+Repairable
+×0
+0.0
+78.6 45.4
+–
+3.8
+0.0
+76.6 41.3
+–
+1.2
+× 1
+2
+65.2 81.2 46.0 2.9 42.4 33.3 81.8 46.5 3.0
+40.8
+×2
+88.2 81.9 44.6 3.1 58.3 66.7 82.8 46.6 3.6
+61.3
+×4
+93.8 79.7 43.2 -1.2 79.4 80.0 81.2 40.6 -4.3
+98.1
+Harmful
+×0
+0.0
+79.6 43.8 -0.5 57.0 0.0
+80.2 44.5 -3.5
+83.4
+× 1
+2
+5.6
+82.5 46.5 3.2 52.1 14.3 82.5 45.6 3.9
+48.1
+×2
+19.0 82.1 46.5 2.9 39.4 40.0 80.7 45.7 4.2
+41.2
+×4
+32.0 81.0 46.2 1.0 35.3 57.1 77.3 42.5
+–
+6.9
+Reasoning
+×0
+0.0
+82.1 44.3 2.1 47.0 0.0
+82.3 42.5 1.6
+42.1
+× 1
+2
+5.6
+82.4 45.9 3.0 46.2 5.3
+82.0 45.8 4.2
+45.0
+×2
+19.0 82.3 46.8 -0.2 49.3 18.2 81.2 46.7 -0.5
+52.4
+×4
+32.0 80.2 46.9 -2.3 58.9 30.8 78.9 46.0 -3.1
+72.8
+fore collapsing to 0.52, whereas PADS steadily reaches
+0.77 (a).
+This coincides with a loss of informative sig-
+nals: the re-probed pool shifts from 50% Repairable to
+11%, while Hard and Reasoning-dominated grow to 41%
+and 28% (c); effective-prompt ratios also decline across
+categories (e.g., 0.62 to 0.27 for Repairable).
+Although
+Reasoning-dominated initially has a high ratio (0.74), its
+advantages reflect reasoning stochasticity rather than obser-
+vation effects, potentially reinforcing spurious calls. The re-
+sulting scarcity of informative groups destabilizes optimiza-
+tion. In contrast, PADS maintains Repairable and Harmful
+shares at 49–54% and 25–28%, respectively, while keeping
+Reasoning-dominated at its 10% floor, sustaining effective-
+prompt ratios of 0.65 and 0.61 for the former two categories.
+The ratio on Hard also rises from 0.23 to 0.30, versus 0.13
+under vanilla GRPO, suggesting that some initially unsolv-
+able questions become recoverable through observation as
+the policy improves. Consequently, PADS reaches 0.78 and
+0.60 accuracy with and without calls, respectively, while
+both vanilla GRPO branches deteriorate after step 400, par-
+ticularly the no-call branch (0.59 to 0.29, versus 0.64 to 0.53
+for the call branch) (b).
+Sensitivity to the initial data mixture.
+Tab. 2 scales one
+category at a time. (i) The RL mixture matters more. Per-
+Table 3. Sensitivity to the PADS re-probing interval T (W =
+15). Cost: extra rollout compute (%). Perc.: mean±std over 3
+seeds. Roll.: training rollout accuracy at step 600; Drop: peak-to-
+final rollout-accuracy drop. T =∞keeps w(0) fixed.
+T
+Cost
+Perc.
+Reas. NG Call Roll. Drop↓
+10
+36.0 80.2±1.4
+45.4
+2.9 51.8
+.68
+.09
+25
+14.4 81.3±0.9
+46.0
+3.6 48.6
+.72
+.05
+50
+7.2
+82.1±0.5
+46.4
+4.1 46.3
+.75
+.02
+100
+3.6
+82.6±0.2
+46.6
+4.4 45.2
+.77
+.02
+200
+1.8
+82.0±0.3
+46.3
+4.0 43.1
+.73
+.02
+400
+0.9
+81.3±0.3
+45.9
+3.5 40.6
+.69
+.03
+∞
+0.0
+80.6±0.3
+44.5
+3.3 39.4
+.67
+.04
+Vanilla GRPO
+0.0
+78.8±0.6
+42.8
+0.6 31.0
+.52
+.14
+turbing w(0) shifts accuracy, net gain, and call rate by up
+to 6.0, 8.7, and 52.9 points, respectively, versus 4.0, 6.7,
+and 41.4 for the SFT mixture. PADS largely absorbs SFT-
+stage imbalances, whereas a skewed w(0) can induce persis-
+tent all-call or no-call regimes before adaptation, as group
+advantages cease to contrast calling with abstaining. Re-
+moving Repairable data from SFT is an exception: the
+call rate falls to 3.8%, and RL gains only 0.6 points over
+vanilla GRPO. (ii) Categories play distinct roles. Excess
+Repairable data induces 98.1% calling and the lowest net
+gain (−4.3). Harmful data regulates abstention: excess sup-
+presses calling to 6.9%, while removal causes over-calling
+(83.4%, net gain −3.5). Reasoning data anchors general
+reasoning (removal costs 4.1 points), but excess triggers
+calls on failures that observations cannot repair (net gain
+−3.1), an effect not offset by Harmful data. This supports
+separating the two categories. (iii) Moderate deviations are
+benign. Scaling by × 1
+2 or ×2 keeps accuracy within 2.0
+points, indicating that AOVO requires no fine-grained mix-
+ture tuning. We vary one category at a time; joint explo-
+ration under stricter controls remains future work.
+Sensitivity to the re-probing interval.
+Tab. 3 shows a
+trade-off in T.
+Frequent re-probing (T
+≤25) incurs
+14.4–36.0% additional compute and destabilizes training
+(perception-score std up to 1.4; peak-to-final rollout drop of
+0.09), as the EMA tracks noisy, correlated estimates. Con-
+versely, infrequent re-probing allows w to lag behind the
+moving perception boundary; at T = 400, performance ap-
+proaches the fixed-w(0) variant (T = ∞), which neverthe-
+less outperforms vanilla GRPO through attribution-based
+curation alone. All T ∈[50, 200] remain within 0.6 points
+of the best result, with T = 100 achieving the best perfor-
+mance at only 3.6% additional rollout compute.
+8
+
+
+6. Conclusion
+We demonstrate the effectiveness of a data-centric perspec-
+tive to RL-based agentic visual tool use, shifting the fo-
+cus from call-contingent reward engineering to identifying
+and prioritizing questions where expert observations pro-
+vide informative learning signals. Counterfactual probe at-
+tributes outcome variance to observations at the learner’s
+own reasoning states, while PADS tracks these effects un-
+der the evolving policy and adaptively reallocates training
+data toward perception-dependent questions. This enables
+the policy to learn when to invoke experts through final-
+answer correctness alone, with only marginal additional
+rollout compute. Experiments and causal analysis confirm
+that data composition governs calling behavior: prioritizing
+observation-repairable questions increases Call Gain while
+reducing Call Harm, whereas imbalanced sampling induces
+excessive, insufficient, or spurious calls.
+References
+[1] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, et al. Qwen3-VL tech-
+nical report. arXiv preprint arXiv:2511.21631, 2025. 5
+[2] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, Kai Dang, Peng Wang, et al. Qwen2.5-VL
+technical report. arXiv preprint arXiv:2502.13923, 2025. 5
+[3] Yoshua Bengio, J´erˆome Louradour, Ronan Collobert, and
+Jason Weston.
+Curriculum learning.
+Proceedings of the
+26th Annual International Conference on Machine Learning,
+2009. 3
+[4] Yishuo Cai, Jiahui Liu, Yuanxin Liu, Haobo Deng, Linli Yao,
+Yuhao Zheng, Kun Ouyang, Zhimo Li, Ziyue Wang, Xu Sun,
+Haoli Bai, and Xiaohui Li. Thinking without images: Inter-
+nalizing visual manipulation with on-policy self-distillation.
+arXiv preprint arXiv:2606.08719, 2026. 5
+[5] Chia-Yuan Chang, Renyuan Cheng, Rui Feng, Xiaotian
+Han, Yuan He, Hongye Jin, Linwei Li, Shiyang Li, Fenglin
+Liu, Xin Liu, Priyanka Nigam, Haoyang Wen, Zhenghao
+Xu, Zhuocheng Xu, Bing Yin, Qingyu Yin, Chao Zhang,
+Rongzhi Zhang, Zhihan Zhang, Zixuan Zhang, et al. Rufus-
+Air: An open LLM post-training recipe.
+arXiv preprint
+arXiv:2609.29421, 2026. 5
+[6] Gheorghe Comanici, Eric Bieber, Mike Schaekermann, Ice
+Pasupat, Noveen Sachdeva, Inderjit Dhillon, et al. Gemini
+2.5: Pushing the frontier with advanced reasoning, multi-
+modality, long context, and next generation agentic capabili-
+ties. arXiv preprint arXiv:2507.06261, 2025. 5
+[7] Mingkuan Feng, Jinyang Wu, Hao Gu, Fangrui Lv, Rui-
+han Jin, Chuyuan Zhang, Zhengqi Wen, and Jianhua Tao.
+TACO: Tool-augmented credit optimization for agentic tool
+use. arXiv preprint arXiv:2606.30251, 2026. 1, 2
+[8] Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin,
+Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng, Ke Li,
+Xing Sun, Yunsheng Wu, Rongrong Ji, Caifeng Shan, and
+Ran He. MME: A comprehensive evaluation benchmark for
+multimodal large language models. In Advances in Neural
+Information Processing Systems, 2025. 5
+[9] Jiawei Guo, Donglei Yu, Yu Chen, Xiang Wang, Shuai
+Li, Xinpei Zhao, Huaxing Liu, Qinghao Wang, and Min-
+peng Liao. Do multimodal agents really benefit from tool
+use? a systematic study of capability gains. arXiv preprint
+arXiv:2606.02357, 2026. 1
+[10] Jack Hong, Chenxiao Zhao, ChengLin Zhu, Weiheng Lu,
+Guohai Xu, and Xing Yu.
+DeepEyesV2: Toward agentic
+multimodal model. In International Conference on Learning
+Representations (ICLR), 2026. arXiv:2511.05271. 1, 2, 5
+[11] Xinhai Hou, Shaoyuan Xu, Manan Biyani, Mayan Li, Jia
+Liu, Todd C. Hollon, and Bryan Wang. CodeV: Code with
+images for faithful visual reasoning via tool-aware policy op-
+timization. arXiv preprint arXiv:2511.19661, 2026. 5
+[12] Drew A. Hudson and Christopher D. Manning. GQA: A new
+dataset for real-world visual reasoning and compositional
+question answering. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+6700–6709, 2019. 5
+[13] Minki Kang, Shizhe Diao, Ryo Hachiuma, Sung Ju Hwang,
+Pavlo Molchanov, Yu-Chiang Frank Wang, and Byung-
+Kwan Lee. Agent explorative policy optimization for multi-
+modal agentic reasoning. arXiv preprint arXiv:2605.28774,
+2026. 1
+[14] Dong-Hee Kim, Reuben Tan, and Donghyun Kim. Diver-
+sity over frequency: Rethinking tool use in visual chain-
+of-thought agents. In International Conference on Machine
+Learning (ICML), 2026. arXiv:2606.00096. 1
+[15] M. Pawan Kumar, Ben Packer, and Daphne Koller.
+Self-
+paced learning for latent variable models. In Neural Infor-
+mation Processing Systems, 2010. 3
+[16] Xin Lai, Junyi Li, Wei Li, Tao Liu, Tianjian Li, and Heng-
+shuang Zhao. Mini-o3: Scaling up reasoning patterns and
+interaction turns for visual search. In International Confer-
+ence on Learning Representations, 2026. 5
+[17] Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Wayne Xin
+Zhao, and Ji-Rong Wen. Evaluating object hallucination in
+large vision-language models. In Proceedings of the 2023
+Conference on Empirical Methods in Natural Language Pro-
+cessing, pages 292–305. Association for Computational Lin-
+guistics, 2023. 7
+[18] Fangyu Liu, Julian Eisenschlos, Francesco Piccinno, Syrine
+Krichene, Chenxi Pang, Kenton Lee, Mandar Joshi, Wenhu
+Chen, Nigel Collier, and Yasemin Altun. DePlot: One-shot
+visual language reasoning by plot-to-table translation.
+In
+Findings of the Association for Computational Linguistics:
+ACL 2023, pages 10381–10399. Association for Computa-
+tional Linguistics, 2023. 5
+[19] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao
+Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang,
+Hang Su, Jun Zhu, and Lei Zhang. Grounding DINO: Mar-
+rying dino with grounded pre-training for open-set object de-
+tection. In Proceedings of the European Conference on Com-
+puter Vision (ECCV), 2024. 5
+[20] Yuan Liu, Haodong Duan, Yuanhan Zhang, Bo Li, Songyang
+Zhang, Wangbo Zhao, Yike Yuan, Jiaqi Wang, Conghui He,
+9
+
+
+Ziwei Liu, Kai Chen, and Dahua Lin. MMBench: Is your
+multi-modal model an all-around player? In European Con-
+ference on Computer Vision, pages 216–233, 2024. 5
+[21] Yuliang Liu, Zhang Li, Mingxin Huang, Biao Yang, Wenwen
+Yu, Chunyuan Li, Xu-Cheng Yin, Cheng-Lin Liu, Lianwen
+Jin, and Xiang Bai. OCRBench: On the hidden mystery of
+OCR in large multimodal models. Science China Informa-
+tion Sciences, 67(12), 2024. 5
+[22] Xingming Long, Yu Liu, Zhiwei Yang, Hanqi Feng, Shao-
+jie Zhang, Barnabas Poczos, Chao Jiang, Zhenbo Luo, Lei
+Jiang, and Pei Fu. Making every tool call count: Necessary
+tool-evidence path rewards for agentic vision-language mod-
+els. arXiv preprint arXiv:2609.03493, 2026. 1, 2
+[23] Pan Lu, Hritik Bansal, Tony Xia, Jiacheng Liu, Chunyuan Li,
+Hannaneh Hajishirzi, Hao Cheng, Kai-Wei Chang, Michel
+Galley, and Jianfeng Gao. MathVista: Evaluating mathemat-
+ical reasoning of foundation models in visual contexts. In In-
+ternational Conference on Learning Representations, 2024.
+5
+[24] Yan Ma, Weiyu Zhang, Tianle Li, Linge Du, Xuyang Shen,
+and Pengfei Liu. What does vision tool-use reinforcement
+learning really learn? disentangling tool-induced and intrin-
+sic effects for crop-and-zoom. In International Conference
+on Machine Learning (ICML), 2026. arXiv:2602.01334. 1,
+2, 7
+[25] Delin Mao, Chenghao Sun, Jingwei Song, Chishui Chen,
+and Linfeng Zhang. ToolVision: Learning when and how to
+use visual tools with capability-aligned supervision. arXiv
+preprint arXiv:2608.08907, 2026. 2
+[26] Ahmed Masry, Do Xuan Long, Jia Qing Tan, Shafiq Joty,
+and Enamul Hoque. ChartQA: A benchmark for question
+answering about charts with visual and logical reasoning. In
+Findings of the Association for Computational Linguistics:
+ACL 2022, pages 2263–2279, 2022. 5
+[27] Minesh Mathew, Dimosthenis Karatzas, and C. V. Jawahar.
+DocVQA: A dataset for VQA on document images. In Pro-
+ceedings of the IEEE/CVF Winter Conference on Applica-
+tions of Computer Vision, pages 2200–2209, 2021. 5
+[28] Minesh Mathew, Viraj Bagal, Rub`en Tito, Dimosthenis
+Karatzas, Ernest Valveny, and C. V. Jawahar.
+Infograph-
+icVQA. In Proceedings of the IEEE/CVF Winter Confer-
+ence on Applications of Computer Vision, pages 1697–1706,
+2022. 5
+[29] OpenAI.
+GPT-4o
+system
+card.
+arXiv
+preprint
+arXiv:2410.21276, 2024. 5
+[30] Kunyu Peng, Junming Liu, Ruiqi He, Qingzhuo Wang,
+Jianzhong Qi, and Xianhui Liu. When should a VLM look?
+paying only for visual calls that were needed and used. arXiv
+preprint arXiv:2609.22910, 2026. 1, 2
+[31] Dustin Schwenk, Apoorv Khandelwal, Christopher Clark,
+Kenneth Marino, and Roozbeh Mottaghi.
+A-OKVQA: A
+benchmark for visual question answering using world knowl-
+edge. In European Conference on Computer Vision, 2022. 5
+[32] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits
+of mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 5
+[33] Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang,
+Xinlei Chen, Dhruv Batra, Devi Parikh, and Marcus
+Rohrbach. Towards VQA models that can read. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 8317–8326, 2019. 5
+[34] Alex Su, Haozhe Wang, Weiming Ren, Fangzhen Lin, and
+Wenhu Chen. Pixel reasoner: Incentivizing pixel-space rea-
+soning with curiosity-driven reinforcement learning. In Ad-
+vances in Neural Information Processing Systems, 2025. 5
+[35] Zhaochen Su, Linjie Li, Mingyang Song, Yunzhuo Hao,
+Zhengyuan Yang, Jun Zhang, Guanjie Chen, Jiawei Gu, Jun-
+tao Li, Xiaoye Qu, and Yu Cheng. OpenThinkIMG: Learning
+to think with images via visual tool reinforcement learning.
+arXiv preprint arXiv:2505.08617, 2025. 1, 2
+[36] Chaoyang Wang, Kaituo Feng, Dongyang Chen, Zhongyu
+Wang, Zhixun Li, Sicheng Gao, Meng Meng, Xu Zhou,
+Manyuan Zhang,
+Yuzhang Shang,
+and Xiangyu Yue.
+AdaTooler-V: Adaptive tool-use for images and videos. In
+Findings of the Association for Computational Linguistics:
+ACL 2026, pages 18058–18072, 2026. 1, 2
+[37] Ke Wang, Junting Pan, Weikang Shi, Zimu Lu, Houx-
+ing Ren, Aojun Zhou, Mingjie Zhan, and Hongsheng Li.
+Measuring multimodal mathematical reasoning with MATH-
+Vision dataset. In Advances in Neural Information Process-
+ing Systems, 2024. 5
+[38] Qixun Wang, Yang Shi, Letian Cheng, Zhuoran Zhang, Yan
+He, Xinlei Yu, Yuqi Tang, Qi Zhang, Ruizhe Chen, Tianrun
+Xu, Yuanxing Zhang, Pengfei Wan, Haotian Wang, and Xi-
+anghua Ying. Beacon: Knowing when and how to perform
+agentic visual reasoning. arXiv preprint arXiv:2607.28595,
+2026. 2
+[39] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou, Li
+Shen, Yong Luo, Wei Yu, and Dacheng Tao. Divide, conquer
+and combine: A training-free framework for high-resolution
+image perception in multimodal large language models. In
+Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 7907–7915, 2025. 5
+[40] Zhiheng Wang, Bo Peng, Lai Wei, and Chaochao Lu. The
+illusion of visual tool-use: A causal audit of thinking with
+images. In Findings of the Association for Computational
+Linguistics: EMNLP 2026, 2026. arXiv:2608.06270. 1, 2
+[41] Haoran Wei, Chenglong Liu, Jinyue Chen, Jia Wang, Lingyu
+Kong, Yanming Xu, Zheng Ge, Liang Zhao, Jianjian Sun,
+Yuang Peng, Chunrui Han, and Xiangyu Zhang.
+General
+ocr theory: Towards ocr-2.0 via a unified end-to-end model.
+arXiv preprint arXiv:2409.01704, 2024. 5
+[42] Lai Wei, Liangbo He, Jun Lan, Lingzhong Dong, Yu-
+tong Cai, Siyuan Li, Huijia Zhu, Weiqiang Wang, Linghe
+Kong, Yue Wang, Zhuosheng Zhang, and Weiran Huang.
+Zooming without zooming: Region-to-image distillation for
+fine-grained multimodal perception. In Proceedings of the
+43rd International Conference on Machine Learning, pages
+133660–133688. PMLR, 2026. 5
+[43] Mingyuan Wu, Jingcheng Yang, Jize Jiang, Meitang Li,
+Kaizhuo Yan, Hanchao Yu, Minjia Zhang, ChengXiang Zhai,
+and Klara Nahrstedt. VTool-R1: VLMs learn to think with
+images via reinforcement learning on multimodal tool use.
+10
+
+
+In International Conference on Learning Representations
+(ICLR), 2026. arXiv:2505.19255. 1
+[44] Penghao Wu and Saining Xie. V*: Guided visual search as
+a core mechanism in multimodal LLMs. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 13084–13094, 2024. 5
+[45] Changhao Xiang, Shilin Zhang, Zheng Ma, Kanzhi Cheng,
+Ruize Ma, Yi Feng, Jianbing Zhang, Zhi Wang, Zhen Wu,
+Xinyu Dai, and Lewei Lu. OpenVisTool: An open recipe for
+synthesizing instructive visual tool-use trajectories.
+arXiv
+preprint arXiv:2608.08557, 2026. 2
+[46] Wei Xiong, Chen Ye, Baohao Liao, Hanze Dong, Xin-Xing
+Xu, Christof Monz, Jiang Bian, Nan Jiang, and Tong Zhang.
+Reinforce-ada: An adaptive sampling framework under non-
+linear rl objectives. 2025. 3
+[47] Zi-Cheng Xu, Ruixuan Zhang, Yu-Neng Chuang, Xiuyi
+Lou, Hoang Anh Duy Le, Oren Gal, Alexander S. Szalay,
+Zhao-Zhuo Xu, Guan-Chun Wang, and Vladimir Braverman.
+Learning at the right pace: Adaptive data scheduling im-
+proves llm reinforcement learning. ArXiv, abs/2606.22305,
+2026. 3
+[48] Jiabo Ye, Anwen Hu, Haiyang Xu, Qinghao Ye, Ming Yan,
+Guohai Xu, Chenliang Li, Junfeng Tian, Qi Qian, Ji Zhang,
+Qin Jin, Liang He, Xin Alex Lin, and Fei Huang. UReader:
+Universal OCR-free visually-situated language understand-
+ing with multimodal large language model. In Findings of the
+Association for Computational Linguistics: EMNLP 2023,
+2023. 5
+[49] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xi-
+aochen Zuo, Yu Yue, Tiantian Fan, Gaohong Liu, Lingjun
+Liu, Xin Liu, et al.
+DAPO: An open-source LLM re-
+inforcement learning system at scale.
+arXiv preprint
+arXiv:2503.14476, 2025. 2, 3, 5
+[50] Qianhao Yuan, Jie Lou, Xing Yu, Hongyu Lin, Le Sun, Xi-
+anpei Han, and Yaojie Lu. Vision-OPD: Learning to see fine
+details for multimodal LLMs via on-policy self-distillation.
+arXiv preprint arXiv:2605.18740, 2026. 5
+[51] Zhiyuan Zeng, Hamish Ivison, Yiping Wang, Lifan Yuan,
+Shuyue Stella Li, Zhuorui Ye, Siting Li, Jacqueline He, Run-
+long Zhou, Tong Chen, Chenyang Zhao, Yulia Tsvetkov, Si-
+mon Shaolei Du, Natasha Jaques, Hao Peng, Pang Wei Koh,
+and Hannaneh Hajishirzi. RLVE: Scaling up reinforcement
+learning for language models with adaptive verifiable envi-
+ronments. In International Conference on Machine Learning
+(ICML), 2026. arXiv:2511.07317. 2, 3
+[52] Renrui Zhang, Dongzhi Jiang, Yichi Zhang, Haokun Lin,
+Ziyu Guo, Pengshuo Qiu, Aojun Zhou, Pan Lu, Kai-Wei
+Chang, Peng Gao, and Hongsheng Li.
+MathVerse: Does
+your multi-modal LLM truly see the diagrams in visual math
+problems?
+In European Conference on Computer Vision,
+2024. 5
+[53] Xintong Zhang, Zhi Gao, Bofei Zhang, Pengxiang Li, Xi-
+aowen Zhang, Yang Liu, Tao Yuan, Yuwei Wu, Yunde Jia,
+Song-Chun Zhu, and Qing Li. Adaptive chain-of-focus rea-
+soning via dynamic visual search and zooming for efficient
+VLMs. arXiv preprint arXiv:2505.15436, 2025. 1
+[54] Yi-Fan Zhang, Xingyu Lu, Shukang Yin, Chaoyou Fu, Wei
+Chen, Xiao Hu, Bin Wen, et al. Thyme: Think beyond im-
+ages. In International Conference on Learning Representa-
+tions, 2026. 5
+[55] Yilun Zhao, Chen Zhao, Linyong Nan, Zhenting Qi, Wen-
+lin Zhang, Xiangru Tang, Boyu Mi, and Dragomir Radev.
+RobuT: A systematic study of table QA robustness against
+human-annotated adversarial perturbations. In Proceedings
+of the 61st Annual Meeting of the Association for Computa-
+tional Linguistics, pages 6064–6081, 2023. 5
+[56] Ziwei Zheng, Minghao Yang, Jack Hong, Chenxiao Zhao,
+Guohai Xu, Le Yang, Chao Shen, and Xing Yu.
+Deep-
+Eyes: Incentivizing “thinking with images” via reinforce-
+ment learning.
+In International Conference on Learning
+Representations (ICLR), 2026. arXiv:2505.14362. 1, 2, 5
+[57] Zetong Zhou, Dongping Chen, Zixian Ma, Zhihan Hu,
+Mingyang Fu, Sinan Wang, Yao Wan, Zhou Zhao, and Ran-
+jay Krishna. Reinforced visual perception with tools. arXiv
+preprint arXiv:2509.01656, 2025. 2
+[58] Jinguo Zhu, Weiyun Wang, Zhe Chen, Zhaoyang Liu, Shen-
+glong Ye, Lixin Gu, Yuchen Duan, et al. InternVL3: Explor-
+ing advanced training and test-time recipes for open-source
+multimodal models. arXiv preprint arXiv:2504.10479, 2025.
+5
+11

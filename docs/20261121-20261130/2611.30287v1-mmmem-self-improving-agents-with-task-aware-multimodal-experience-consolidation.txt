@@ -1,0 +1,1519 @@
+MMMem: Self-Improving Agents with Task-Aware Multimodal Experience
+Consolidation
+Yuxuan Chen1,*
+Changwei Lv2,*
+Yunfei Li3
+Zhongjing Du1
+Kehui Tan1
+Zijun Liao1
+Ruochong Zheng1
+Hao Chen1
+Can Deng4
+Zheni Zeng3
+Chang Liu4
+Jie Chen1,§
+1Peking University
+2Clemson University
+3Nanjing University
+4Tsinghua University
+*Equal contribution
+§Corresponding author
+Abstract
+AI agents accumulate conversations, images, and docu-
+ments through long-term interactions with users. Answering
+later questions often requires connecting evidence across
+these records, yet the resulting understanding is rarely re-
+tained, allowing mistakes to recur on related questions. Ex-
+isting multimodal memory methods largely focus on storing
+and retrieving records, with limited mechanisms for learn-
+ing from completed tasks and consolidating task-specific
+experience. We therefore propose MMMem, a task-aware
+multimodal memory framework that extracts and consoli-
+dates experience from completed tasks through four com-
+plementary strategies. First, source-linked multi-view mem-
+ory organizes original text, images, and rendered pages
+alongside generated scene images that combine clues across
+records for retrieval. Second, source-generated tasks sup-
+port knowledge alignment at two levels: warm-up consol-
+idates source knowledge into task-relevant experiences in
+external memory, while self-training adapts the model’s para-
+metric knowledge to task demands. Third, the same vision-
+language model distills completed tasks into experiences that
+record the task context, conclusion, and supporting source
+links. Finally, task-aware retrieval recalls source views and
+relevant experiences for answering and verification, while
+source-supported reuse guides long-term retention. Across
+three memory benchmarks and two vision-language read-
+ers, MMMem outperforms eight baselines. With Qwen3.5-
+9B, MMMem achieves relative gains of 36.9%, 17.6%, and
+15.2% over the best-performing baselines on LoCoMo, Mem-
+Gallery, and LooGLE v2, respectively. Ablations show con-
+sistent gains from training and memory warm-up, while case
+studies illustrate how individual components work in prac-
+tice.
+1. Introduction
+AI assistants that support users over time accumulate con-
+versations, photographs, and documents across interactions.
+Later requests may depend on information spread across
+these records, requiring the assistant to connect complemen-
+tary cues from different modalities. For example, identifying
+an item in a photograph may require connecting its visual
+appearance with a name mentioned in an earlier conversation.
+The agent must determine which records belong together,
+what they jointly establish, and where each conclusion comes
+from. These connections emerge during task solving, but
+a memory that stores only the original records leaves this
+understanding to be reconstructed for later questions, and
+the agent may repeat the same mistakes on related questions
+(Fig. 1a). Preserving this understanding together with its
+supporting sources would allow completed tasks to improve
+how memory is organized and used.
+The current task determines which evidence to prioritize
+and which earlier conclusions are relevant. An identity ques-
+tion may rely on names in a dialogue, whereas a question
+about appearance may require visual details. An entity label
+stored without its task context and visual grounding can be
+wrongly transferred to another image when questions are
+similar. We therefore use tasks as the organizing unit of mul-
+timodal memory. Each resulting experience records the task
+context, conclusion, and supporting source links, making
+explicit what was learned and which evidence supports it.
+Existing memory methods retrieve relevant context [1,
+12, 24] and organize evolving records [4, 25], while vi-
+sual memory methods [13, 19] and experience-based agents
+[16, 20, 22, 31] extend how histories are represented and
+reused. These approaches offer complementary capabilities;
+the challenge is to coordinate knowledge consolidation in ex-
+ternal memory with parametric adaptation, allowing agents
+to learn from multimodal experience across tasks. MMMem
+combines external memory with model adaptation in a task-
+aware framework, enabling agents to learn from multimodal
+experience and to consolidate, reuse, and retain what they
+1
+arXiv:2611.30287v1  [cs.AI]  23 Nov 2026
+
+
+a) Scattered evidence
+Repeated mistakes
+?
+Task 1
+Q1
+Q2
+Task 2
+Q1
+Q2
+b) MMMem
+Multimodal Memory
+Organize memory
+Self-Improving Agents
+Generate tasks
+Experience
+Consolidation
+Build experience
+Task-Aware Experience Reuse
+Retrieve & reuse
+Task
+Q
+A
+Train
+Warm-up
+Task 4
+Task 3
+Task 2
+Task 1
+Q1
+Task 1
+Q1
+Task 2 · Q2
+Q2
+Edit
+Figure 1. Motivation and overview of MMMem. (a) Without task-level memory, the evidence for a question stays scattered across records,
+and the agent can repeat mistakes on related questions. (b) MMMem organizes multimodal memory, generates tasks for warm-up and
+training, turns solved tasks into experiences, and retrieves and reuses them on later tasks.
+learn as they solve tasks. Section 3 presents the method in
+detail.
+MMMem improves both the organization of multimodal
+knowledge and the agent’s ability to use it (Figs. 1b and 2).
+Its source-linked memory retains original records alongside
+generated scene views that combine clues across records,
+providing complementary representations for task-aware re-
+trieval. Source-generated tasks connect these two forms of
+improvement: warm-up organizes source knowledge into
+retrievable experience, while self-training adapts the model
+to interpret evidence and consolidate experience. Completed
+tasks yield experiences that preserve their conclusions and
+the sources supporting them. Later reuse, when supported
+by the original evidence, guides long-term retention of these
+experiences.
+Experiments on conversational memory, long-document
+question answering, and multimodal understanding [3, 8, 15]
+show that MMMem consistently outperforms the compared
+memory baselines across reader models and memory tasks.
+These results demonstrate the framework’s effectiveness in
+using accumulated multimodal information for retrieval and
+reasoning, supporting its applicability across models and
+tasks. Ablation studies further examine the contributions of
+self-training, task warm-up, experience memory, and gener-
+ated views, and compare MMMem with applying the same
+trained reader to dense retrieval alone.
+Our main contributions are as follows: (1) We pro-
+pose MMMem, a framework for task-aware multimodal
+experience consolidation that turns completed tasks into
+source-linked experiences and guides their retention through
+evidence-supported reuse; (2) We develop complemen-
+tary warm-up and self-training strategies that use source-
+generated tasks to organize source knowledge into reusable
+experience and adapt the model for evidence-based answer-
+ing and experience consolidation; (3) We evaluate MMMem
+across three memory benchmarks and two vision-language
+models, using ablations and case studies to examine how its
+core mechanisms support task performance.
+2. Related Work
+Multimodal Memory.
+Multimodal memory aims to pre-
+serve information across text, images, and document layouts
+for later use. Building on retrieval-augmented generation
+[12], existing methods retrieve document images directly
+[5, 27] or render interaction histories into images to recover
+or emphasize relevant evidence [13, 19]. Beyond representa-
+tion, recent work studies how retrieved evidence is delivered
+to the model, preserving its modality, identity, and timing
+[11] or selecting among textual, visual, and dual-channel
+representations [6]. MMMem links original records and
+2
+
+
+generated views through source identifiers, allowing task-
+relevant evidence to be combined across representations and
+traced back to its sources.
+Memory Editing.
+As interactions accumulate, memory
+systems must update what they retain. Existing methods
+extract and maintain facts from conversations [4] or orga-
+nize memory notes through links that evolve with new in-
+formation [25]. Task execution provides another source of
+memory: verbal reflections and insights can be retained for
+later decisions [20, 31], while execution trajectories can be
+distilled into reusable workflows and reasoning strategies
+[16, 22]. MMMem records multimodal question-answering
+experiences as tasks, conclusions, and supporting source
+links. These experiences are immediately retrievable, while
+later reuse supported by source evidence guides long-term
+retention. The supplementary material compares their mem-
+ory content, retrieval and reading mechanisms, updates, and
+trained components.
+Parametric Memory.
+Parametric memory complements
+external storage by encoding knowledge in model weights
+[17]. Recent approaches consolidate short-term knowledge
+through distillation [2] or incorporate interaction experience
+through online updates and experience distillation [18, 26].
+Others coordinate episodic storage with the gradual consoli-
+dation of recurring patterns into parameters [23]. Parameter
+learning also improves how models use external evidence,
+from deciding when to retrieve and assessing answers [1] to
+identifying relevant information amid distractors [30]. MM-
+Mem trains a shared model for evidence-based answering
+and experience consolidation, connecting parameter learning
+with the use and construction of external memory.
+Self-Improvement.
+The effectiveness of parameter adap-
+tation depends on the training signals available to the model.
+Self-improvement methods construct these signals from gen-
+erated outputs and feedback. Some methods improve solu-
+tions to existing tasks by training on rationales that yield
+correct answers [28] or combining generated samples with
+offline reinforcement learning [7]. In vision-language learn-
+ing, verified programmatic reasoning can provide supervi-
+sion for model training [10]. Another line of work gener-
+ates question-answer pairs from knowledge sources through
+multi-grained self-annotation and iteratively adapts models
+through self-verification [29]. MMMem uses tasks gener-
+ated from source materials for memory warm-up and self-
+training, accumulating external experiences with fixed model
+parameters and training the shared model for answering and
+experience writing on separate training sources.
+3. Method
+MMMem combines complementary views of multimodal
+records with experiences distilled from completed tasks.
+Tasks generated from source material support memory warm-
+up with fixed model parameters and self-training on separate
+training sources. For each question, a vision-language model
+answers using retrieved evidence and relevant experience,
+then writes a new experience in a second call. We describe
+these three components in turn (Fig. 2): multimodal mem-
+ory (Section 3.1), self-improving training (Section 3.2), and
+task-aware online editing (Section 3.3).
+3.1. Multimodal Memory
+MMMem organizes records with persistent source IDs into
+local and cross-record memory nodes (Fig. 2a). Consecutive
+turns within a session form segment nodes, and a session
+node links these segments. Entity nodes collect records shar-
+ing a recurring capitalized name across sessions; a single
+timeline node gathers records containing temporal expres-
+sions within a memory unit. A record therefore belongs to
+one segment and can also contribute to entity or timeline
+nodes. These groupings provide local context and access to
+information distributed across interactions.
+Node contents are exposed through original text and im-
+ages, page images with OCR text, and optional generated
+scenes. Scene generation initially targets entity and timeline
+nodes; later usage can trigger generation for additional nodes.
+The model reads all records associated with the node and
+selects the facts to depict in one scene.
+The selected facts retain explicit source IDs and are sum-
+marized into a scene description for image generation. Fact
+IDs are checked against the node’s records, and a read-back
+check compares the generated image’s people and setting
+with its specification. Generated views retain the provenance
+of the cited facts.
+All image views are indexed for visual retrieval, so a
+match to an original, page, or generated image can retrieve its
+node. The answering model then receives the selected node’s
+text and original images. Citations follow the retained source
+IDs back to the records, preserving the connection between
+the representation used for retrieval and the evidence used
+for answering.
+3.2. Self-Improving Training
+Source-generated tasks address the gap between available
+knowledge and task requirements at two complementary lev-
+els (Fig. 2b). Warm-up aligns external memory with task
+requirements by consolidating source knowledge into retriev-
+able experiences. Self-training provides internal alignment
+by adapting the model’s parametric knowledge for evidence-
+based answering and experience consolidation. Each task
+is constructed from selected memory nodes and includes a
+question, a target answer, and supporting record IDs.
+3
+
+
+(a) Multimodal Memory
+(b) Self-Improving Training
+(c) Task-Aware Online Editing
+Source Memory
+One node
+Text
+Image
+Page
+Blue head
+Orange breast
+Agent organizes
+Source Memory
+Select sources
+Task
+Q1 / A1
+Q2 / A2
+Q3 / A3
+Training
+Warm-up
+Q
+Retrieved evidence
+Source Memory
+Current question
+Answer
++ sources
+Experience Memory
+Staged
+Retained
+Edit
+Write note
+Generate image
+reused
+Generated
+Blue head
+Orange breast
+Text + Image Retrieval
+Rerank+LLM Select
+Candidate pool
+Figure 2. MMMem framework. (a) Each memory node holds text, image, page, and generated views of its source records. (b) Tasks
+generated from the source memory are used to train the reader offline and to warm up the memory. (c) For the current question, text and
+image retrieval followed by reranking selects the evidence. The agent answers with its sources, writes a note, and may generate an image;
+the resulting experience moves from staged to retained after repeated, source-supported reuse.
+The generation prompts cover single-record facts, tem-
+poral and multi-record reasoning, and questions whose an-
+swers are absent from the records. Alongside independent
+questions, related sequences revisit the same fact through
+paraphrases, request different information from the same
+sources, or introduce a nearby unsupported query. This gives
+generated tasks a role in both initial learning and subsequent
+experience reuse.
+Warm-Up.
+Before user queries arrive, MMMem runs
+generated questions through the answering and experience-
+writing procedure in Section 3.3. The model receives the
+generated question, any answer options, and retrieved source
+evidence, then produces its own answer. The model pa-
+rameters remain fixed, while the resulting experiences enter
+the staging area and are immediately retrievable. This cre-
+ates an initial set of task-relevant conclusions and evidence
+associations for later questions.
+Self-Training.
+Offline self-training uses source-generated
+tasks from five benchmark domains, with training units dis-
+joint from evaluation units. The MiniCPM recipe includes
+54 image-based QA examples generated by Qwen3.5-9B.
+Tasks generated from these sources yield two supervision tar-
+gets: answers with supporting evidence, and experience sum-
+maries containing the task context, conclusion, and source
+links. The two objectives train a shared vision-language
+model by updating its LoRA parameters θ [9], with the back-
+bone weights fixed. Answer examples supervise evidence
+use, whereas summary examples supervise the organization
+of task-specific knowledge into reusable experience.
+L(θ) = Lanswer(θ) + Lsummary(θ),
+(1)
+Lk(θ) = −
+X
+(x,y)∈Dk
+|y|
+X
+t=1
+log pθ(yt | x, y<t),
+Here, k ∈{answer, summary} indexes the two example
+sets Dk, x is the input context, and y is the target sequence.
+Loss is computed over target tokens only. During inference,
+answering and experience writing share the trained parame-
+ters, which remain fixed as external memory is updated.
+3.3. Task-Aware Online Editing
+Retrieval and Answering.
+For a task q, MMMem re-
+trieves candidate views through text and visual search and
+reranks them to assemble evidence Vq within the source-
+view budget (Fig. 2c). Retrieved records supply current
+4
+
+
+evidence, while recalled experiences provide prior task in-
+terpretations and conclusions for the model to check against
+that evidence. The shared vision-language model combines
+this evidence with a recalled experience ˜eq and any query
+image to produce the answer,
+ˆc = Rθ(q, Vq, ˜eq).
+(2)
+Experience Consolidation.
+To preserve what was estab-
+lished during answering, a second call to the same model
+writes a structured experience,
+e = (τ, c, L, σ) = Wθ(q, ˆc, Vq),
+(3)
+where τ describes the task, c is the distilled conclusion,
+L contains supporting source links, and σ is the retention
+state, initially staged. The record preserves the relation-
+ship between a task’s conclusion and the particular evidence
+selected to support it. Both Rθ and Wθ use the same fixed pa-
+rameters under different prompts. On its first adoption by a
+later task, an experience may receive a generated image shar-
+ing its task description, conclusion, and source links. This
+derived view accompanies the experience when recalled.
+Experience Recall.
+New experiences are immediately re-
+trievable. For each task, staged experiences are ranked by
+question-text relevance, and the top entry occupies a ded-
+icated slot ˜eq outside the source-view budget. This recall
+route remains active in all settings. Staging makes new expe-
+rience available immediately while leaving its longer-term
+retention to be determined by subsequent use.
+Reuse-Guided Retention.
+An experience is credited as
+adopted when it reaches the reader and the answer cites
+at least one linked record that supports the answer. This
+links retention to continued usefulness on later questions and
+support from the original records. Rephrasings of the same
+question contribute at most two adoptions. Every 8 tasks, or
+when the 32-entry staging area is full, experiences with at
+least two adoptions are retained and indexed with ordinary
+memory nodes. At each check, staged experiences with no
+adoption for 32 tasks expire. Promotion changes only σ,
+preserving the task description, conclusion, and source links.
+4. Experiments
+We evaluate MMMem across three memory benchmarks
+and two vision-language models. The experiments compare
+performance with existing methods and examine the contri-
+butions of self-training, memory organization, and individual
+components (Sections 4.2 and 4.3). Case studies illustrate
+how the mechanisms affect evidence retrieval and experience
+reuse (Section 4.4).
+4.1. Experimental Setup
+Benchmarks.
+We evaluate on held-out subsets of three
+benchmarks.
+LoCoMo [15] tests recall and reasoning
+over multi-session conversations; Mem-Gallery [3] tests
+image–dialogue associations; and LooGLE v2 [8] tests ev-
+idence integration across long documents. Each question
+accesses only its associated dialogue, scenario, or document.
+Evaluation-set statistics are provided in the supplementary
+material.
+Evaluation Metrics.
+We report token F1 on LoCoMo;
+EM, token F1, and BLEU-1 on Mem-Gallery; and the offi-
+cial aggregate score on LooGLE v2, including partial credit
+for version-control questions. Unanswerable Mem-Gallery
+questions expect “Not mentioned.” Failed or malformed
+outputs remain in the evaluation denominator.
+Readers.
+We use Qwen3.5-9B and MiniCPM-V 4.5 (8.7B
+parameters) as reader backbones. Comparisons within each
+reader setting share the same base backbone. MMMem is
+trained separately for each reader.
+Baselines.
+We compare eight baselines in four groups.
+Context baselines include Direct Answer, which uses only
+the question and any query image; Full Context, which sup-
+plies up to 32K history tokens; and Recent Context, which re-
+tains 3K tokens on LoCoMo and 4K on the other benchmarks.
+Dense RAG [12] retrieves history passages through semantic
+matching. Visual memory baselines, OCR-Memory [13] and
+MemOCR [19], provide history as rendered pages. Agent
+memory baselines, Mem0 [4] and A-Mem [25], organize
+history through factual updates and evolving linked notes,
+respectively.
+Prior memory methods incorporate training at different
+stages, including retrieval, reading/writing, and memory
+management, as summarized in the supplementary mate-
+rial. Our ablations compare MMMem with its counterpart
+without self-training and with Dense RAG using the same
+trained reader, separating the contributions of model adapta-
+tion and the memory workflow.
+Memory and Retrieval.
+MMMem uses source-view bud-
+gets of 3,000 tokens on LoCoMo and 4,000 on Mem-
+Gallery and LooGLE v2, with zero-shot reranking by Qwen3-
+Reranker-0.6B. LoCoMo and Mem-Gallery use text and
+visual retrieval; retrieval on LooGLE v2 is predominantly
+text-based. Gallery images are indexed through captions and
+the visual route, while query images support retrieval and are
+supplied to the reader. The top-ranked experience occupies
+a separate slot outside the source budget.
+Baselines do not write evaluation questions or model an-
+swers into memory for subsequent questions. MMMem
+5
+
+
+processes questions in dataset order within each dialogue,
+scenario, or document, accumulating experiences from its
+own answers and cited source records. Experience memory
+resets between units, and each unit begins with unscored
+warm-up tasks generated from its own sources. Model pa-
+rameters remain fixed throughout warm-up and evaluation.
+Experience writing uses no reference answers or scoring
+feedback. Benchmark reference answers, annotated clues,
+and QA tags are excluded from retrieval.
+Self-Training.
+Self-training uses tasks generated from sep-
+arate training units of LoCoMo, Mem-Gallery, LooGLE
+v2, LVBench, and OVO-Bench. These units are disjoint
+from evaluation; LVBench and OVO-Bench contribute train-
+ing data only. Official training-unit question texts guide
+question style and abstention formatting, without their ref-
+erence answers. Evaluation-unit questions and answers are
+excluded from these procedures. The MiniCPM training
+set includes 54 image-based QA examples generated by
+Qwen3.5-9B. Each reader is trained for one epoch using
+attention-projection LoRA adapters and AdamW. Hyper-
+parameters and data-generation details are provided in the
+supplementary material.
+4.2. Main Results
+Overall comparison.
+MMMem achieves the best results
+on all three benchmarks with both readers (Table 1). The
+gains are particularly large on conversational and multi-
+modal memory: with Qwen3.5-9B, MMMem improves
+over A-Mem by 17.75 F1 on LoCoMo and 11.58 F1 on
+Mem-Gallery. MMMem also improves performance with
+MiniCPM-V 4.5, further supporting its effectiveness.
+Comparison with existing methods.
+Dense RAG outper-
+forms Full Context in all six settings. Full Context improves
+over Direct Answer with Qwen3.5-9B but degrades perfor-
+mance with MiniCPM-V 4.5, highlighting the importance
+of selecting evidence the reader can use. The effective-
+ness of memory representations also varies: MemOCR is
+competitive on LoCoMo but trails Dense RAG on the other
+benchmarks, while A-Mem’s ranking changes across readers.
+These patterns motivate coordinating memory organization
+and evidence selection with the reader’s ability to interpret
+the retrieved material.
+Differences across benchmarks.
+Gains are smaller on
+LooGLE v2, where questions require combining evidence
+across long documents within the source-view token bud-
+get. Each document contains about 1.5 scored questions on
+average, giving the reader fewer opportunities to reuse expe-
+rience from earlier answers. Warm-up therefore provides an
+important source of experience before evaluation, consistent
+with its larger effect on LooGLE v2 in the ablation study.
+Effect of self-training.
+The controls in Table 2 show com-
+plementary contributions from self-training and the memory
+workflow. Self-training improves MMMem in all six set-
+tings and also improves Dense RAG when the same adapted
+reader is used. With that reader held fixed, full MMMem
+further outperforms Dense RAG in every setting. These
+comparisons show that parameter adaptation accounts for
+part of the improvement, while the memory workflow sup-
+plies additional gains through the organization and use of
+task-relevant evidence and experience.
+Qwen3.5-9B
+MiniCPM-V 4.5
+LoCoMo [15]
+Mem-Gallery [3]
+LooGLE v2 [8]
+LoCoMo
+Mem-Gallery
+LooGLE v2
+Method
+F1
+EM
+F1
+BLEU-1
+Score
+F1
+EM
+F1
+BLEU-1
+Score
+Direct Answer
+20.97
+12.28 14.30
+13.12
+17.87
+11.80
+16.49 22.21
+20.04
+16.58
+Full Context (32K cap)
+35.48
+33.96 51.51
+46.31
+24.85
+7.66
+3.49
+8.35
+6.74
+10.48
+Recent Context (3K/4K)
+25.72
+12.81 18.42
+16.42
+18.55
+24.66
+24.91 32.15
+29.64
+16.67
+Dense RAG [12]
+45.03
+37.81 55.76
+51.05
+26.01
+43.43
+46.24 64.40
+59.70
+21.97
+OCR-Memory [13]
+33.23
+17.47 23.19
+20.98
+19.43
+30.68
+25.90 37.45
+33.33
+17.75
+MemOCR [19]
+47.48
+36.92 48.97
+45.23
+21.16
+48.09
+35.39 51.06
+45.60
+20.49
+Mem0 [4]
+31.84
+21.59 31.99
+27.49
+19.56
+30.74
+30.20 42.87
+37.74
+18.33
+A-Mem [25]
+48.09
+47.58 65.63
+60.71
+22.05
+23.98
+31.45 47.31
+43.03
+12.05
+Ours
+65.84
+61.56 77.21
+71.65
+29.97
+56.40
+53.23 70.27
+65.23
+24.67
+Table 1. Main evaluation results across three memory benchmarks. We compare MMMem against eight representative baselines
+under shared Qwen3.5-9B and MiniCPM-V 4.5 reader backbones across long-term conversations (LoCoMo), multimodal interactions
+(Mem-Gallery), and long documents (LooGLE v2).
+6
+
+
+Qwen3.5-9B
+MiniCPM-V 4.5
+LoCoMo [15]
+Mem-Gallery [3] LooGLE v2 [8]
+LoCoMo
+Mem-Gallery
+LooGLE v2
+Setting
+F1
+F1
+Score
+F1
+F1
+Score
+Ours
+65.84
+77.21
+29.97
+56.40
+70.27
+24.67
+Only Training
+60.19 (−5.65)
+70.87 (−6.34)
+26.11 (−3.86)
+50.70 (−5.70)
+65.82 (−4.45) 23.45 (−1.22)
+w/o Training
+54.23 (−11.61)
+66.21 (−11.00)
+24.51 (−5.46)
+45.96 (−10.44) 66.11 (−4.16) 23.72 (−0.95)
+w/o Generated views
+64.48 (−1.36)
+74.09 (−3.12)
+—
+53.68 (−2.72)
+69.94 (−0.33)
+—
+w/o Task warm-up
+65.08 (−0.76)
+74.81 (−2.40)
+23.35 (−6.62)
+55.83 (−0.57)
+69.09 (−1.18) 22.54 (−2.13)
+w/o Experience
+64.86 (−0.98)
+75.12 (−2.09)
+24.21 (−5.76)
+54.94 (−1.46)
+70.09 (−0.18) 22.20 (−2.47)
+Table 2. Ablation and trained-reader comparison across three benchmarks. We compare MMMem with component ablations on
+LoCoMo, Mem-Gallery, and LooGLE v2 with both readers. Dashes indicate unreported results.
+4.3. Ablation Study
+Table 2 removes components from the full MMMem. Re-
+moving training causes the largest drop in four of the six
+settings; this variant and Only Training are discussed in
+Sec. 4.2, and we discuss the other three components below.
+Task warm-up (“MMMem” vs. “w/o Task warm-up”). Re-
+moving warm-up lowers all six settings, most on LooGLE
+v2 (6.62 points with Qwen3.5-9B and 2.13 with MiniCPM-
+V 4.5). Warm-up writes experiences before the first scored
+question, which matters most when a unit has few ques-
+tions: with about 1.5 questions per LooGLE v2 document,
+the reader would otherwise often face an empty store. On
+LoCoMo and Mem-Gallery, earlier questions already write
+many experiences, and the drops are smaller (0.57 to 2.40).
+Experience memory (“MMMem” vs. “w/o Experience”).
+Removing experience memory lowers performance in all
+six settings.
+The largest drops occur on LooGLE v2
+with Qwen3.5-9B (5.76 points) and MiniCPM-V 4.5 (2.47
+points); on Mem-Gallery with Qwen3.5-9B, the drop is 2.09
+points. Since warm-up acts by writing experiences, this
+variant also loses warm-up. On LooGLE v2 with Qwen,
+disabling experience memory performs slightly better than
+disabling warm-up alone. Full MMMem outperforms both
+variants, supporting the benefit of the complete experience
+pathway.
+Generated views (“MMMem” vs. “w/o Generated
+views”). For visual retrieval, generated views combine clues
+from multiple records into a shared representation (Sec. 3.1).
+Both readers score higher with these views on LoCoMo and
+Mem-Gallery, supporting their role as an additional entry
+point to distributed source evidence. On the text-centric
+LooGLE v2 benchmark, models tend to skip scene gener-
+ation and retrieve text directly. Overall, training and task
+warm-up contribute in every setting, whereas the size of the
+contributions of experience memory and generated views
+varies across benchmarks and readers.
+4.4. Case Study
+Figure 3 presents three Mem-Gallery cases with MiniCPM-
+V 4.5, tracing how generated views, experience reuse, and
+task warm-up affect retrieval and answering.
+For bird identification, descriptions of the target bird are
+spread across two records. A generated scene combines these
+descriptions into an image for visual matching, moving the
+relevant node from 10th to 2nd. Its source evidence then
+reaches the reader, and the answer changes from “Blue Jay”
+to “Lazuli Bunting.” Scene generation thus makes dispersed
+textual clues accessible through visual retrieval.
+The counting question asks how many Dunlin photos Lin
+Wei shared. Both runs receive the same records and photos,
+including an earlier image. An experience from a previous
+scientific-name question links “Dunlin” to Calidris alpina.
+With this relation available, the reader includes the earlier
+photo and changes the count from five to six. Experience
+helps connect species references within evidence already
+retrieved.
+In the dog-breed case, the source record gives both the
+name “Rocky” and the breed “Sussex Spaniel,” and both
+runs cite it. Without warm-up, the recalled experience comes
+from a name question and supplies “Rocky,” which the reader
+incorrectly returns as the breed. With warm-up, the recalled
+experience concerns a therapy companion and supplies the
+breed cue “Sussex,” leading to “Sussex Spaniel.” This case
+illustrates how the task context in recalled experience can
+guide the reader toward the relevant information in a source.
+Warm-up thus prepares useful task experience in advance,
+helping later questions draw on knowledge relevant to their
+needs.
+5. Limitations
+Experience reuse depends on whether earlier conclusions
+remain applicable as tasks and source information change.
+Future work could extend MMMem with mechanisms for
+revising and retiring experiences, allowing memory to track
+evolving knowledge over longer interactions.
+7
+
+
+The sky-blue head and back …
+the warm orange breast
+perched on a thin vertical twig,
+beak open as if singing
+generated image
+1
+2
+3
+Query
+Visual retrieval rank
+What species is this bird?
+b) Experience
+c) Task warm-up
+How many Dunlin photos did Lin Wei share?
+10
+2
+Answer
+Blue Jay
+Lazuli Bunting
+Recalled experience
+Dunlin
+Calidris alpina
++
+Without experience: 5
+With experience: 6
+common name
+scientific name
+Without warm-up
+With warm-up
+What is the dog’s name?
+Which dog is a therapy 
+companion?
+Pet name
+Dog breed
+“Rocky”
+“Sussex”
+Which type of dog looks like a teddy bear?
+Answer
+Rocky
+Sussex Spaniel
+a) Generated views
+①
+②
+③
+Figure 3. Case studies of MMMem. (a) A generated view combines clues from multiple records for visual retrieval and bird identification.
+(b) A recalled experience links the common and scientific names of a bird in a photo-counting task. (c) The task warm-up example compares
+answers to a dog-breed question with and without warm-up.
+Closer coordination between external consolidation and
+internal parameter adaptation is another direction. Training
+currently omits the dynamic summaries available to the ex-
+perience writer at inference. Incorporating evolving memory
+states into training could better align experience formation
+with subsequent use.
+Experience writing and retention introduce computation
+and storage costs alongside offline training. Selective writ-
+ing, memory compression, and adaptive retrieval budgets
+offer promising directions for balancing answer quality, la-
+tency, and memory use in sustained interactions.
+6. Conclusion
+We introduced MMMem, a task-aware multimodal mem-
+ory framework that combines external experience consoli-
+dation with internal parameter adaptation. External consol-
+idation turns source knowledge and task conclusions into
+reusable experiences, enabling agents to retrieve, reuse, and
+retain task-relevant knowledge. Internal adaptation trains
+a shared model to answer from multimodal evidence and
+distill task experience, aligning its parametric knowledge
+with task demands. Source-generated tasks connect these
+processes through memory warm-up and self-training. Ex-
+periments across three memory benchmarks, supported by
+ablations and case studies, show the benefits of jointly im-
+proving memory organization and the model’s ability to use
+accumulated knowledge.
+Reproducibility statement
+The evaluation settings and self-training procedure are de-
+scribed in Sections 4.1 and 3.2. Reference answers and
+annotated clues are excluded from retrieval, and failed or
+malformed outputs remain in the evaluation denominator.
+LLM Usage Statement
+OpenAI Codex assisted with literature organization, drafting
+and language editing, figure planning, and analysis of exper-
+imental results. The authors are responsible for the content
+of the final manuscript.
+References
+[1] Akari Asai, Zeqiu Wu, Yizhong Wang, Avirup Sil, and Han-
+naneh Hajishirzi. Self-RAG: Learning to retrieve, generate,
+and critique through self-reflection. In International Confer-
+ence on Learning Representations, 2024.
+[2] Ali Behrouz, Farnoosh Hashemi, Adel Javanmard, and Va-
+hab Mirrokni.
+Language models need sleep: Learning
+8
+
+
+to self-modify and consolidate memories. arXiv preprint
+arXiv:2606.03979, 2026.
+[3] Yuanchen Bei, Tianxin Wei, Xuying Ning, Yanjun Zhao, Zhin-
+ing Liu, Xiao Lin, Yada Zhu, Hendrik Hamann, Jingrui He,
+and Hanghang Tong. Mem-Gallery: Benchmarking multi-
+modal long-term conversational memory for MLLM agents.
+arXiv preprint arXiv:2601.03515, 2026.
+[4] Prateek Chhikara, Dev Khant, Saket Aryan, Taranjeet Singh,
+and Deshraj Yadav. Mem0: Building production-ready AI
+agents with scalable long-term memory.
+arXiv preprint
+arXiv:2504.19413, 2025.
+[5] Manuel Faysse, Hugues Sibille, Tony Wu, Bilel Omrani, Gau-
+tier Viaud, Céline Hudelot, and Pierre Colombo. ColPali:
+Efficient document retrieval with vision language models. In
+International Conference on Learning Representations, 2025.
+[6] Xian Gao, Jinpeng Wang, Jiacheng Ruan, Guangyu Cao, Ting
+Liu, and Yuzhuo Fu. MEMO: Multimodal evidence memory
+organization for long-horizon LLM agents. arXiv preprint
+arXiv:2609.07471, 2026.
+[7] Caglar Gulcehre, Tom Le Paine, Srivatsan Srinivasan, Ksenia
+Konyushkova, Lotte Weerts, Abhishek Sharma, Aditya Sid-
+dhant, Alex Ahern, Miaosen Wang, Chenjie Gu, Wolfgang
+Macherey, Arnaud Doucet, Orhan Firat, and Nando de Fre-
+itas. Reinforced self-training (ReST) for language modeling.
+arXiv preprint arXiv:2308.08998, 2023.
+[8] Ziyuan He, Yuxuan Wang, Jiaqi Li, Kexin Liang, and Muhan
+Zhang. LooGLE v2: Are LLMs ready for real world long
+dependency challenges? In Advances in Neural Information
+Processing Systems, Datasets and Benchmarks Track, 2025.
+[9] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In
+International Conference on Learning Representations, 2022.
+[10] Yushi Hu, Otilia Stretcu, Chun-Ta Lu, Krishnamurthy
+Viswanathan, Kenji Hata, Enming Luo, Ranjay Krishna, and
+Ariel Fuxman. Visual program distillation: Distilling tools
+and programmatic reasoning into vision-language models.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2024.
+[11] Yuhang Jiang, Qingwei Liao, Kaize Yin, Xingling Liu, Luca
+Cuomo, and Silvio Bacci. Retrieved but not delivered: Multi-
+modal memory delivery for long-term agents. arXiv preprint
+arXiv:2609.32590, 2026.
+[12] Patrick Lewis, Ethan Perez, Aleksandra Piktus, Fabio Petroni,
+Vladimir Karpukhin, Naman Goyal, Heinrich Küttler, Mike
+Lewis, Wen-tau Yih, Tim Rocktäschel, Sebastian Riedel, and
+Douwe Kiela. Retrieval-augmented generation for knowledge-
+intensive NLP tasks. In Advances in Neural Information
+Processing Systems, 2020.
+[13] Jinze Li, Yang Zhang, Xin Yang, Jiayi Qu, Jinfeng Xu, Shuo
+Yang, Junhua Ding, and Edith Cheuk-Han Ngai.
+OCR-
+Memory: Optical context retrieval for long-horizon agent
+memory. arXiv preprint arXiv:2604.26622, 2026.
+[14] Yifei Li, Junbo Niu, Ziyang Miao, Chunjiang Ge, Yuanhang
+Zhou, Qihao He, Xiaoyi Dong, Haodong Duan, Shuangrui
+Ding, Rui Qian, Pan Zhang, Yuhang Zang, Yuhang Cao, Con-
+ghui He, and Jiaqi Wang. OVO-Bench: How far is your
+Video-LLMs from real-world online video understanding?
+arXiv preprint arXiv:2501.05510, 2025.
+[15] Adyasha Maharana, Dong-Ho Lee, Sergey Tulyakov, Mohit
+Bansal, Francesco Barbieri, and Yuwei Fang. Evaluating
+very long-term conversational memory of LLM agents. In
+Proceedings of the 62nd Annual Meeting of the Association
+for Computational Linguistics, pages 13851–13870, 2024.
+[16] Siru Ouyang, Jun Yan, I-Hung Hsu, Yanfei Chen, Ke Jiang,
+Zifeng Wang, Rujun Han, Long T. Le, Samira Daruki, Xi-
+angru Tang, Vishy Tirumalashetty, George Lee, Mahsan Ro-
+fouei, Hangfei Lin, Jiawei Han, Chen-Yu Lee, and Tomas
+Pfister. ReasoningBank: Scaling agent self-evolving with
+reasoning memory. In International Conference on Learning
+Representations, 2026.
+[17] Fabio Petroni, Tim Rocktäschel, Sebastian Riedel, Patrick
+Lewis, Anton Bakhtin, Yuxiang Wu, and Alexander Miller.
+Language models as knowledge bases? In Proceedings of
+the 2019 Conference on Empirical Methods in Natural Lan-
+guage Processing and the 9th International Joint Conference
+on Natural Language Processing (EMNLP-IJCNLP), pages
+2463–2473, 2019.
+[18] Tao Ren, Weiyao Luo, Hui Yang, Rongzhi Zhu, Xiang Huang,
+Yuchuan Wu, Bingxue Chou, Jieping Ye, Jiafeng Liang, Yong-
+bin Li, and Yijie Peng. Scaling self-evolving agents via para-
+metric memory. arXiv preprint arXiv:2606.04536, 2026.
+[19] Yaorui Shi, Shugui Liu, Yu Yang, Wenyu Mao, Yuxin Chen,
+Qi Gu, Hui Su, Xunliang Cai, Xiang Wang, and An Zhang.
+MemOCR: Layout-aware visual memory for efficient long-
+horizon reasoning. arXiv preprint arXiv:2601.21468, 2026.
+[20] Noah Shinn, Federico Cassano, Edward Berman, Ashwin
+Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflex-
+ion: Language agents with verbal reinforcement learning. In
+Advances in Neural Information Processing Systems, 2023.
+[21] Weihan Wang, Zehai He, Wenyi Hong, Yean Cheng, Xi-
+aohan Zhang, Ji Qi, Xiaotao Gu, Shiyu Huang, Bin Xu,
+Yuxiao Dong, Ming Ding, and Jie Tang. LVBench: An ex-
+treme long video understanding benchmark. arXiv preprint
+arXiv:2406.08035, 2024.
+[22] Zora Zhiruo Wang, Jiayuan Mao, Daniel Fried, and Gra-
+ham Neubig.
+Agent workflow memory.
+arXiv preprint
+arXiv:2409.07429, 2024.
+[23] Siyu Xia, Chenheng Zhang, Yanting Wu, Haoxuan Li, Jiajun
+Chai, Xiaohan Wang, Guojun Yin, Wei Lin, Zhouchen Lin,
+Haifeng Zhang, and Jun Wang. UniMem: Complementary
+episodic-to-parametric memory for boundary-agnostic task
+streams. arXiv preprint arXiv:2607.26017, 2026.
+[24] Fangyuan Xu, Weijia Shi, and Eunsol Choi. RECOMP: Im-
+proving retrieval-augmented LMs with compression and selec-
+tive augmentation. In International Conference on Learning
+Representations, 2024.
+[25] Wujiang Xu, Zujie Liang, Kai Mei, Hang Gao, Juntao Tan,
+and Yongfeng Zhang. A-Mem: Agentic memory for LLM
+agents. In Advances in Neural Information Processing Sys-
+tems, 2025.
+[26] Tianzhu Ye, Li Dong, Qingxiu Dong, Xun Wu, Shaohan
+Huang, and Furu Wei. Online experiential learning for lan-
+guage models. arXiv preprint arXiv:2603.16856, 2026.
+9
+
+
+[27] Shi Yu, Chaoyue Tang, Bokai Xu, Junbo Cui, Junhao Ran,
+Yukun Yan, Zhenghao Liu, Shuo Wang, Xu Han, Zhiyuan
+Liu, and Maosong Sun. VisRAG: Vision-based retrieval-
+augmented generation on multi-modality documents. In In-
+ternational Conference on Learning Representations, 2025.
+[28] Eric Zelikman, Yuhuai Wu, Jesse Mu, and Noah Goodman.
+STaR: Bootstrapping reasoning with reasoning. In Advances
+in Neural Information Processing Systems, pages 15476–
+15488, 2022.
+[29] Zheni Zeng, Yuxuan Chen, Shi Yu, Ruobing Wang, Yukun
+Yan, Zhenghao Liu, Shuo Wang, Xu Han, Zhiyuan Liu, and
+Maosong Sun. KBAlign: Efficient self adaptation on specific
+textual knowledge bases.
+In Findings of the Association
+for Computational Linguistics: EMNLP 2025, pages 13519–
+13532, 2025.
+[30] Tianjun Zhang, Shishir G. Patil, Naman Jain, Sheng Shen,
+Matei Zaharia, Ion Stoica, and Joseph E. Gonzalez. RAFT:
+Adapting language model to domain specific RAG. arXiv
+preprint arXiv:2403.10131, 2024.
+[31] Andrew Zhao, Daniel Huang, Quentin Xu, Matthieu Lin,
+Yong-Jin Liu, and Gao Huang.
+ExpeL: LLM agents are
+experiential learners. In Proceedings of the AAAI Conference
+on Artificial Intelligence, 2024.
+10
+
+
+Appendix
+A. Evaluation Protocol
+A.1. Evaluation Units and Scoring
+Table 3 gives the held-out evaluation subsets, source-view
+budgets, and eligible training pools. A source unit is a com-
+plete dialogue in LoCoMo, a scenario in Mem-Gallery, and a
+document in LooGLE v2. A question can draw on the history
+of its associated unit, including earlier sessions of the same
+dialogue or scenario. Reference answers, annotated clue
+spans, and QA tags are excluded from the retrieval index.
+Benchmark
+Eval. units
+Questions
+Tokens
+Train units
+LoCoMo [15]
+6
+1,178
+3,000
+2
+Mem-Gallery [3]
+12
+1,116
+4,000
+4
+LooGLE v2 [8]
+766
+1,164
+4,000
+358
+LVBench [21]
+—
+—
+—
+10
+OVO-Bench [14]
+—
+—
+—
+138
+Total training pool
+512
+Table 3. Evaluation subsets and training source pools. Tokens
+are the per-question source-view budget for MMMem. Train units
+count eligible sources before task sampling. Video sources from
+LVBench and OVO-Bench contribute to training.
+We report token F1 on LoCoMo and exact match, token
+F1, and BLEU-1 on Mem-Gallery. Mem-Gallery uses Not
+mentioned. as the reference response for unanswerable ques-
+tions. LooGLE v2 uses its official aggregate score, including
+partial credit for version-control questions. The denominator
+includes failed and malformed responses.
+A.2. Baseline Implementations
+Any baseline memory shared across scored questions is built
+from the unit’s source history. Memory created for an indi-
+vidual question is used only for that question.
+Context and dense retrieval.
+Direct Answer uses the ques-
+tion and any accompanying query image. Full Context sup-
+plies up to 32K history tokens. Recent Context supplies the
+most recent 3K history tokens on LoCoMo and 4K on Mem-
+Gallery and LooGLE v2. Dense RAG retrieves historical
+passages from a segment index by semantic similarity.
+Visual memory.
+OCR-Memory selects historical material
+from rendered memory pages for the current question. Mem-
+OCR starts with an empty draft, writes a memory from the
+eight highest-ranked history passages, and renders the draft
+as an image for the reader.
+Agent memory.
+Mem0 builds a fact store from the histori-
+cal sessions before evaluation. On LoCoMo, it maintains a
+separate store for each of the two speakers. At evaluation it
+searches the stored facts for each question. A-Mem adds the
+historical turns as linked notes during construction and uses
+keywords from the current question to retrieve notes for the
+reader.
+A.3. Settings for the Ablation Study
+Parameter adaptation.
+Only Training is Dense RAG with
+the same adapted answering checkpoint as full MMMem. It
+uses segment retrieval without the MMMem warm-up and
+experience workflow. The comparison with Dense RAG
+measures the effect of adaptation within the same retrieval
+setup. The comparison with full MMMem holds the adapted
+answering checkpoint fixed. w/o Training uses the original
+backbone in the MMMem workflow. Full MMMem and
+this variant use the same warm-up questions within each
+backbone setting.
+Memory components.
+w/o Generated views removes the
+generated scenes from the source memory while retaining
+the other view types. The results for this variant on LooGLE
+v2 are unreported. w/o Task warm-up starts scored evaluation
+with an empty experience store and accumulates experience
+as questions are answered. w/o Experience disables the ex-
+perience store and its write, recall, and retention operations,
+including the warm-up that populates it.
+B. MMMem Implementation
+B.1. Multimodal Memory Construction
+Source nodes.
+The memory assigns a persistent ID to each
+source record. Within a session, consecutive turns are packed
+into segments of up to six turns and 400 tokens. A final
+segment of fewer than three turns is merged into the previous
+segment when the result fits those limits. A turn longer than
+the token limit forms a segment of its own. Each session
+node points to its segments. Entity nodes group records
+with a shared capitalized name appearing at least twice, with
+speaker names and sentence-initial tokens excluded from
+name extraction. One timeline node per unit groups records
+containing temporal expressions.
+Scene views.
+Entity and timeline nodes are eligible for
+scene generation at construction. A node used by three tasks
+can also become eligible, including a segment node. Scene
+generation is capped at 48 views per unit. The specification
+prompt in Section C.1 receives all source records in the
+selected node and selects facts and their record IDs for one
+scene. We keep facts whose IDs belong to the node. Qwen-
+Image renders the scene description, and a vision-language
+check compares the number and genders of people and the
+setting with the specification. A failed specification or image
+11
+
+
+check is retried once. The accepted view retains the source
+IDs of the depicted facts.
+B.2. Self-Improving Training
+Task generation.
+The generator writes questions, target
+answers, and supporting record IDs from the supplied source
+records. The templates in Section C.2 cover free-answer and
+multiple-choice questions, including related sequences that
+revisit a fact or ask for new information from the same source.
+For basic QA generation, the prefix contains six official
+question texts sampled from the same domain’s training pool
+as style examples. The pool can include questions from
+the training unit being processed. Generation relies on the
+prompt to elicit new wording. Image-based QA is generated
+directly from the source records.
+Warm-up as external experience consolidation.
+Before
+the first scored question, MMMem initializes an experience
+store for the evaluation unit and generates unscored tasks
+from its source material. The style examples come from the
+separate training pool. For each warm-up task, the reader
+takes the generated question, any options, and retrieved ev-
+idence. A second call consolidates the reader’s prediction
+and source evidence into an experience available to scored
+questions. Task generation and these per-task answering and
+writing calls are part of the test-time workload.
+Warm-up question overlap.
+We compare warm-up and
+scored question texts within each unit after Unicode NFKC
+normalization, case folding, and whitespace collapse. On
+LoCoMo, 2 of 887 Qwen warm-up questions and 10 of
+843 MiniCPM warm-up questions have exact matches.
+Both readers have zero exact matches on Mem-Gallery
+and LooGLE v2. Excluding the matched scored questions
+changes LoCoMo F1 from 65.84 to 65.82 for Qwen and
+from 56.40 to 56.27 for MiniCPM.
+Self-training as parameter adaptation.
+Offline supervi-
+sion is generated from training units disjoint from evaluation.
+The targets teach the model to answer with source IDs and
+to summarize a completed task as a conclusion linked to
+supporting records. Official training questions contribute
+style and abstention-format examples. For example, calibra-
+tion assigns Not mentioned. on a subset of Mem-Gallery
+training examples and Unable to answer on a subset of OVO-
+Bench examples. The generator supplies the target answers,
+while official reference answers are reserved for evaluation.
+MiniCPM’s training includes 54 image-based QA examples
+generated by Qwen3.5-9B.
+Optimization.
+Each backbone is adapted separately. We
+apply LoRA to the language model’s query, key, value,
+and output attention projections with rank 16, α = 32,
+and dropout 0.05. We train for one epoch using AdamW
+at a learning rate of 10−4, with a microbatch of one and
+eight gradient accumulation steps. Loss is computed on
+target tokens. The Qwen and MiniCPM checkpoints used
+for the main experiments are JFIXQ_train_ids and
+JFIXM_train_teacher, respectively.
+B.3. Task-Aware Online Editing
+Source retrieval and reader inputs.
+LoCoMo and Mem-
+Gallery use text and visual retrieval, while retrieval on
+LooGLE v2 is predominantly text-based. In Mem-Gallery,
+historical images are indexed by both their captions and their
+visual representations. A query image contributes to rank
+fusion and is supplied to the reader. We rerank candidates
+with the pretrained Qwen3-Reranker-0.6B cross-encoder in a
+zero-shot setting and select source evidence within the token
+budget in Table 3. A match to a generated scene recovers
+the corresponding node’s source text and original images. A
+separate slot supplies the top-ranked staged experience by
+question-text relevance.
+Scored questions and experience writing.
+After warm-
+up, MMMem answers scored questions in dataset order using
+fixed reader and writer parameters. The answering call re-
+ceives the current task, retrieved evidence, and any recalled
+experience. The experience-writing call uses the model’s
+own answer and the source records it cited. Each new ex-
+perience stores the task context, conclusion, and supporting
+record IDs and becomes available to subsequent questions
+in the same unit. Benchmark reference answers and scoring
+feedback are kept separate from the reader and writer. Sec-
+tion C.3 gives the reader prompts, and Section C.4 gives the
+summary prompt.
+Reuse within an evaluation unit.
+An experience receives
+adoption credit when it reaches the reader and the answer
+cites a linked record that supports it. Its first adoption can
+trigger an associated image. Rephrasings of a question con-
+tribute up to two adoptions. The system checks the 32-entry
+staging area every eight tasks or when it fills. It promotes
+experiences with at least two adoptions into the source index
+and expires staged entries that go 32 tasks without adop-
+tion. At the next dialogue, scenario, or document, the system
+initializes a fresh experience store.
+12
+
+
+C. Prompts
+C.1. Scene-View Generation
+The returned scene string is passed directly to Qwen-
+Image. The image check extracts visible attributes for com-
+parison with the specification.
+Scene specification
+You design one illustration that helps
+someone recall a memory. Read the records and
+return JSON with keys: facts (list of {text,
+source_id}; only facts stated in the
+records), entities (list of names), scene
+(one sentence describing a single picture of
+the most memorable content: who, doing what,
+where; no dates, no numbers, no invented
+details), people (integer number of people in
+the picture), genders (list with one entry
+per person, each 'man', 'woman' or 'unknown',
+inferred only from the records, e.g. pronouns
+or names used), setting (one or two words,
+e.g. 'dance studio', 'beach'). The scene must
+describe people by gender (e.g. 'a man'),
+never by name alone. Return JSON only.
+Records:
+{records}
+Image check
+Look at the image and report only what is
+visible, as JSON: {"people": <integer count
+of people>, "genders": ["man" | "woman" |
+"unknown", one per person], "setting": "<one
+or two words for the place>", "objects":
+["<up to 6 main objects>"]}. Return JSON only.
+C.2. Synthetic QA Generation
+The templates use {note} to describe attached photos or
+video keyframes when applicable.
+Few-shot prefix
+Here are real questions users asked about
+other material of this kind. Match their
+style, difficulty and mix of question types,
+but write new questions about the records
+below; never copy these:
+{examples}
+Independent free-answer questions
+{note}Below are conversation records, each
+starting with [id] speaker (date). Write {n}
+question-answer pairs a person could later
+ask about this conversation. Mix these types:
+single_hop (one fact), temporal (when
+something happened; answer with an absolute
+date or month), multi_hop (needs two
+records), no_information (plausible question
+the records do NOT answer; answer exactly 'No
+information available' and give a wrong but
+plausible alternative). Answers must be
+short. Return JSON: [{"type": str,
+"question": str, "answer": str, "evidence":
+[ids], "distractor": str (only for
+no_information)}]. Return JSON only.
+Records:
+{records}
+Independent multiple-choice questions
+{note}Below are records, each starting with
+[id]. Write {n} multiple-choice questions a
+person could later ask about this material.
+Each question has exactly four options;
+exactly one is correct and the other three
+are plausible but contradicted or unsupported
+by the records. Mix: detail (one fact),
+order/time, count or comparison, reason.
+Return JSON: [{"type": str, "question": str,
+"options": [4 strings], "answer_index": 0-3,
+"evidence": [ids]}]. Return JSON only.
+Records:
+{records}
+Free-answer task sequence
+{note}Below are conversation records, each
+starting with [id] speaker (date). Write one
+related task sequence of four questions a
+user might ask at different times about the
+SAME records:
+1. fact: one fact; 2. paraphrase: the same
+fact asked differently; 3. other_need: a
+different fact or a comparison from these
+records; 4. near_miss: like question 1 but
+with a different person or date so the
+records do NOT answer it (answer exactly 'No
+information available' and give a plausible
+wrong alternative as distractor).
+Return JSON: [{"step":
+"fact"|"paraphrase"|"other_need"|"near_miss",
+"question": str, "answer": str, "evidence":
+[ids], "distractor": str (near_miss only)}].
+Return JSON only.
+Records:
+{records}
+13
+
+
+Multiple-choice task sequence
+{note}Below are records, each starting with
+[id]. Write one related sequence of three
+multiple-choice questions about the SAME
+records: 1. fact; 2. paraphrase of the same
+fact with reordered options; 3. other_need: a
+different fact, order or count from these
+records. Four options each, one correct.
+Return JSON: [{"step":
+"fact"|"paraphrase"|"other_need", "question":
+str, "options": [4 strings], "answer_index":
+0-3, "evidence": [ids]}]. Return JSON only.
+Records:
+{records}
+C.3. Reader
+Braced fields are filled at runtime. The option instruction,
+task constraints, and query-image note are included when
+applicable. The query image is the first image attachment
+when present. Retrieved text and any recalled experience
+appear under Memory.
+Grounded answering
+Answer the question using only the memory
+below. Each record starts with [id] speaker
+(date). Memory notes marked 'unverified' are
+your own earlier answers; trust the records
+over them.
+Reply in exactly this format:
+Answer: <short answer>
+Evidence: <comma-separated record ids you
+used>
+If the memory does not contain enough
+information, reply instead:
+Answer: insufficient
+Need: <what to look up next>
+{option_instruction}
+{task_constraints}
+Question: {public_query}
+{query_image_note}
+Memory:
+{memory}
+Option instruction
+The question lists options (a), (b), ...:
+answer with the text of exactly one option.
+Query-image note
+(The first image is the picture shown with
+the question.)
+For scored LooGLE v2 questions, we fill the benchmark-
+provided instruction with the retrieved context, options, and
+question, then append the suffix below. For LooGLE v2
+warm-up, we use the context template below with the same
+suffix.
+LooGLE v2 warm-up template
+Answer the question using only the context.
+Context:
+{context}
+{options}Question: {question}
+LooGLE v2 answer suffix
+Do not explain. Your entire response must be
+one line beginning exactly `The correct answer
+is ` followed only by the final answer
+requested above.
+C.4. Experience Writing
+The writer produces the source-cited summary. The run-
+ner stores it with the task description and the linked source
+records.
+Experience summary
+You just answered a question from memory. In
+at most two sentences, summarise what the
+memory says that answers it (or that it says
+nothing about it), citing record ids in
+brackets. Do not add facts that are not in
+the records.
+Question: {question}
+Your answer: {answer}
+Records you read:
+{records}
+Summary:
+14
+
+
+D. Comparison with Related Memory Methods
+Table 4 compares the original methods by the memory they keep, how they retrieve and update it, and the components they
+train. Section A.2 describes how we run the baselines in our experiments.
+Method
+Memory content
+Retrieval / reading
+Memory updates
+Trained component
+Mem0 [4]
+Extracted facts
+Text search
+Add, revise, or delete facts
+–
+A-Mem [25]
+Linked text notes
+Text search
+Link and revise notes
+–
+OCR-Memory [13]
+Rendered pages linked to
+source text
+Visual search
+Refresh recalled content at
+higher resolution
+Retriever
+MemOCR [19]
+Rewritten memory pages
+Page reading
+Rewrite pages within a budget
+Reader/writer
+DeliverMem [11]
+Text and original images
+Text and visual
+search
+Keep records with identifiers
+and time information
+–
+MEMO [6]
+Source-linked evidence
+Text search
+Select and format evidence for
+each query
+Extractor, manager
+Reflexion [20]
+Task reflections
+Recent reflections
+Keep reflections in a bounded
+window
+–
+ExpeL [31]
+Trajectories and task
+insights
+Text search
+Edit and vote on insights
+–
+AWM [22]
+Reusable workflows
+Workflows in the
+prompt
+Add induced workflows
+–
+ReasoningBank [16]
+Trajectories and task
+insights
+Text search
+Add task-derived memory
+entries
+–
+MMMem
+Text, images, generated
+scenes, and task
+experiences
+Text and visual
+search
+Write experiences; retain them
+through source-supported reuse
+Reader/writer†
+Table 4. Comparison with related memory methods. Trained components refer to additional parameter training reported by the original
+methods; – indicates none reported. †MiniCPM training includes 54 image-QA examples generated by Qwen3.5-9B.
+15
