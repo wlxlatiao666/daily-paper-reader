@@ -1,9 +1,11 @@
 """Build a compact WeChat digest from newly listed public arXiv papers."""
 import argparse
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html.parser import HTMLParser
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -290,6 +292,26 @@ def image_fingerprint(url):
     return sha256(data).hexdigest()
 
 
+def model_image_url(url):
+    """Keep image analysis independent of DeepSeek's external URL fetcher."""
+    try:
+        from PIL import Image
+        req = Request(url, headers={"User-Agent": "DailyPaperReader/1.0", "Accept": "image/*"})
+        with build_opener(NoRedirect).open(req, timeout=5) as response:
+            data = response.read(3_000_001)
+        if len(data) > 3_000_000:
+            return url
+        with Image.open(BytesIO(data)) as img:
+            if img.width * img.height > 24_000_000:
+                return url
+            img.thumbnail((960, 960))
+            buffer = BytesIO()
+            img.convert("RGB").save(buffer, format="JPEG", quality=84)
+        return "data:image/jpeg;base64," + b64encode(buffer.getvalue()).decode("ascii")
+    except (OSError, ImportError, ValueError):
+        return url
+
+
 PDF_FIGURE_START = re.compile(r"^\s*(?:Figure|Fig\.)\s*(\d+)\s*[:.]", re.I)
 PDF_METHOD_HINT = re.compile(r"\b(?:pipeline|workflow|architecture|overview|schematic|framework|illustration|mechanism|method)\b", re.I)
 
@@ -383,7 +405,11 @@ def call_deepseek(settings, source, figures, vision):
     content = json.dumps(source, ensure_ascii=False)
     if vision:
         parts = [{"type": "text", "text": content}]
-        for idx, (_, url) in enumerate(figures[:MAX_VISION_FIGURES], 1):
+        candidates = [url for _, url in figures[:MAX_VISION_FIGURES]]
+        if official:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                candidates = list(pool.map(model_image_url, candidates))
+        for idx, url in enumerate(candidates, 1):
             parts.extend([{"type": "text", "text": f"候选图 {idx}"},
                           {"type": "image_url", "image_url": {"url": url}}])
         content = parts
@@ -441,7 +467,7 @@ def enrich_paper(paper, docs, commit, online, settings):
         brief = call_deepseek(settings, source, [], False)
     if not valid(brief):
         print(f"DeepSeek 概括不可用：{paper['id']}", file=sys.stderr)
-        return {}, []
+        return {"pdf_figure": pdf_figure_location(paper["version"])} if online else {}, []
     selected = []
     used = set()
     choices = brief.get("figures")
@@ -469,6 +495,9 @@ def enrich_paper(paper, docs, commit, online, settings):
             selected = [(safe[1], "原图注标为方法或框架概览，可先看各模块的连接，再对照上面的方法说明。")]
     if not selected and online:
         brief["pdf_figure"] = pdf_figure_location(paper["version"])
+    if online:
+        print(f"配图来源检查 {paper['id']}：通过 {len(figures)} 张，"
+              f"视觉调用 {'通过' if visual else '未通过或未调用'}，选入 {len(selected)} 张。", file=sys.stderr)
     return brief, selected
 
 
@@ -516,7 +545,7 @@ def make_digest(before, after, profiles, docs=Path("docs"), commit="", online=Fa
             score = paper["topics"][tag][0]
             lines = [f"### {paper_no:02d} · {title}",
                      f"[arXiv 原文 ↗]({link}) · [论文 PDF（含原图） ↗]({pdf_link}) · 相关度 **{score:g} 分**"]
-            if brief:
+            if brief.get("problem"):
                 lines.extend("**" + label + "：** " + one_line(brief[key], limit)
                              for key, label, limit in (("problem", "问题", 200), ("idea", "核心思想", 240),
                                                        ("method", "方法怎么做", 500), ("result", "结果", 250)))
