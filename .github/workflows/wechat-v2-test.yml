@@ -1,0 +1,49 @@
+name: One-time WeChat digest v2 test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-v2-test.yml']
+permissions:
+  contents: read
+jobs:
+  example:
+    if: github.event.created == false && contains(github.event.head_commit.message, 'Send one v2 WeChat digest test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+      SUMMARY_BASE_URL: ${{ secrets.SUMMARY_BASE_URL }}
+      SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML
+      - name: Render saved papers with live DeepSeek, then send once
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import yaml
+          import dpr_wechat_digest as d
+          sidebar = d.Sidebar(Path('docs/_sidebar.md').read_text(encoding='utf-8')).papers
+          config = yaml.safe_load(Path('config.yaml').read_text(encoding='utf-8'))
+          profiles = [p for p in config['subscriptions']['intent_profiles'] if p.get('enabled', True) and p.get('tag')]
+          commit = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          body = d.make_digest({}, sidebar, profiles, commit=commit, online=True)
+          lines = body.splitlines()
+          groups = sum(x.startswith('## ') for x in lines)
+          papers = sum(x.startswith('### ') for x in lines)
+          summaries = sum(x.startswith('**问题：** ') for x in lines)
+          figures = sum(x.startswith('![论文配图]') for x in lines)
+          print(f'VERIFIED groups={groups} papers={papers} deepseek_briefs={summaries} figures={figures}',flush=True)
+          if (groups, papers) != (3, 9) or summaries == 0:
+              raise SystemExit('Test not sent because the intended fixture or live model output is unavailable.')
+          d.send('论文日报 · 新版微信测试', '本条为新版排版与选图测试，使用已入选论文。\n\n' + body)
+          PY
