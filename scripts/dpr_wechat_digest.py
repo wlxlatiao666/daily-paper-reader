@@ -290,6 +290,41 @@ def image_fingerprint(url):
     return sha256(data).hexdigest()
 
 
+PDF_FIGURE_START = re.compile(r"^\s*(?:Figure|Fig\.)\s*(\d+)\s*[:.]", re.I)
+PDF_METHOD_HINT = re.compile(r"\b(?:pipeline|workflow|architecture|overview|schematic|framework|illustration|mechanism|method)\b", re.I)
+
+
+def pdf_figure_location(version):
+    """Find a real, captioned method figure without republishing PDF pages."""
+    try:
+        import fitz
+    except ImportError:
+        return None
+    url = "https://arxiv.org/pdf/" + quote(version, safe="/.")
+    try:
+        req = Request(url, headers={"User-Agent": "DailyPaperReader/1.0", "Accept": "application/pdf"})
+        with build_opener(NoRedirect).open(req, timeout=8) as response:
+            data = response.read(20_000_001)
+        if len(data) > 20_000_000 or not data.startswith(b"%PDF-"):
+            return None
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            candidates = []
+            for page in range(min(len(doc), 24)):
+                for block in doc[page].get_text("blocks"):
+                    if len(block) < 7 or block[6] != 0:
+                        continue
+                    caption = " ".join(str(block[4]).split())[:400]
+                    match = PDF_FIGURE_START.match(caption)
+                    if match and PDF_METHOD_HINT.search(caption) and not NON_MAIN.search(caption):
+                        candidates.append((not bool(OVERVIEW.search(caption)), int(match[1]), page + 1))
+        if candidates:
+            _, figure, page = min(candidates)
+            return figure, page
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def original_abstract(paper, online):
     detail = paper["detail"]
     value = str(detail.get("abstract_en") or "").strip()
@@ -432,6 +467,8 @@ def enrich_paper(paper, docs, commit, online, settings):
                      if OVERVIEW.search(caption) and not NON_MAIN.search(caption)), None)
         if safe:
             selected = [(safe[1], "原图注标为方法或框架概览，可先看各模块的连接，再对照上面的方法说明。")]
+    if not selected and online:
+        brief["pdf_figure"] = pdf_figure_location(paper["version"])
     return brief, selected
 
 
@@ -465,7 +502,8 @@ def make_digest(before, after, profiles, docs=Path("docs"), commit="", online=Fa
     if online:
         distribution = [len(figures) for _, figures in prepared.values()]
         print(f"日报配图检查：{count} 篇，0 图 {distribution.count(0)} 篇，"
-              f"1 图 {distribution.count(1)} 篇，2 图 {distribution.count(2)} 篇。", file=sys.stderr)
+              f"1 图 {distribution.count(1)} 篇，2 图 {distribution.count(2)} 篇，"
+              f"PDF 图页 {sum(bool(b.get('pdf_figure')) for b, _ in prepared.values())} 篇。", file=sys.stderr)
     sections = [f"**本期速览** · {len(groups)} 个方向 / {count} 篇"]
     for group_no, (tag, heading, papers) in enumerate(groups, 1):
         cards = []
@@ -486,6 +524,9 @@ def make_digest(before, after, profiles, docs=Path("docs"), commit="", online=Fa
                 lines.append("**已有中文摘要（备用）：** " + one_line(trim_summary(summary), 260))
             else:
                 lines.append("**中文概括暂不可用。**")
+            if (pdf_figure := brief.get("pdf_figure")) and not figures:
+                figure_no, page_no = pdf_figure
+                lines.append(f"[在 PDF 查看方法图 {figure_no}（第 {page_no} 页） ↗]({pdf_link}#page={page_no})")
             for number, (image, note) in enumerate(figures, 1):
                 lines.extend([f"![论文配图 {number}]({image})", f"*配图 {number} · 读图提示：{one_line(note, 150)}*",
                               f"[图片加载不出？点这里打开原图 {number} ↗]({image})"])
