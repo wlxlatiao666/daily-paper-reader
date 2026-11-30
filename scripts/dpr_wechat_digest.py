@@ -266,13 +266,14 @@ problem、method、result 分别用一句简体中文说明：想解决什么问
 
 
 def model_settings():
-    key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("SUMMARY_API_KEY")
-    base = (os.environ.get("DEEPSEEK_BASE_URL") or os.environ.get("SUMMARY_BASE_URL")
-            or "https://api.deepseek.com").rstrip("/")
-    if not key or urlsplit(base).scheme != "https":
+    prefix = "DEEPSEEK" if os.environ.get("DEEPSEEK_API_KEY") else "SUMMARY"
+    key = os.environ.get(prefix + "_API_KEY")
+    base = (os.environ.get(prefix + "_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+    parsed = urlsplit(base)
+    if not key or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
         return None
-    official = urlsplit(base).hostname == "api.deepseek.com"
-    model = os.environ.get("DEEPSEEK_MODEL") or os.environ.get("SUMMARY_MODEL") or "deepseek-flash"
+    official = parsed.hostname == "api.deepseek.com"
+    model = os.environ.get(prefix + "_MODEL") or "deepseek-flash"
     if not base.endswith("/chat/completions"):
         base += "/chat/completions" if official or base.endswith("/v1") else "/v1/chat/completions"
     return key, base, model, official
