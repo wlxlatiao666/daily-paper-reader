@@ -1,0 +1,100 @@
+name: 微信方法图显示验证 · 2026-12-01
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-render-check-2026-12-01.yml']
+permissions:
+  contents: write
+concurrency:
+  group: daily-paper-reader
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.run_attempt == 1 && github.event.head_commit.message == 'Check WeChat method figure rendering once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      SOURCE_IMAGE: https://arxiv.org/html/2611.37168v1/road.png
+      PREVIEW_ASSET: docs/assets/wechat-figures/2611.37168v1/road-wechat-preview-20261201.jpg
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install PyYAML Pillow
+      - name: Publish a small CC0 original-figure copy for comparison
+        run: |
+          test "$(TZ=Asia/Singapore date +%F)" = "2026-12-01"
+          PYTHONPATH=scripts python - <<'PY'
+          from io import BytesIO
+          from pathlib import Path
+          from urllib.request import Request
+          import os
+          from PIL import Image
+          import dpr_wechat_digest as d
+          # arXiv officially identifies this version as CC0. Fail if not verifiable.
+          parser = d.PaperLicense()
+          parser.feed(d.read_public_page("https://arxiv.org/abs/2611.37168v1"))
+          if parser.licenses != {"https://creativecommons.org/publicdomain/zero/1.0/"}:
+              raise SystemExit("原图许可证无法核验，没有发布图片。")
+          src = os.environ["SOURCE_IMAGE"]
+          with d.public_open(Request(src, headers={"Accept":"image/png"}), timeout=12) as response:
+              data = response.read(6_000_001)
+          if len(data) > 6_000_000:
+              raise SystemExit("原图过大，未生成微信验证图。")
+          dst = Path(os.environ["PREVIEW_ASSET"])
+          dst.parent.mkdir(parents=True, exist_ok=True)
+          with Image.open(BytesIO(data), formats=["PNG"]) as img:
+              if img.width * img.height > 18_000_000:
+                  raise SystemExit("原图像素过大。")
+              img.thumbnail((1200, 1400), Image.Resampling.LANCZOS)
+              bg = Image.new("RGB", img.size, "white")
+              fg = img.convert("RGBA")
+              bg.paste(fg, mask=fg.getchannel("A"))
+              bg.save(dst, format="JPEG", quality=87, optimize=True)
+          if not 4000 <= dst.stat().st_size <= 650_000:
+              raise SystemExit("微信验证图尺寸不合适。")
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$PREVIEW_ASSET"
+          git diff --cached --quiet && exit 1
+          git commit -m "Add CC0 original roadmap image for WeChat comparison"
+          git push origin HEAD:main
+      - name: Validate both image responses and send one viewing check
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          test "$(TZ=Asia/Singapore date +%F)" = "2026-12-01"
+          PYTHONPATH=scripts python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from urllib.request import Request
+          import os, subprocess, time
+          import dpr_wechat_digest as d
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          asset = os.environ["PREVIEW_ASSET"]
+          fast = f"https://raw.githubusercontent.com/wlxlatiao666/daily-paper-reader/{commit}/{asset}"
+          orig = os.environ["SOURCE_IMAGE"]
+          expected = sha256(Path(asset).read_bytes()).digest()
+          for retry in range(5):
+              try:
+                  with d.public_open(Request(fast, headers={"Accept":"image/jpeg"}), timeout=7) as response:
+                      checked = response.headers.get_content_type() == "image/jpeg" and sha256(response.read(650_001)).digest() == expected
+              except (OSError, ValueError):
+                  checked = False
+              if checked:
+                  break
+              time.sleep(3)
+          if not checked or not d.image_fingerprint(orig):
+              raise SystemExit("两张验证图没有同时通过公网校验，未发送。")
+          body = (
+            "两张是同一张原论文路线图。请看图片区是否直接显示，不用点链接。\n\n"
+            f"**A · 原站 PNG**\n\n![A 原站 PNG]({orig})\n\n"
+            f"**B · 压缩版 JPEG**\n\n![B 压缩版 JPEG]({fast})\n\n"
+            "如果只显示一张，告诉我 A 或 B。 [论文图 3](https://arxiv.org/html/2611.37168v1#S2.F3) · "
+            "[CC0](https://creativecommons.org/publicdomain/zero/1.0/)"
+          )
+          print("已验证同一原图的 A/B 公网地址；手机显示待测。", flush=True)
+          d.send("论文日报 · 配图显示验证", body)
+          PY
