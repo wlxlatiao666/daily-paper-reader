@@ -1,0 +1,141 @@
+name: 补发 2026-12-01 微信论文日报
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-makeup-2026-12-01.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: daily-paper-reader
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.run_attempt == 1 && github.event.deleted == false && github.event.head_commit.message == 'Send one missing WeChat digest for 2026-12-01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DPR_MODELS_REMOTE_ONLY: "1"
+      DPR_EMBED_ALLOW_LOCAL_FALLBACK: "0"
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      RERANK_PROFILE: ${{ github.event.inputs.reranker_profile || secrets.RERANK_PROFILE || 'public-zwwen-rerank' }}
+      RERANK_PROVIDER: ${{ secrets.RERANK_PROVIDER }}
+      RERANK_MODEL: ${{ secrets.RERANK_MODEL }}
+      RERANK_API_KEY: ${{ secrets.RERANK_API_KEY }}
+      RERANK_API_BASE_URL: ${{ secrets.RERANK_API_BASE_URL }}
+      PUBLIC_RERANK_API_KEY: ${{ secrets.PUBLIC_RERANK_API_KEY }}
+      PUBLIC_RERANK_API_BASE_URL: ${{ secrets.PUBLIC_RERANK_API_BASE_URL || 'https://zwwen.online/rerank' }}
+      SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+      SILICONFLOW_RERANK_URL: ${{ secrets.SILICONFLOW_RERANK_URL }}
+      SILICONFLOW_RERANK_MIN_INTERVAL_SECONDS: ${{ secrets.SILICONFLOW_RERANK_MIN_INTERVAL_SECONDS || '8' }}
+      MKL_THREADING_LAYER: GNU
+      DPR_RERANK_GLOBAL_POOL_LIMIT: "120"
+      DPR_RERANK_GUARANTEED_PER_LANE: "2"
+      DPR_EMBED_API_TIMEOUT: "60"
+      DPR_EMBED_API_URL: ${{ secrets.DPR_EMBED_API_URL || 'https://zwwen.online/embed' }}
+      DPR_EMBED_API_KEY: ${{ secrets.DPR_EMBED_API_KEY }}
+      LLM_PRIMARY_BASE_URL: ${{ secrets.LLM_PRIMARY_BASE_URL }}
+      SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+      SUMMARY_BASE_URL: ${{ secrets.SUMMARY_BASE_URL }}
+      SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Verify intended date
+        run: test "$(TZ=Asia/Singapore date +%F)" = "2026-12-01"
+
+      - name: Cache Python deps
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: ${{ runner.os }}-dpr-embed-deps-v1-${{ hashFiles('requirements.txt') }}
+
+      - name: Install deps (skip sqlite3)
+        run: |
+          python - <<'PY'
+          import re
+          lines = open("requirements.txt", "r", encoding="utf-8").read().splitlines()
+          lines = [l for l in lines if l.strip() and not re.match(r"^sqlite3\\b", l)]
+          open("/tmp/req.txt", "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          python -m pip install --upgrade pip
+          python -m pip install uv
+          uv pip install --system -r /tmp/req.txt
+
+      - name: Check cloud embedding and reranker
+        run: python scripts/check_cloud_models.py --require-lightweight
+
+      - name: Restore topic research cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .local-runs/topic-research-cache
+          key: topic-research-v3-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            topic-research-v3-${{ github.ref_name }}-
+
+      - name: Run Retrieval and Embedding
+        # 留出保存评审缓存的时间；失败后重跑可复用仍在缓存中的已完成评分。
+        timeout-minutes: 100
+        env:
+          HF_HOME: ${{ github.workspace }}/hf_cache
+          HUGGINGFACE_HUB_CACHE: ${{ github.workspace }}/hf_cache
+          HF_HUB_DISABLE_SYMLINKS: "1"
+        run: |
+          echo "Running main script..."
+          RUN_ENRICH="${{ github.event.inputs.run_enrich }}"
+          FETCH_DAYS="${{ github.event.inputs.fetch_days }}"
+          FETCH_MODE="${{ github.event.inputs.fetch_mode }}"
+          PROFILE_TAG="${{ github.event.inputs.profile_tag }}"
+          RERANKER_PROFILE_INPUT="${{ github.event.inputs.reranker_profile }}"
+          if [ -n "$RERANKER_PROFILE_INPUT" ]; then
+            export RERANK_PROFILE="$RERANKER_PROFILE_INPUT"
+          fi
+          ARGS=()
+          if [ "$RUN_ENRICH" = "true" ]; then
+            ARGS+=(--run-enrich)
+          fi
+          if [ -n "$FETCH_DAYS" ]; then
+            ARGS+=(--fetch-days "$FETCH_DAYS")
+          fi
+          if [ -n "$FETCH_MODE" ]; then
+            ARGS+=(--fetch-mode "$FETCH_MODE")
+          fi
+          if [ -n "$PROFILE_TAG" ]; then
+            ARGS+=(--profile-tag "$PROFILE_TAG")
+          fi
+          python src/main.py "${ARGS[@]}" --embedding-device cpu --embedding-batch-size 8
+
+          # 让前端可以在不配置 GitHub Token 的情况下直接读取配置（只读快照）
+          cp -f config.yaml docs/config.yaml
+
+
+      - name: Send missing WeChat digest once without publishing or altering daily state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          test "$(TZ=Asia/Singapore date +%F)" = "2026-12-01"
+          count=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/daily-paper-reader.yml/runs" -f event=schedule -f created='>=2026-12-01T00:00:00Z' --jq .total_count)
+          if [ "$count" != "0" ]; then
+            echo "A scheduled run exists for today; skip makeup to avoid duplicate sends."
+            exit 0
+          fi
+          python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA"
