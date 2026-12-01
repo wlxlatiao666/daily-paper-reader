@@ -1,0 +1,120 @@
+name: 2026-12-01 微信论文日报 · 固定原刊重发
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-fixed-edition-2026-12-01.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-paper-reader
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.run_attempt == 1 && github.event.deleted == false && github.event.head_commit.message == 'Resend the fixed December 1 WeChat edition once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DPR_MODELS_REMOTE_ONLY: "1"
+      DPR_EMBED_ALLOW_LOCAL_FALLBACK: "0"
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      RERANK_PROFILE: ${{ github.event.inputs.reranker_profile || secrets.RERANK_PROFILE || 'public-zwwen-rerank' }}
+      RERANK_PROVIDER: ${{ secrets.RERANK_PROVIDER }}
+      RERANK_MODEL: ${{ secrets.RERANK_MODEL }}
+      RERANK_API_KEY: ${{ secrets.RERANK_API_KEY }}
+      RERANK_API_BASE_URL: ${{ secrets.RERANK_API_BASE_URL }}
+      PUBLIC_RERANK_API_KEY: ${{ secrets.PUBLIC_RERANK_API_KEY }}
+      PUBLIC_RERANK_API_BASE_URL: ${{ secrets.PUBLIC_RERANK_API_BASE_URL || 'https://zwwen.online/rerank' }}
+      SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+      SILICONFLOW_RERANK_URL: ${{ secrets.SILICONFLOW_RERANK_URL }}
+      SILICONFLOW_RERANK_MIN_INTERVAL_SECONDS: ${{ secrets.SILICONFLOW_RERANK_MIN_INTERVAL_SECONDS || '8' }}
+      MKL_THREADING_LAYER: GNU
+      DPR_RERANK_GLOBAL_POOL_LIMIT: "120"
+      DPR_RERANK_GUARANTEED_PER_LANE: "2"
+      DPR_EMBED_API_TIMEOUT: "60"
+      DPR_EMBED_API_URL: ${{ secrets.DPR_EMBED_API_URL || 'https://zwwen.online/embed' }}
+      DPR_EMBED_API_KEY: ${{ secrets.DPR_EMBED_API_KEY }}
+      LLM_PRIMARY_BASE_URL: ${{ secrets.LLM_PRIMARY_BASE_URL }}
+      SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+      SUMMARY_BASE_URL: ${{ secrets.SUMMARY_BASE_URL }}
+      SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install PyYAML PyMuPDF Pillow
+      - name: Rebuild the fixed edition and send at most once
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'DPR_PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          import os
+          import re
+          import dpr_wechat_digest as d
+          today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+          if today != "2026-12-01":
+              raise SystemExit("重发日期已过，未发送。")
+          titles = {"2611.32143":"Calibrated Reading of Latent Reasoning and Communication","2611.32687":"Are We Rewarding the Wrong Module? Module-Specific Policy Optimization for Multimodal Reinforcement Learning","2611.32131":"Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?","2611.32645":"TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination","2611.31063":"From Local Errors to System Failures: Modeling and Benchmarking Error Propagation in Multi-Agent LLM Systems","2611.32539":"Avalon-M1: Reinforcement Learning from Collective Rewards","2611.32508":"RecurSciBench: Benchmarking Recursive Self-Improvement in Data-Driven Scientific Research","2611.32390":"Evolve to Learn: Gradient-aligned experience evolution for model self-improvement","2611.37168":"What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement"}
+          originals = {
+              "2611.32143": ("Figure 6: Structure of latent confidence predictions within and across problems.", "qual_siblings.png"),
+              "2611.32687": ("Figure 1: How module-level credit assignment separates perception and reasoning.", "fig/Fig.1.png"),
+              "2611.32131": ("Figure 7: How token-level gaps are lost after step-level aggregation.", "mech_gap_variance.png"),
+              "2611.32645": ("Figure 1: TeamFlowRL architecture and training workflow.", "framework_v3.png"),
+              "2611.32539": ("Figure 1: Collective inference-time compute scaling and performance.", "fig99c_perf_vs_compute_msgs_layered_manos_perhour_ttc_v3.png"),
+              "2611.32508": ("Task generation framework: the original paper's Fig. panel on its evaluation platform.", "figures/platform_framework.png"),
+              "2611.32390": ("Figure 1: Matching immediate accuracy can conceal different internalization outcomes.", "Figures/Figure1_GLM_c06_c10_Comic_Sans_1104.png"),
+              "2611.37168": ("Figure 1: Overview of what improves in a self-improving agent and who provides feedback.", "mountain.png"),
+          }
+          groups = {
+              "implicit-rl": ("2611.32143", "2611.32687", "2611.32131"),
+              "multi-agent": ("2611.32645", "2611.31063", "2611.32539"),
+              "rsi-agents": ("2611.32508", "2611.32390", "2611.37168"),
+          }
+          pdf_figures = {"2611.32143": (2,4), "2611.32131": (1,4),
+                         "2611.31063": (1,4), "2611.32539": (2,6)}
+          papers = {pid: {"id": pid, "version": pid + "v1", "title": titles[pid],
+                          "topics": {tag: (0, "")}, "route": ""}
+                    for tag, pids in groups.items() for pid in pids}
+          profiles = [{"tag": tag} for tag in groups]
+          with ThreadPoolExecutor(max_workers=3) as pool:
+              abstracts = dict(zip(papers, pool.map(lambda paper: d.original_abstract({**paper, "detail": {}}, True), papers.values())))
+          if any(len(abstract) < 100 for abstract in abstracts.values()):
+              raise SystemExit("固定版未发送：至少一篇论文未取得原始摘要。")
+          d.original_abstract = lambda paper, online: abstracts[paper["id"]]
+          discover = d.candidate_figures
+          def include_verified_original(paper, detail, docs, commit, online):
+              rows = discover(paper, detail, docs, commit, online)
+              entry = originals.get(paper["id"])
+              if entry and online:
+                  caption, path = entry
+                  url = f"https://arxiv.org/html/{paper['version']}/{path}"
+                  if all(url != u for _, u in rows) and d.image_fingerprint(url):
+                      rows.insert(0, (caption, url))
+              return rows
+          d.candidate_figures = include_verified_original
+          body = d.make_digest({}, papers, profiles, docs=Path("docs"), commit=os.environ["GITHUB_SHA"], online=True)
+          body = body.replace(" · 相关度 **0 分**", "")
+          for pid, (num, page) in pdf_figures.items():
+              pdf = f"https://arxiv.org/pdf/{pid}v1"
+              body = re.sub(rf"(?m)^([^\n]*\]\({re.escape(pdf)}\))$", rf"\1 · [原文方法图 {num}]({pdf}#page={page})", body, count=1)
+          rows = re.split(r"^### ", body, flags=re.M)[1:]
+          covered = sum(bool(re.search(r"^!\[论文配图 [12]\]\(https://", row, re.M)) for row in rows)
+          summaries = sum("**方法怎么做：**" in row for row in rows)
+          if len(rows) != 9 or covered < 6 or summaries != 9:
+              raise SystemExit(f"固定版未发送：{len(rows)} 篇，{covered} 篇含原图，{summaries} 篇生成方法说明。")
+          if datetime.now(timezone(timedelta(hours=8))).date().isoformat() != today:
+              raise SystemExit("重发日期已过，未发送。")
+          print(f"固定原刊核验：{len(rows)} 篇，{covered} 篇正文含原图。", flush=True)
+          d.send(f"论文日报 · {today}", body)
+          DPR_PY
