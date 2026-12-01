@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-21 ~ 2026-11-30</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 21 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 07:11:07 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 13:18:56 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期完成21篇论文筛选，精读8篇、速读13篇，重点聚焦大模型自改进与推理控制。最值得看的是满分论文《DLaR》提出的潜在推理动态随机性控制，以及9分的《Recursive Self-Editing》让模型自行编辑权重。建议普通读者先浏览这两篇精读摘要，再按需跟进速读中的语义PID控制与可验证蒸馏。</p>
+<p>今日精读8篇、速读13篇，共扫描21篇，重点集中在多智能体协同与机器人自我进化。最值得关注的是TeamFlowRL的在线策略优化（9.0分）和RoboEvo²通过“执行器-策略协同进化”实现递归自我改进（9.0分），另有大模型推理训练应选在线蒸馏还是强化学习的讨论（8.0分）。建议普通读者先读这两篇9分论文的摘要与实验部分，再按兴趣跟进速读列表中的推理训练方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,9 +81,9 @@
     <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="DLaR: Dynamic Stochasticity Control for Latent Reasoning in Large Language Models">DLaR: Dynamic Stochasticity Control for Latent Reasoning in Large Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Recursive Self-Editing: LLMs Program Their Own Weight Edits for Self-Improvement">Recursive Self-Editing: LLMs Program Their Own Weight Edits for Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="From Rewarding What Models Say to How They Think: Attention Process Reward Model for LLM Reinforcement Learning">From Rewarding What Models Say to How They Think: Attention Process Reward Model for LLM Reinforcement Learning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination">TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination</span></li><li><span class="dpr-home-dashboard-paper-title" title="RoboEvo$^2$: Recursive Robot Self-Improvement via Harness-Policy Co-Evolution">RoboEvo$^2$: Recursive Robot Self-Improvement via Harness-Policy Co-Evolution</span></li><li><span class="dpr-home-dashboard-paper-title" title="What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement">What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>6</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Improving the Improver: Semantic PID Control for Medical Agent Self-Improvement">Improving the Improver: Semantic PID Control for Medical Agent Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Blind to What They Can Fix: A Detection Gap in Self-Improving Agents">Blind to What They Can Fix: A Detection Gap in Self-Improving Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Verifiable On-Policy Distillation">Verifiable On-Policy Distillation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?">Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Calibrated Reading of Latent Reasoning and Communication">Calibrated Reading of Latent Reasoning and Communication</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evolve to Learn: Gradient-aligned experience evolution for model self-improvement">Evolve to Learn: Gradient-aligned experience evolution for model self-improvement</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
 </section>
 </div>
 

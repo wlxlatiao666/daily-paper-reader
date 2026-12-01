@@ -1,0 +1,2951 @@
+Thinking Deeper, Not Longer: Adaptive Looped Latent Reasoning for Video
+Joungbin An
+Mi Luo
+Kristen Grauman
+The University of Texas at Austin
+Abstract
+Recent video reasoning models reason by thinking longer,
+either generating textual rationales or appending latent to-
+kens before they answer.
+We introduce VLoop, a video-
+language model that instead thinks deeper. VLoop forwards
+the video through the model once and repeatedly loops the
+hidden states of the question and a few latent slots through
+its core layers, each time revisiting the frames it has already
+encoded. Because only these few tokens are updated against
+the cached video, each additional loop increases reason-
+ing depth while adding only 1.2% to inference FLOPs.
+We further introduce Adaptive Loop-DEpth Reinforcement
+(ALDER), a reinforcement learning strategy that rewards
+correct answers at every reasoning depth and teaches the
+model when to think deeper. Across six video benchmarks,
+VLoop improves on its base model by up to 7.2 points on
+temporal reasoning and by 3.9 points on average—more
+than four times the gain of text-CoT and latent-expansion
+methods with the same backbone and frame budget—while
+answering 5× faster than text-CoT.1
+1. Introduction
+Watch a cup-and-ball trick. Every swap is in plain view, so
+the difficulty is not seeing them: answering where the ball
+ends up requires chaining the swaps, one after another, into
+the ball’s final position. A viewer does this not by rewatch-
+ing the video or narrating each step, but instead by updating
+a mental model of the ball’s location and stating only the
+conclusion. As in action ordering and motion tracking, the
+relevant observations are available; the challenge is to rea-
+son over them in several steps.
+Processing more frames or higher-resolution inputs can
+provide video-language models with richer visual evidence.
+However, when the relevant evidence is already available,
+a complementary challenge is to reason over it in multi-
+ple steps. Textual chain-of-thought (CoT) does so by gen-
+erating a reasoning trace token by token before answer-
+ing [20, 30, 45, 66, 70]. This sequential generation adds
+inference latency [27], but does not guarantee a better an-
+1Project webpage:
+https : / / vision . cs . utexas . edu /
+projects/vloop.
+Q
+Q
+Q
+z1
+z2
+z3
+z4
+z5
+Q
+s1
+s2
+s3
+Where is the hidden object at the end of the game,
+from the person's point of view?
+object hidden
+shuffle
+shuffle
+end
+(a) Text CoT: think longer
+LLM
+⋯
+near
+(b) Latent CoT: think longer
+LLM
+⋯
+answer
+the answer often ignores them
+(c) VLoop: think deeper
+LLM
+loop
+video, encoded once
+re-
+attend
+near
+1 loop
+far
+stop
+pass 0
+far
+near
+“… an occlusion game with three similar objects …
+It's common for the hidden object to be moved to the middle …”
+451 output tokens
+1 step per latent + answer
+adaptive: 1 loop + answer
+Figure 1.
+Thinking deeper, not longer.
+(a) A reasoning-
+augmented VLM miscounts the objects and reasons from where
+the object is commonly hidden rather than from the video (red).
+(b) Sequential latent reasoning adds tokens (schematic), whose re-
+moval can leave answers largely unchanged [44, 88]. (c) VLoop
+encodes the video once and refines the question and latent slots. In
+this example, one loop corrects the initial answer and the learned
+gate stops. Clocks count reasoning steps: decoded tokens, latent
+tokens, or loops, respectively.
+swer: the resulting rationales can introduce unsupported vi-
+sual details and drift from the observed evidence [16, 43].
+In light of these limitations, researchers are exploring
+reasoning without verbalizing every intermediate step. In
+particular, latent reasoning carries out intermediate compu-
+tation through continuous representations without decod-
+ing each step into words [27, 36, 52, 81].
+This distinc-
+tion between thought and its verbal expression is consistent
+with neuroscientific evidence that complex human reason-
+ing need not depend on language [19].
+Yet existing models fall short. Many latent reasoning
+methods think longer through latent expansion, extending
+the reasoning sequence with additional latent tokens, often
+generated one at a time [27, 29, 36, 39, 55, 74]. However,
+1
+arXiv:2611.40542v1  [cs.CV]  30 Nov 2026
+
+
+extending the reasoning sequence does not ensure that the
+generated states contribute to the answer: recent ablations
+identify settings in which perturbing latent content has little
+effect on answer accuracy or likelihood [44, 88].
+We introduce VLoop, a looped latent reasoner for video
+that thinks deeper by revising an internal state, akin to up-
+dating a mental model (Fig. 1). This state comprises the
+hidden states of the question tokens and a compact latent
+memory of fixed size.
+After processing the video once,
+VLoop updates all question and memory positions in par-
+allel within each loop through shared core decoder layers.
+Their evolving representations guide renewed attention to
+the cached video evidence, producing the state used by the
+next loop. Additional computation thus increases reason-
+ing depth without extending the reasoning sequence or re-
+processing the video. VLoop learns these state updates di-
+rectly from answer supervision, enabling training on stan-
+dard video–question–answer triplets without annotated rea-
+soning traces or prescribed latent targets.
+While VLoop is designed to think deeper, it is also de-
+signed to know when its loops have thought deeply enough.
+The value of additional depth depends on the question and
+the current reasoning state.
+Further refinement can cor-
+rect an initial mistake, leave the answer unchanged, or
+turn a correct prediction into an error.
+We therefore in-
+troduce Adaptive Loop-DEpth Reinforcement (ALDER),
+which trains answer generation at every depth and learns
+whether to refine the current state or answer. Its stopping
+objective rewards the correctness of the answer at the cho-
+sen exit, with a small per-loop penalty that favors answering
+earlier when refinement would not change the outcome.
+With the same backbone and frame budget, VLoop
+outperforms representative text-CoT [20, 43] and latent-
+expansion [29, 55, 74] methods while answering faster
+(Tab. 1 and Fig. 2). Under matched training, looping the
+question and latent slots is more accurate than the same-data
+SFT model or looping the latent slots alone, with the largest
+gains on temporal reasoning. ALDER further improves ac-
+curacy at every exit and learns when to think deeper, dynam-
+ically considering the question, video, and latent thought
+progress so far.
+Our contributions are (1) VLoop, to our knowledge the
+first looped latent reasoner for video, which increases com-
+putational depth by recurrently refining the hidden states of
+the question tokens and a fixed-size latent memory against
+the cached video; we find this choice of what to loop is
+what makes looping effective on video; (2) ALDER, which
+trains answer generation at every depth and learns when to
+think deeper and when to answer; and (3) an analysis of
+when refinement helps or hurts, including matched-training
+comparisons and alternative looping schemes, alongside
+accuracy–latency comparisons with existing video reason-
+ing methods.
+2. Related Work
+Video Reasoning. Vision-language models [4, 9, 35, 46,
+62] provide a foundation for reasoning about spatial rela-
+tions [54], object transformations [78, 82], and activity pro-
+gression [59, 79]. Building on chain-of-thought (CoT) rea-
+soning in language models [69, 70], multimodal approaches
+train models to generate textual rationales through super-
+vision and reinforcement learning [20, 30, 41]. However,
+these rationales can hallucinate visual details [86] or drift
+from the observed evidence [43]. To strengthen ground-
+ing, methods reward or distill evidence-consistent ratio-
+nales [16, 43], link reasoning steps to image regions [17],
+invoke visual tools [28, 31, 64, 90], or, for videos, in-
+terleave frames with text or retrieve additional clips and
+frames [80, 86, 87]. Even with relevant evidence, verbal
+descriptions can omit spatial and temporal detail [81, 87].
+Visual intermediates offer a complementary representa-
+tion. Alongside unified models for visual understanding and
+generation [13, 40, 73], methods reason through interme-
+diate images and image–text traces [26, 34, 37, 47, 77] or
+generated videos [61, 65, 68, 71]. Latent video reasoners
+pursue intermediate visual computation without rendering
+these states [29, 39, 74].
+Continuous Latent Reasoning. Text-only language mod-
+els can reason without verbalizing every intermediate step,
+using pause tokens [24], continuous-state feedback [27], or
+CoT distilled into latent states [58]. For vision, continuous
+representations can retain details omitted by verbal descrip-
+tions [36, 81, 85] and are trained with intermediate-image,
+regional, or expert-feature targets [36, 52, 81], reconstruc-
+tion or distillation [14, 60], or reinforcement learning [67].
+Discrete visual and modality-agnostic tokens provide alter-
+native representations for nonverbal reasoning [7, 55].
+Many methods perform multistep reasoning through la-
+tent expansion, extending the reasoning sequence with la-
+tent states. A common implementation appends these states
+between boundary tokens before answering [27, 36, 58, 81].
+Video methods guide them with generated thought-video
+targets [39], compressed frame–text traces [87], key-frame
+features [89], or rationale distillation with an optional rea-
+soning block [74], or learn them using a dedicated module
+that injects video and question features [29].
+Latent expansion, however, does not guarantee that the
+added states contribute to the answer.
+Recent ablations
+show that accuracy gains can persist after latent replacement
+at a fixed token budget [88], and contrastive distillation aims
+to strengthen answer dependence on visual latents [44]. We
+study recurrent refinement of a mental model as a comple-
+mentary form of multistep latent reasoning.
+Looped Transformers and Recurrent Reasoning. Recur-
+rent architectures offer an alternative to latent expansion:
+they increase computational depth by repeatedly applying
+shared layers to refine existing states. This approach has
+2
+
+
+been explored in natural language processing and algorith-
+mic reasoning [12, 23, 56]. CoT-supervised variants align
+iterations with textual reasoning steps [83] or refine fixed
+latent blocks against a cached question prefix [18]. Related
+work explores compact recursive networks for structured
+puzzles [32, 63]. Because excessive recurrence can degrade
+predictions [6, 33], some of these models adapt computation
+to each input through learned halting [5, 25, 91] or recursive
+routing [2]. Image-based work also revisits fixed visual ev-
+idence, then discards the original multimodal cache so that
+the recurrent state is the sole visual input to answering [48].
+Less work considers looping in vision-language models,
+which recur over every image and text token [51, 76]; latent-
+block recurrence in language models instead refines only
+appended latents against a fixed prefix [18].
+To our knowledge, VLoop is the first looped transformer
+for video. We find that neither existing scheme suits video:
+looping every token costs 24 times more per loop for the
+same accuracy, and looping latent slots alone does not help
+(Sec. 5.2). Inspired by mental imagery, VLoop instead up-
+dates only the hidden states of the question tokens and a
+fixed-size latent memory through renewed attention to en-
+coded frames. Every loop re-attends to the video’s key–
+value cache, computed once and reused, and the question
+itself recurs. In contrast, the closest image-based reasoner
+discards this cache so that it answers from the recurrent state
+alone [48]. Because only these few states are recomputed,
+each loop adds only 1.2% inference FLOPs. The model
+learns refinement directly from video–question–answer su-
+pervision through the backbone’s existing attention, with-
+out CoT supervision, prescribed intermediate reasoning tar-
+gets, or a dedicated latent-injection module. Unlike learned
+halting [5, 25, 91], which is trained through the task loss,
+ALDER rewards the correctness of the answer at the chosen
+exit, so the policy also learns to stop before a loop overturns
+a correct answer.
+3. How Can Video Models Think Deeper?
+We examine how existing methods allocate computation be-
+fore answering, then introduce recurrent refinement as a
+way to think deeper over encoded video evidence.
+3.1. When Does Additional Reasoning Help?
+Textual CoT methods allocate additional computation by
+generating a textual rationale before answering [20]. Latent
+expansion methods use additional nonverbal states, gener-
+ated sequentially [29, 74] or introduced as a fixed block
+processed jointly [55]. Both approaches devote intermedi-
+ate reasoning to additional sequence positions.
+Figure 2 compares direct answering with a representa-
+tive method from each family: Video-R1 [20] for text CoT
+and Mull-Tokens [55] for latent expansion, both built on
+the same backbone [4] and given identical sampled frames.
+62
+64
+66
+68
+70
+MVBench
+72
+74
+76
+TempCompass
+50
+52
+54
+56
+58
+TVBench
+38
+40
+42
+0
+1
+2
+3
+VideoHolmes
+79
+80
+81
+0
+1
+2
+3
+NExT-QA
+54
+56
+58
+60
+0
+1
+2
+3
+Video-MME
+Accuracy (%)
+Mean latency (s)
+Qwen2.5-VL-Direct
+Video-R1
+Mull-Tokens
+VLoop (Ours)
+Figure 2. Accuracy versus latency. Each panel plots benchmark
+accuracy against mean latency per question (16 frames, batch size
+one on an H100 GPU); upper left is better. Qwen2.5-VL is the
+base model in each case.
+Their benefit is mixed: relative to direct answering, each
+gains on some benchmarks but loses accuracy on others.
+Their cost, in contrast, is consistently higher: mean latency
+is about 6.9–7.8 times that of direct answering for Video-R1
+and 2.6–3.0 times for Mull-Tokens.
+One likely reason is that questions differ in the reasoning
+they need, and benchmarks mix them in different propor-
+tions. Some can be answered at a glance, such as naming
+an object or an action; there, additional reasoning adds cost
+and can drift from the evidence [43]. Others require relating
+observations across time or space, such as tracking a hidden
+ball through a series of swaps or judging the direction of a
+motion. For these, the needed evidence is already encoded;
+what remains is to connect it, through relations that words
+describe only coarsely [81, 87].
+This suggests reasoning in continuous space over the
+representations the model has already formed, much as peo-
+ple maintain and manipulate visual information in working
+memory [50]. Adding sequence positions is a costly way to
+do so: Video-R1 decodes hundreds of tokens one at a time,
+and latent states added to the sequence need not be used by
+the answer [44, 88]. We therefore refine an existing reason-
+ing state rather than extend the sequence, and, since certain
+questions need little such refinement, spend it only where it
+helps (Sec. 4.1).
+Concretely, VLoop updates the hidden states of the ques-
+tion tokens together with a fixed-size latent memory: these
+question states can adapt their attention to the observed
+video, while the memory carries information across passes
+and integrates it with this evolving question context. It im-
+plements this refinement by repeatedly applying a shared
+middle-layer core to only this compact segment (Fig. 3(a)).
+The much longer video prefix is processed once, and its
+key–value cache supplies the visual evidence for every pass.
+3
+
+
+s
+(a) VLoop: think deeper over a video read once
+(b) ALDER: learn when to think deeper
+Video LLM
+Lower layers  Pθ
+once
+Upper layers  Gθ
+at each answer readout
+video K,V cache  CV
+re-read at every pass
+Middle layers  Fθ
+U
+same weights
+H(r)
+loop × R
+and positions
+video  V
+Vis. Enc.
+Where is the
+hidden object?
+question  q
+× M
+latent slots
+answer A: “farthest from the person”
+video token
+question state
+slot seed
+slot state
+Answer well at every depth
+Where is the
+hidden object?
+V
+q
+VLoop
+πθ
+o1(r)
+o2
+(r)
+⋮
+oK
+(r)
+⋮
+A1(r)
+A2
+(r)
+⋮
+AK
+(r)
+every depth r
+update θ:  GRPO on correctness
+Refresh outcomes and learn to stop
+r = 0
+0
+r = 1
+1 − λ
+r = 2
+1 − 2λ
+stop
+h0
+continue
+h1
+stop
+shared policy:  maximize expected reward  (correct − λ × loops)
+1
+2
+Figure 3. VLoop: recurrent reasoning with adaptive depth. (a) Video tokens are processed once; only the question and latent slots
+loop through Fθ, reusing the video cache CV at fixed sequence length. (b) ALDER rewards correct answers at every depth and uses fresh
+outcomes to train a shared stopping policy to maximize expected answer correctness minus loop cost.
+3.2. Looped Latent Reasoning for Video
+Video cache and latent state. We use a pretrained video-
+language model with a visual encoder, projector, and L-
+layer causal decoder of hidden dimension d. Given a video
+V and question q, the visual encoder and projector encode
+the sampled frames once. A standard decoder forward pass
+over the video prefix computes the per-layer self-attention
+keys and values, which we retain as CV throughout refine-
+ment and answering.
+Let Eq ∈Rnq×d be the embeddings of the question that
+follows the video tokens. We append a latent-start embed-
+ding estart and M latent slots:
+X = [Eq; estart; S],
+S = [s; . . . ; s],
+(1)
+where semicolons concatenate sequence positions and S
+repeats a shared trainable seed s ∈Rd at M positions.
+Distinct positions allow the identically initialized slots to
+develop different representations through attention to the
+question and video cache.
+Recurrent refinement. Layer-wise probing of MLLMs as-
+sociates early layers with visual grounding and lexical in-
+tegration, middle layers with semantic reasoning, and late
+layers with answer decoding [84]. Motivated by this or-
+ganization, we partition the decoder into lower, recurrent
+middle, and upper blocks Pθ, Fθ, and Gθ (Fig. 3(a)). For R
+additional core passes, the computation is
+U = Pθ(X; CV ),
+H(0) = Fθ(U; CV ),
+H(r) = Fθ(H(r−1); CV ),
+O(R) = Gθ(H(R); CV ).
+(2)
+Each block attends to the video cache at its corresponding
+layers. The initial core pass forms H(0), followed by R
+additional passes indexed by r = 1, . . . , R. Thus, R = 0
+already processes the question and latent memory once; it
+denotes reasoning without additional loops.
+Feeding H(r−1) back into the core produces new atten-
+tion queries from the current state, enabling later passes to
+reweight visual evidence and combine observations across
+frames. Each additional loop processes the same nq+1+M
+positions through Fθ, jointly within the pass; successive
+passes remain sequential. These positions still attend to the
+cached video, but video-token projections and feed-forward
+computations are not repeated. Earlier-pass keys and values
+are not appended to the attention context, so its length stays
+fixed as depth increases.
+Answer generation and supervised initialization. After r
+additional passes (exit r), we apply Gθ, append a latent-end
+boundary, and generate the answer y = (y1, . . . , yT ) au-
+toregressively; we write pθ(y | V, q; r) for its distribution.
+Each answer token traverses the full decoder once, attend-
+ing to the video cache and to the question-and-slot keys and
+values, which come from the final pass in Fθ and from the
+single pass in Pθ and Gθ. We initialize the model by super-
+vised fine-tuning (SFT) on video–question–answer triplets
+(V, q, y) ∼D at a fixed depth RSFT:
+LSFT = −ED
+"
+1
+T
+T
+X
+t=1
+log pθ(yt | y<t, V, q; RSFT)
+#
+. (3)
+Only answer tokens at the final exit have targets; their
+loss propagates through all recurrent passes, supervising
+the state updates through their effect on the answer with-
+out prescribed intermediate targets, and the model does not
+yet learn when to stop. Section 4 examines when further
+refinement warrants its cost, then introduces ALDER to re-
+ward correct answers at every exit and learn whether to re-
+fine further or answer (Fig. 3(b)).
+4
+
+
+4. Adaptive Loop-Depth Reinforcement
+Section 3.1 suggested that questions differ in how much rea-
+soning they need. In VLoop, each loop is one step of rea-
+soning, so questions differ in how many loops they need: an
+initial pass already answers some, while others need further
+refinement. Yet another loop can also overturn a correct
+answer, much as a test taker who second-guesses can talk
+themselves out of a right one. The challenge is therefore
+to recognize, for each question and current reasoning state,
+when another loop is worthwhile.
+4.1. How Does Answer Quality Change with Depth?
+We evaluate the SFT initializer at r ∈{0, 1, 2} on six
+benchmarks.
+Since r = 0 already forms a question-
+conditioned latent state, much like latent expansion with a
+fixed block of latent tokens [55], these comparisons mea-
+sure the value of further refinement over the same evidence.
+Figure 4 (top) shows that mean accuracy rises with each
+loop with diminishing returns, and rises more on bench-
+marks whose questions are built to require temporal infor-
+mation [11] than on those that mix in general questions.
+Yet this average does not imply that every question bene-
+fits. Figure 4(a)–(c) examines this variation through three
+patterns in subcategories of two temporal reasoning bench-
+marks [11, 38], chosen within each pattern by a fixed rank-
+ing of their accuracy change; Appendix I provides results
+for all categories. In particular, the largest gains are on cat-
+egories such as egocentric sequence, unexpected action, and
+moving direction (Fig. 4a).
+Refinement can help connect evidence across time. Row
+(a) shows successive gains on tasks such as ordering events
+and tracking motion direction, which require combining ob-
+servations across frames.
+More thinking does not always improve the answer. In
+row (b), a first loop helps with ordering, counting, or con-
+trasting actions, but a second reduces that gain, as if refine-
+ment moves past a useful state. The losses in row (c) in-
+volve questions decided by a precise detail rather than by
+relating events: when an action occurs, the order of written
+characters, or the attribute of a moving object. Refinement
+reuses the evidence already encoded, so it may not recover
+a detail the first pass missed, and further updates may drift
+from it. Temporal reasoning therefore does not imply that
+the deepest exit is best.
+More thinking should be decided per question. The use-
+fulness of further thinking depends on the question, not
+just the task. Across the six benchmarks, two loops cor-
+rect many answers that are wrong at r = 0 but overturn
+many that are right, so no fixed depth suits every question.
+Adaptive depth therefore needs an answer at every exit and
+a decision, made from each question’s current state, about
+whether to think further.
+r = 0
+r = 1
+r = 2
+r = 3
+0
++1
++2
+TVBench
+Mean of six
+0
+10
+20
+Egocentric Sequence
++14.5
++19.0
+0
+10
+20
+Unexpected Action
++11.0
++13.4
+0
+5
+10
+Moving Direction
++4.3
++8.6
+0
+2
+4
+Action Sequence
++2.0
++1.0
+0
+2
+4
+Action Antonym
++2.5
++2.0
+0
+2
+4
+Action Count
++2.5
++2.0
+−2
+−1
+0
+Action Localization
+-1.3
+-1.9
+−2
+−1
+0
+Character Order
+-1.0
+-1.5
+−2
+−1
+0
+Moving Attribute
+-1.5
+-1.5
+Accuracy change (pp)
+(a) More loops help
+(b) One loop helps; a second reduces the gain
+(c) Both loop depths reduce accuracy
+r = 1
+r = 2
+Figure 4. Additional depth helps on average, but video tasks
+favor different depths. Accuracy change (pp) from r = 0 of
+the SFT model at fixed depths, before ALDER. Top: unweighted
+mean over six benchmarks, and TVBench, at r = 1, 2 and r = 3
+(shaded).
+(a)–(c): subcategories of temporal reasoning bench-
+marks [11, 38]: (a) gains at both loops; (b) first-loop gains reduced
+by the second; (c) losses at both depths.
+4.2. Training ALDER
+ALDER provides both answers at every exit and a stopping
+policy that sets the depth for each question, starting from the
+SFT model. On the same training questions (Sec. 5), it in-
+terleaves two objectives (Fig. 3(b)): answer training updates
+the backbone and latent seed so that every exit answers well
+(Sec. 4.2.1), and stopping training updates only a small head
+that decides when to stop (Sec. 4.2.2).
+4.2.1. Learning to Answer at Every Depth
+Questions that need several loops will not be answered cor-
+rectly at an early exit, but stopping early pays off on those
+that can, provided that exit has learned to answer. We there-
+fore extend answer training from the final exit used in SFT
+to every exit, for every question and independently of the
+stopping policy: early exits learn to answer directly, while
+deeper exits keep receiving supervision even when the pol-
+icy would stop before reaching them.
+Let R ≥1 be the maximum additional depth and x =
+(V, q) an input. At each exit r ∈{0, . . . , R}, we sample
+K ≥2 answers from the behavior policy, with binary cor-
+rectness indicators c(r)
+i . Each answer is compared with the
+mean of the other samples at the same depth, a leave-one-
+out baseline [1] without standard-deviation normalization:
+A(r)
+i
+= c(r)
+i
+−
+1
+K −1
+X
+j̸=i
+c(r)
+j .
+(4)
+If all samples at an exit are wrong, their advantages vanish,
+so an early exit is not pushed toward answers it cannot yet
+reach. We optimize these advantages with a clipped GRPO
+5
+
+
+objective [57], averaging over sampled answers and weight-
+ing all depths equally. Two regularizers encourage retention
+of the initializer’s early-answer behavior and invariance to
+permutations of the answer choices:
+Lans = LGRPO + βrefLref + βpermLperm.
+(5)
+Here, Lref is KL from the frozen SFT answer distribution to
+the current model at r = 0, and Lperm sums, across exits,
+the KL between answer distributions under the original and
+a permuted order of the answer choices.
+4.2.2. Learning When to Stop
+The stopping decision must be made before the next loop is
+computed. A small head shared across nonterminal depths
+predicts a continuation probability hr = σ(fϕ(zr, r)). The
+detached features zr are computed from the probabilities of
+the offered answers: three confidence measures (maximum
+probability, entropy, and top-two margin) and five measures
+of change from the preceding pass, which are zero at r = 0
+(Appendix G.2). The depth input distinguishes how much
+refinement has already occurred.
+During training, greedy answers at every depth provide
+correctness indicators ˆcr. We reward the answer at the se-
+lected exit and penalize additional loops:
+Ur = ˆcr −λr,
+(6)
+where a small λ > 0 breaks ties toward earlier answers:
+equal correctness favors stopping, while any correction out-
+weighs the penalty. Evaluating all depths in training gives
+the expected return over every stopping choice:
+Jϕ =
+R
+X
+r=0
+pϕ(r) Ur, pϕ(r) = (1 −hr)
+r−1
+Y
+j=0
+hj.
+(7)
+The probability pϕ(r) accounts for continuing through ear-
+lier boundaries and stopping at r; we set hR = 0 and take
+the empty product to be one. This halting distribution has
+the same form as in PonderNet [5], which weights the task
+loss of every step by it and so trains predictions and halting
+jointly. We instead train every exit independently of stop-
+ping (Sec. 4.2.1) and use the distribution only to optimize a
+small head for answer correctness minus loop cost. Reward-
+ing the eventual answer allows the policy to value correc-
+tions requiring multiple loops, even if the next pass remains
+wrong. We differentiate this expectation directly rather than
+sample stopping actions. The head is updated online during
+RL on the current model’s answers (Appendix G.2).
+4.3. Adaptive Inference
+Inference begins at r = 0 and visits only the depth re-
+quested by the stopping policy. At each reached exit, we
+apply Gθ; at nonterminal exits, we also score the offered an-
+swers to compute the stopping features. For a fixed thresh-
+old τ ∈(0, 1), we pass the current core state H(r) through
+Fθ again only if hr > τ. Otherwise, or upon reaching
+r = R, we answer from that exit; ties stop. Training max-
+imizes the expected return of a stochastic stopping policy
+(Eq. (7)); this deterministic rule takes its more likely action
+at each exit. ALDER thus lets VLoop find the best answer
+for each question, learning from the outcome at every exit
+when to think deeper and when not to.
+5. Experiments
+Implementation details.
+VLoop builds on Qwen2.5-VL-
+7B-Instruct [4], with decoder layers 10–20 as the recur-
+rent core [84] and M = 8 latent slots. For SFT, we use
+the multiple-choice questions and answers of the Video-
+R1-CoT corpus [20], without their textual rationales. SFT
+trains the language model, projector, and latent seed with
+the visual encoder frozen, using 16 frames, RSFT = 2,
+AdamW with learning rate 10−6, and global batch size
+66 for two epochs. Following Video-R1 [20], each frame
+has at most 128 × 28 × 28 pixels during training and
+256 × 28 × 28 pixels for evaluation.
+For ALDER, we
+profile questions from the training splits of video question-
+answering datasets [8, 15, 22, 49, 72, 82] with a VLoop
+SFT model and keep about 15K on which it is neither con-
+fidently right nor confidently wrong; none of their videos
+appear in the evaluation benchmarks. ALDER starts from
+the SFT model and trains for one epoch (635 training steps)
+with R = 2, K = 8 sampled answers per exit, learning rate
+10−6, and global batch size 24. Every 16 steps, the stopping
+head is updated on all-depth outcomes recomputed for the
+last 64 batches, with λ = 10−3; inference uses the thresh-
+old τ = 0.5. Both stages train on six GH200, and latency is
+measured on a single H100 with batch size one. Architec-
+ture, data, and training details are in Appendices F and G.
+Benchmarks. Following prior video reasoning work [20,
+29], we evaluate on six video question answering bench-
+marks covering temporal reasoning (MVBench [38], Temp-
+Compass [42], TVBench [11]), complex and causal reason-
+ing (VideoHolmes [10], NExT-QA [75]), and general video
+understanding (Video-MME [21]). We report accuracy and
+its unweighted mean over the six benchmarks.
+Baselines.
+We compare with two representative groups
+of 7B video reasoning models. Text CoT methods gener-
+ate a textual rationale before answering: Video-R1 [20],
+VideoRFT [66], Video-VER [43], Open-o3-Video [45], and
+VIOS [16]. Latent expansion methods add latent tokens
+to the reasoning sequence: LVR [36], Mull-Tokens [55],
+VideoLatent [29], DyLaR [74], STORM [39], and VTI-
+CoT [87]. We also report Qwen2.5-VL with direct answer-
+ing and Qwen2.5-VL-SFT, a model trained on the same SFT
+data as VLoop. For reasoning baselines, we use published
+scores where available; for those that publicly release code
+and checkpoints, we evaluate them under identical settings
+to fill missing entries. VIOS, STORM, and VTI-CoT re-
+port only 32-frame results and release no checkpoints, so
+we compare with them at 32 frames (Appendix B.1).
+6
+
+
+Table 1. Main results. VLoop is the most accurate on every benchmark, by the widest margins on temporal reasoning. Accuracy (%)
+of 7B models at 16 frames (32 frames in Appendix B.1); bold marks the best per column. For reasoning baselines with public code and
+checkpoints, benchmarks not reported in prior work are evaluated by us with that code and checkpoint; all other reasoning-baseline scores
+are published. –: not reported in prior work, and no released checkpoint to evaluate. †: SFT with the same training data as VLoop. Green
+rows are ours: SFT only uses r = 2; the final model (Ours) adds ALDER and uses adaptive depth. Green: change from base Qwen2.5-VL
+with direct answering at the same frame budget.
+Temporal reasoning
+Complex & causal reasoning
+General
+Method
+Reasoning
+MVBench
+TempCompass
+TVBench
+VideoHolmes
+NExT-QA
+Video-MME
+Avg.
+Qwen2.5-VL [4]
+Direct
+62.6
+72.7
+52.4
+38.9
+80.1
+54.9
+60.3
+Video-R1 [20]
+Text CoT
+62.7
+72.6
+52.4
+40.4
+79.7
+57.4
+60.9
+VideoRFT [66]
+Text CoT
+62.7
+70.8
+52.8
+39.8
+75.9
+57.5
+59.9
+Video-VER [43]
+Text CoT
+63.2
+72.8
+51.0
+–
+–
+56.0
+–
+Open-o3-Video [45]
+Text CoT
+63.7
+70.7
+52.8
+40.3
+79.2
+59.3
+61.0
+LVR [36]
+Latent Expansion
+64.6
+72.0
+49.5
+33.4
+80.5
+59.1
+59.8
+Mull-Tokens [55]
+Latent Expansion
+67.0
+73.0
+51.9
+38.4
+80.0
+57.0
+61.2
+VideoLatent [29]
+Latent Expansion
+68.3
+73.7
+–
+40.5
+80.7
+59.3
+–
+DyLaR [74]
+Latent Expansion
+66.3
+72.4
+–
+41.0
+–
+59.8
+–
+Qwen2.5-VL-SFT†
+Direct
+65.6
+73.7
+51.8
+40.0
+78.6
+57.6
+61.2
+VLoop (SFT only)
+Latent Loop
+68.8
+74.5
+57.3
+40.6
+80.3
+59.5
+63.5
+VLoop (Ours)
+Latent Loop
+69.8 (+7.2)
+75.7 (+3.0)
+57.5 (+5.1)
+41.6 (+2.7)
+80.9 (+0.8)
+59.9 (+5.0)
+64.2 (+3.9)
+5.1. Main Results
+Comparison with prior methods. At 16 frames, VLoop
+achieves the best accuracy on all six benchmarks and the
+highest mean, 64.2%, a gain of 3.9 points over direct
+Qwen2.5-VL that is more than four times the largest gain
+among reasoning baselines with all six scores (Tab. 1). The
+margins are largest on the temporal reasoning benchmarks:
+on TVBench, VLoop is 4.7 points above the best baseline,
+versus 0.2 and 0.1 on NExT-QA and Video-MME. At 32
+frames, VLoop again has the highest mean (Appendix B.1).
+Questions that need temporal reasoning. Every bench-
+mark mixes questions answerable at a glance with questions
+that require relating observations across time (Sec. 3.1).
+We rank questions by how much a larger VLM, Qwen3.8-
+27B [53], gains from seeing the frames in order rather than
+shuffled, as one frame, or not at all (Appendix C). Since
+shuffled frames show the same observations, a gain from
+order indicates that the answer depends on relating them
+rather than on seeing them, as in the cup-and-ball trick. Fig-
+ure 5 shows that VLoop’s gain grows with this need, reach-
+ing 8.1 points over Qwen2.5-VL on the top 5%, versus 3.3
+on all questions pooled. This result adds valuable nuance to
+the simple six-benchmark average.
+Comparison with same-data SFT. Qwen2.5-VL-SFT is
+trained on the same SFT data [20] as VLoop. It averages
+61.2%, 2.3 points below VLoop (SFT only), and is lower
+on every benchmark.
+The same holds at 32 frames and
+with Qwen3-VL-8B [3] as the backbone (Appendices B.1
+and B.2). Learning from answers alone, VLoop thus rea-
+sons over video more effectively than a model trained on
+the same questions.
+5.2. Ablations
+Ablations use 16 frames and report six-benchmark means.
+Which tokens to loop.
+Figure 6 compares SFT models
+trained separately with the same data, each with a differ-
+0
+3
+6
+9
+12
+0
+25
+50
+75
+100
+Needs temporal reasoning
++8.1
++3.3
++4.6
++0.8
+vs. Qwen2.5-VL
+vs. VLoop (SFT only)
+Questions ranked by need for temporal reasoning (top %)
+VLoop gain (pp)
+Figure 5. VLoop’s gains are largest on questions that need tem-
+poral reasoning. Gain over Qwen2.5-VL and over VLoop (SFT
+only) on the k% of questions that most need temporal reasoning,
+pooled over the six benchmarks; shading marks the 37% labeled
+as needing it. Bands: 95% bootstrap intervals over videos.
+59
+60
+61
+62
+63
+0
+20
+40
+60
+Added FLOPs per answer (% of r = 0)
+Mean accuracy (%)
+r = 0
+r = 1, +29%
+r = 2, +57%
+63.5
+0%
+1%
+2%
+r = 0
+r = 1, +1.2%
+r = 2, +2.4%
+Slots only
+Question + slots (default)
+All tokens
+Slots only
+Figure 6. Which tokens to loop. Six-benchmark mean accuracy at
+r = 0, 1, 2 of separately trained SFT models, each with a different
+looping scheme, against added inference FLOPs relative to r = 0.
+ent looping scheme: the question and latent slots (ours),
+every input token including the video, as in looped vision-
+language models [51, 76], or the latent slots alone, as in
+latent-block recurrence [18]. Our loop over the question
+and latent slots raises accuracy with two loops while adding
+only 2.4% inference FLOPs. Re-running every input to-
+ken, including the video, reaches similar accuracy but adds
+57% FLOPs, whereas re-running only the slots leaves accu-
+racy flat and ends 0.5 points lower. This slots-only model
+is trained on the same data and is at least as accurate at
+r = 0, so it also serves as a same-data latent-expansion
+7
+
+
+control with the appended slots: the gain with depth comes
+from refining the question together with the slots, not from
+fine-tuning or the added slots. What to loop therefore de-
+cides whether looping helps on video: the question must
+recur, but the video need not.
+Number of latent slots. Additional latent slots show dimin-
+ishing returns (Fig. 7a): accuracy rises from four to eight
+slots but not beyond, so we use M = 8.
+What ALDER learns.
+Compared with the SFT model
+(Fig. 4), ALDER raises accuracy at every exit, and the fi-
+nal model is more accurate than VLoop (SFT only) on all
+six benchmarks (Tab. 1). Its gain levels off after the first
+loop (Fig. 7b), as in other looped models, where added re-
+currence brings diminishing returns and is harder to opti-
+mize [23, 91]; we therefore do not train with more loops.
+Because ALDER also teaches the model when to reason
+further, continuing only where it expects an improvement,
+learned stopping is more accurate than fixed depth and
+random depth selection at the same mean depth.
+Fig-
+ure 8 shows two temporal reasoning questions that all five
+reasoning baselines miss: ordering a sequence of actions
+and counting repetitions. On both, the first loop changes
+VLoop’s wrong answer at r = 0 to the correct one, and
+ALDER answers after one loop on the first question and af-
+ter two on the second.
+Does the answer use the looped state? Following [44, 88],
+we drop, zero, or resample thinking latents on 3,000 ques-
+tions (Fig. 7c): these tests leave Mull-Tokens’ accuracy un-
+changed, whereas VLoop’s brings it to chance. Replacing
+the first loop’s update with another question’s changes 13%
+of answers, against 3% for removing it.
+5.3. Inference Cost
+Each loop re-runs layers 10–20 over the question and slots
+only, reusing the cached video, so it adds 1.2% inference
+FLOPs (Fig. 6). As a result, VLoop is faster than repre-
+sentative video reasoning methods (text-CoT and latent ex-
+pansion) on every benchmark while being more accurate
+(Fig. 2).
+On average, it answers about 5.0× faster than
+Video-R1 (text-CoT) and 1.9× faster than Mull-Tokens
+(latent-expansion); direct Qwen2.5-VL is faster but at the
+cost of accuracy. VLoop thus makes video reasoning cheap:
+for only 0.2 s more per question than direct answering, it
+improves on every benchmark, by up to 7.2 points on the
+temporal reasoning benchmark MVBench (Tabs. 1 and 2).
+Table 2. Accuracy and latency. Six-benchmark mean accuracy
+(Avg., %), smallest, median, and largest per-benchmark gain over
+direct answering (Min, Med., Max; pp), and mean latency per
+question (s), at 16 frames (H100, batch size one).
+Method
+Reasoning
+Avg.
+Min
+Med.
+Max
+Latency
+Qwen2.5-VL [4]
+Direct
+60.3
+–
+–
+–
+0.45
+Video-R1 [20]
+Text CoT
+60.9
+−0.4
++0.1
++2.5
+3.24
+Mull-Tokens [55]
+Latent Exp.
+61.2
+−0.5
++0.1
++4.4
+1.26
+VLoop (Ours)
+Latent Loop
+64.2
++0.8
++4.0
++7.2
+0.65
+60
+61
+62
+63
+64
+4
+8
+16
+Latent slots M
+Mean accuracy (%)
+Ours
+(a) Latent slots
+63.8
+64.0
+64.2
+64.4
+0
+1
+2
+3
+Mean extra loops
+Random,
+depth-matched
+Learned
+stopping
+(b) Depth selection
+0
+20
+40
+60
+80
+None
+Drop
+Zero
+Random
+Mull-Tokens
+VLoop
+(c) Perturbed latents
+Figure 7. Latent slots, depth selection, and perturbing think-
+ing latents. Six-benchmark mean accuracy. (a) SFT models with
+M latent slots, averaged over r = 0, 1, 2. (b) Exit policies after
+ALDER; random selection matches the learned depth frequencies.
+(c) Mull-Tokens [55] and VLoop on 3,000 questions with thinking
+latents dropped, zeroed, or resampled [44, 88]; dotted: chance.
+TVBench · egocentric sequence
+5 of 5 reasoning baselines wrong
+1/16
+6/16
+11/16
+16/16
+What is the sequence of actions shown in the video?
+C. take up bottle, screw cap, pour bottle, screw cap, put down bottle, 
+take up rod, take up beaker, stir rod, put down rod, put down beaker
+A, B, D: the same 10 actions in other orders
+r = 0  continue (1.00)
+A
+B
+C
+A ✗
+r = 1  stop (0.16)
+A
+B
+C
+C ✓
+r = 2  not run
+A
+C
+C ✓
+TVBench · action count
+5 of 5 reasoning baselines wrong
+1/16
+6/16
+11/16
+16/16
+How many times did the person repeat the action in the first set?
+A. 2    B. 3    C. 5    D. 4
+r = 0  continue (1.00)
+A
+B
+D
+B ✗†
+r = 1  continue (0.66)
+A
+B
+A ✓
+r = 2  last pass
+A
+B
+A ✓
+correct option
+VLoop's wrong answer
+other options
+width = probability
+Figure 8. Loops correct temporal answers that reasoning mod-
+els get wrong.
+Two questions that five video reasoning mod-
+els [20, 36, 45, 55, 66] all answer wrongly. Bars: VLoop’s option
+probabilities after r loops; parentheses: probability of continuing;
+box: answering depth. Options shortened; † near-tie.
+6. Conclusion
+For video-language models, rather than lengthening the rea-
+soning sequence with textual rationales or latent tokens, this
+paper has argued for deepening the reasoning chain. VLoop
+reads the video once and repeatedly refines the question and
+a small latent memory against the cached frames, so each
+additional loop costs little, and ALDER teaches it when to
+think again. Without requiring text rationales or prescribed
+latent targets, VLoop improves on its base model on ev-
+ery benchmark, with a mean gain more than four times the
+largest among text-CoT and latent-expansion methods with
+the same backbone, at a fraction of their latency. Its gains
+are largest where reasoning matters most, on questions that
+require relating observations across time. Our results offer
+a new view of how video models should reason: by think-
+ing deeper about what they have already seen rather than by
+thinking longer.
+8
+
+
+References
+[1] Arash Ahmadian, Chris Cremer, Matthias Gall´e, Marzieh
+Fadaee, Julia Kreutzer, Olivier Pietquin, Ahmet ¨Ust¨un, and
+Sara Hooker. Back to Basics: Revisiting REINFORCE-Style
+Optimization for Learning from Human Feedback in LLMs.
+In Proceedings of the 62nd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long Papers),
+pages 12248–12267, 2024. 5
+[2] Sangmin Bae, Yujin Kim, Reza Bayat, Sungnyun Kim, Jiy-
+oun Ha, Tal Schuster, Adam Fisch, Hrayr Harutyunyan, Zi-
+wei Ji, Aaron Courville, and Se-Young Yun.
+Mixture-of-
+Recursions: Learning Dynamic Recursive Depths for Adap-
+tive Token-Level Computation. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2025. 3
+[3] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, et al. Qwen3-VL Technical Report. arXiv preprint
+arXiv:2511.21631, 2025. 7, 13, 14
+[4] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun
+Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhao-
+hai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren
+Fu, Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen
+Cheng, Hang Zhang, Zhibo Yang, Haiyang Xu, and Jun-
+yang Lin. Qwen2.5-VL Technical Report. arXiv preprint
+arXiv:2502.13923, 2025. 2, 3, 6, 7, 8, 14, 16
+[5] Andrea Banino, Jan Balaguer, and Charles Blundell. Ponder-
+Net: Learning to Ponder. arXiv preprint arXiv:2107.05407,
+2021. 3, 6
+[6] Arpit Bansal, Avi Schwarzschild, Eitan Borgnia, Zeyad
+Emam, Furong Huang, Micah Goldblum, and Tom Gold-
+stein. End-to-end Algorithm Synthesis with Recurrent Net-
+works: Extrapolation without Overthinking. In Advances in
+Neural Information Processing Systems (NeurIPS), 2022. 3
+[7] Mahtab Bigverdi, Zelun Luo, Cheng-Yu Hsieh, Ethan Shen,
+Dongping Chen, Linda G. Shapiro, and Ranjay Krishna. Per-
+ception Tokens Enhance Visual Reasoning in Multimodal
+Language Models. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2025. 2
+[8] Yi Chen et al. Exploring the Effect of Reinforcement Learn-
+ing on Video Understanding: Insights from SEED-Bench-
+R1. arXiv preprint arXiv:2503.24376, 2025. 6, 17
+[9] Zhe Chen, Jiannan Wu, Wenhai Wang, Weijie Su, Guo Chen,
+Sen Xing, Muyan Zhong, Qinglong Zhang, Xizhou Zhu,
+Lewei Lu, Bin Li, Ping Luo, Tong Lu, Yu Qiao, and Jifeng
+Dai. InternVL: Scaling up Vision Foundation Models and
+Aligning for Generic Visual-Linguistic Tasks. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 24185–24198, 2024. 2
+[10] Junhao Cheng, Yuying Ge, Teng Wang, Yixiao Ge, Jing
+Liao, and Ying Shan.
+Video-Holmes: Can MLLM think
+like Holmes for complex video reasoning?
+arXiv preprint
+arXiv:2505.21374, 2025. 6
+[11] Daniel Cores, Michael Dorkenwald, Manuel Mucientes,
+Cees G. M. Snoek, and Yuki M. Asano. Lost in time: A
+new temporal benchmark for VideoLLMs.
+In The British
+Machine Vision Conference (BMVC), 2025. 5, 6
+[12] Mostafa Dehghani, Stephan Gouws, Oriol Vinyals, Jakob
+Uszkoreit, and Łukasz Kaiser.
+Universal Transformers.
+In International Conference on Learning Representations
+(ICLR), 2019. 3
+[13] Chaorui Deng, Deyao Zhu, Kunchang Li, Chenhui Gou,
+Feng Li, Zeyu Wang, Shu Zhong, Weihao Yu, Xiaonan Nie,
+Ziang Song, Guang Shi, and Haoqi Fan. Emerging Prop-
+erties in Unified Multimodal Pretraining.
+arXiv preprint
+arXiv:2505.14683, 2025. 2
+[14] Shuai Dong, Siyuan Wang, Xingyu Liu, Chenglin Li,
+Haowen Hou, and Zhongyu Wei. Interleaved Latent Visual
+Reasoning with Selective Perceptual Modeling. In Proceed-
+ings of the 64th Annual Meeting of the Association for Com-
+putational Linguistics (Volume 1: Long Papers), 2026. 2
+[15] Yang Du, Yuqi Liu, and Qin Jin. Reversed in Time: A Novel
+Temporal-Emphasized Benchmark for Cross-Modal Video-
+Text Retrieval. In ACM International Conference on Multi-
+media (ACM MM), 2024. 6, 17
+[16] Rohan Dugad, Mi Luo, and Kristen Grauman. Watching It-
+self Watch: Self-Auditing Visual Reliance for Video Reason-
+ing. In Advances in Neural Information Processing Systems
+(NeurIPS), 2026. 1, 2, 6, 14
+[17] Yue Fan, Xuehai He, Diji Yang, Kaizhi Zheng, Ching-Chen
+Kuo, Yuting Zheng, Sravana Jyothi Narayanaraju, Xinze
+Guan, and Xin Eric Wang. GRIT: Teaching MLLMs to Think
+with Images. In Advances in Neural Information Processing
+Systems (NeurIPS), 2025. 2
+[18] Ying Fan, Anej Svete, and Kangwook Lee.
+Bridging the
+Gap Between Latent and Explicit Reasoning with Looped
+Transformers. arXiv preprint arXiv:2606.31779, 2026. 3, 7
+[19] Evelina Fedorenko, Steven T. Piantadosi, and Edward A. F.
+Gibson.
+Language is primarily a tool for communication
+rather than thought. Nature, 630(8017):575–586, 2024. 1
+[20] Kaituo Feng, Kaixiong Gong, Bohao Li, Zonghao Guo,
+Yibing Wang, Tianshuo Peng, Junfei Wu, Xiaoying Zhang,
+Benyou Wang, and Xiangyu Yue. Video-R1: Reinforcing
+Video Reasoning in MLLMs. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2025. 1, 2, 3, 6, 7, 8,
+14, 17, 18
+[21] Chaoyou Fu, Yuhan Dai, Yongdong Luo, Lei Li, Shuhuai
+Ren, Renrui Zhang, Zihan Wang, Chenyu Zhou, Yunhang
+Shen, Mengdan Zhang, et al. Video-MME: The first-ever
+comprehensive evaluation benchmark of multi-modal LLMs
+in video analysis. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2025. 6
+[22] Lin Fu, Zheyuan Yang, Yang Wang, Tingyu Song, Arman
+Cohan, and Yilun Zhao. VideoKR: Towards Knowledge- and
+Reasoning-Intensive Video Understanding. In International
+Conference on Machine Learning (ICML), 2026. 6, 17
+[23] Jonas Geiping, Sean McLeish, Neel Jain, John Kirchenbauer,
+Siddharth Singh, Brian R. Bartoldson, Bhavya Kailkhura,
+Abhinav Bhatele, and Tom Goldstein. Scaling up Test-Time
+Compute with Latent Reasoning: A Recurrent Depth Ap-
+proach. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), 2025. 3, 8
+[24] Sachin Goyal, Ziwei Ji, Ankit Singh Rawat, Aditya Krishna
+Menon, Sanjiv Kumar, and Vaishnavh Nagarajan. Think be-
+9
+
+
+fore you speak: Training Language Models With Pause To-
+kens. In International Conference on Learning Representa-
+tions (ICLR), 2024. 2
+[25] Alex Graves.
+Adaptive Computation Time for Recurrent
+Neural Networks. arXiv preprint arXiv:1603.08983, 2016.
+3
+[26] Jiawei Gu, Yunzhuo Hao, Huichen Will Wang, Linjie Li,
+Michael Qizhe Shieh, Yejin Choi, Ranjay Krishna, and Yu
+Cheng. ThinkMorph: Emergent Properties in Multimodal
+Interleaved Chain-of-Thought Reasoning. In International
+Conference on Learning Representations (ICLR), 2026. 2
+[27] Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li, Zhit-
+ing Hu, Jason Weston, and Yuandong Tian. Training Large
+Language Models to Reason in a Continuous Latent Space.
+In Conference on Language Modeling (COLM), 2025. 1, 2
+[28] Jack Hong, Chenxiao Zhao, ChengLin Zhu, Weiheng Lu,
+Guohai Xu, and Xing Yu. DeepEyesV2: Toward Agentic
+Multimodal Model. In International Conference on Learn-
+ing Representations (ICLR), 2026. 2
+[29] Zi-Yuan Hu, Zicong Tang, Shijia Huang, Yanyang Li,
+Michael R. Lyu, and Liwei Wang.
+VideoLatent: Video-
+Language Learning via Latent Self-Forcing. arXiv preprint
+arXiv:2606.22870, 2026. 1, 2, 3, 6, 7, 14, 18
+[30] Wenxuan Huang, Bohan Jia, Zijie Zhai, Shaosheng Cao,
+Zheyu Ye, Fei Zhao, Zhe Xu, Xu Tang, Yao Hu, and Shao-
+hui Lin. Vision-R1: Incentivizing Reasoning Capability in
+Multimodal Large Language Models. In International Con-
+ference on Learning Representations (ICLR), 2026. 1, 2
+[31] Chaoya Jiang, Yongrui Heng, Wei Ye, Han Yang, Haiyang
+Xu, Ming Yan, Ji Zhang, Fei Huang, and Shikun Zhang.
+VLM-R3: Region Recognition, Reasoning, and Refinement
+for Enhanced Multimodal Chain-of-Thought. In Advances in
+Neural Information Processing Systems (NeurIPS), 2025. 2
+[32] Alexia Jolicoeur-Martineau.
+Less is More:
+Recur-
+sive Reasoning with Tiny Networks.
+arXiv preprint
+arXiv:2510.04871, 2025. 3
+[33] Harsh Kohli, Srinivasan Parthasarathy, Huan Sun, and
+Yuekun Yao. Loop, Think, & Generalize: Implicit Reason-
+ing in Recurrent-Depth Transformers. In Conference on Lan-
+guage Modeling (COLM), 2026. 3
+[34] Ang Li, Charles Wang, Deqing Fu, Kaiyu Yue, Zikui Cai,
+Wang Bill Zhu, Ollie Liu, Peng Guo, Willie Neiswanger,
+Furong Huang, Tom Goldstein, and Micah Goldblum. Zebra-
+CoT: A Dataset for Interleaved Vision-Language Reason-
+ing. In International Conference on Learning Representa-
+tions (ICLR), 2026. 2
+[35] Bo Li, Yuanhan Zhang, Dong Guo, Renrui Zhang, Feng Li,
+Hao Zhang, Kaichen Zhang, Peiyuan Zhang, Yanwei Li, Zi-
+wei Liu, and Chunyuan Li. LLaVA-OneVision: Easy Visual
+Task Transfer. Transactions on Machine Learning Research
+(TMLR), 2025. 2
+[36] Bangzheng Li, Ximeng Sun, Jiang Liu, Ze Wang, Jialian Wu,
+Xiaodong Yu, Hao Chen, Emad Barsoum, Muhao Chen, and
+Zicheng Liu. Latent Visual Reasoning. In International Con-
+ference on Learning Representations (ICLR), 2026. 1, 2, 6,
+7, 8, 14
+[37] Chengzu Li, Wenshan Wu, Huanyu Zhang, Yan Xia,
+Shaoguang Mao, Li Dong, Ivan Vuli´c, and Furu Wei. Imag-
+ine While Reasoning in Space: Multimodal Visualization-of-
+Thought. In International Conference on Machine Learning
+(ICML), 2025. 2
+[38] Kunchang Li, Yali Wang, Yinan He, Yizhuo Li, Yi Wang, Yi
+Liu, Zun Wang, Jilan Xu, Guo Chen, Ping Luo, Limin Wang,
+and Yu Qiao.
+MVBench: A comprehensive multi-modal
+video understanding benchmark. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), 2024.
+5, 6
+[39] Yiming Liang, Yixiao Chen, Yiyang Zhou, Yixuan Wang,
+Shoubin Yu, Andong Deng, Fuxiao Liu, Qin Zhang, Chen
+Chen, Mohit Bansal, and Huaxiu Yao. STORM: Internal-
+ized Modeling for Spatial-Temporal Reasoning in Video-
+Language Models. arXiv preprint arXiv:2605.26014, 2026.
+1, 2, 6, 14
+[40] Kai Liu, Jungang Li, Yuchong Sun, Shengqiong Wu,
+Jianzhang Gao, Daoan Zhang, Wei Zhang, Sheng Jin,
+Sicheng Yu, Geng Zhan, Jiayi Ji, Fan Zhou, Liang Zheng,
+Shuicheng Yan, Hao Fei, and Tat-Seng Chua.
+JavisGPT:
+A Unified Multi-modal LLM for Sounding-Video Compre-
+hension and Generation. In Advances in Neural Information
+Processing Systems (NeurIPS), 2025. 2
+[41] Shuming Liu, Mingchen Zhuge, Changsheng Zhao, Jun
+Chen, Lemeng Wu, Zechun Liu, Chenchen Zhu, Zhipeng
+Cai, Chong Zhou, Haozhe Liu, Ernie Chang, Saksham Suri,
+Hongyu Xu, Qi Qian, Wei Wen, Balakrishnan Varadarajan,
+Zhuang Liu, Hu Xu, Florian Bordes, Raghuraman Krish-
+namoorthi, Bernard Ghanem, Vikas Chandra, and Yunyang
+Xiong. VideoAuto-R1: Video Auto Reasoning via Think-
+ing Once, Answering Twice. In IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2026. 2
+[42] Yuanxin Liu, Shicheng Li, Yi Liu, Yuxiang Wang, Shuhuai
+Ren, Lei Li, Sishuo Chen, Xu Sun, and Lu Hou. TempCom-
+pass: Do video LLMs really understand videos? In Findings
+of the Association for Computational Linguistics: ACL 2024,
+2024. 6
+[43] Mi Luo, Zihui Xue, Alex Dimakis, and Kristen Grauman.
+When Thinking Drifts: Evidential Grounding for Robust
+Video Reasoning. In Advances in Neural Information Pro-
+cessing Systems (NeurIPS), 2025. 1, 2, 3, 6, 7, 14, 18
+[44] Mi Luo, Rohan Dugad, Zihui Xue, Alex Dimakis, and Kris-
+ten Grauman. Mental Imagery That Matters: Curing Latent
+Collapse in Multimodal Reasoning. In Advances in Neural
+Information Processing Systems (NeurIPS), 2026. 1, 2, 3, 8
+[45] Jiahao Meng, Xiangtai Li, Haochen Wang, Yue Tan, Tao
+Zhang, Lingdong Kong, Yunhai Tong, Anran Wang, Zhiyang
+Teng, Yujing Wang, and Zhuochen Wang. Open-o3-Video:
+Grounded Video Reasoning with Explicit Spatio-Temporal
+Evidence. In International Conference on Machine Learn-
+ing (ICML), 2026. 1, 6, 7, 8, 14
+[46] OpenAI.
+GPT-4o
+System
+Card.
+arXiv
+preprint
+arXiv:2410.21276, 2024. 2
+[47] Siqu Ou, Hongcheng Liu, Pingjie Wang, Yusheng Liao,
+Chuan Xuan, Yanfeng Wang, and Yu Wang. Bridging the
+Dynamic Perception Gap: Training-Free Draft Chain-of-
+Thought for Dynamic Multimodal Spatial Reasoning.
+In
+10
+
+
+Findings of the Association for Computational Linguistics:
+EMNLP 2025, pages 6560–6578, 2025. 2
+[48] Suhyeong Park, Junha Jung, and Jaewoo Kang.
+Reason
+Through the Latent! Making Latent Visual Reasoning Nec-
+essary. arXiv preprint arXiv:2609.06746, 2026. 3
+[49] Viorica P˘atr˘aucean et al.
+Perception Test: A Diagnostic
+Benchmark for Multimodal Video Models. In Advances in
+Neural Information Processing Systems Datasets and Bench-
+marks Track, 2023. 6, 17
+[50] Joel Pearson and Rebecca Keogh. Redefining visual working
+memory: A cognitive-strategy, brain-region approach. Cur-
+rent Directions in Psychological Science, 28(3):266–273,
+2019. 3
+[51] Zhe Qian,
+Ziyang Gong,
+Zhongxing Xu,
+Hehan Li,
+Zhonghua Wang, Hanmeng Liu, Liwei Qian, Xin Pei, Peizhi
+Xu, Fei Luo, Mingxuan Wang, Xue Yang, Shiwei Liu, Yan-
+biao Ma, Junchi Yan, and Jungong Han. LoopVL: Recurrent
+Visual Intelligence. arXiv preprint arXiv:2609.38426, 2026.
+3, 7
+[52] Yiming
+Qin,
+Bomin
+Wei,
+Jiaxin
+Ge,
+Konstantinos
+Kallidromitis, Stephanie Fu, Trevor Darrell, and XuDong
+Wang.
+Chain-of-Visual-Thought: Teaching VLMs to See
+and Think Better with Continuous Visual Tokens. In Euro-
+pean Conference on Computer Vision (ECCV), 2026. 1, 2
+[53] Qwen Team.
+Qwen3.8-Max: A new bar for coding and
+cowork, 2026. 7, 15
+[54] Arijit Ray, Jiafei Duan, Ellis Brown, Reuben Tan, Dina
+Bashkirova, Rose Hendrix, Kiana Ehsani, Aniruddha Kem-
+bhavi, Bryan A. Plummer, Ranjay Krishna, Kuo-Hao Zeng,
+and Kate Saenko. SAT: Dynamic Spatial Aptitude Training
+for Multimodal Language Models. In Conference on Lan-
+guage Modeling (COLM), 2025. 2
+[55] Arijit Ray, Ahmed Abdelkader, Chengzhi Mao, Bryan A.
+Plummer, Kate Saenko, Ranjay Krishna, Leonidas Guibas,
+and Wen-Sheng Chu. Mull-Tokens: Modality-Agnostic La-
+tent Thinking. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR) Findings, 2026. 1, 2, 3, 5,
+6, 7, 8, 14
+[56] Nikunj Saunshi, Nishanth Dikkala, Zhiyuan Li, Sanjiv Ku-
+mar, and Sashank J. Reddi. Reasoning with Latent Thoughts:
+On the Power of Looped Transformers.
+In International
+Conference on Learning Representations (ICLR), 2025. 3
+[57] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the Lim-
+its of Mathematical Reasoning in Open Language Models.
+arXiv preprint arXiv:2402.03300, 2024. 6
+[58] Zhenyi Shen, Hanqi Yan, Linhai Zhang, Zhanghao Hu, Yali
+Du, and Yulan He. CODI: Compressing Chain-of-Thought
+into Continuous Space via Self-Distillation.
+In Confer-
+ence on Empirical Methods in Natural Language Processing
+(EMNLP), pages 677–693, 2025. 2
+[59] Yansong Tang, Dajun Ding, Yongming Rao, Yu Zheng,
+Danyang Zhang, Lili Zhao, Jiwen Lu, and Jie Zhou. Coin:
+A large-scale dataset for comprehensive instructional video
+analysis. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2019. 2
+[60] Jintao Tong, Jiaqi Gu, Yujing Lou, Lubin Fan, Yixiong Zou,
+Yue Wu, Jieping Ye, and Ruixuan Li.
+Sketch-in-Latents:
+Eliciting Unified Reasoning in MLLMs.
+arXiv preprint
+arXiv:2512.16584, 2025. 2
+[61] Jingqi Tong, Yurong Mou, Hangcheng Li, Mingzhe Li,
+Yongzhuo Yang, Ming Zhang, Qiguang Chen, Tianyi Liang,
+Xiaomeng Hu, Yining Zheng, Xinchi Chen, Jun Zhao, Xu-
+anjing Huang, and Xipeng Qiu. Thinking with Video: Video
+Generation as a Promising Multimodal Reasoning Paradigm.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2026. 2
+[62] Shengbang Tong, Ellis Brown, Penghao Wu, Sanghyun
+Woo, Manoj Middepogu, Sai Charitha Akula, Jihan Yang,
+Shusheng Yang, Adithya Iyer, Xichen Pan, Ziteng Wang,
+Rob Fergus, Yann LeCun, and Saining Xie.
+Cambrian-1:
+A Fully Open, Vision-Centric Exploration of Multimodal
+LLMs. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), 2024. 2
+[63] Guan Wang, Jin Li, Yuhao Sun, Xing Chen, Changling
+Liu, Yue Wu, Meng Lu, Sen Song, and Yasin Abbasi
+Yadkori.
+Hierarchical Reasoning Model.
+arXiv preprint
+arXiv:2506.21734, 2025. 3
+[64] Haozhe Wang, Alex Su, Weiming Ren, Fangzhen Lin, and
+Wenhu Chen.
+Pixel Reasoner: Incentivizing Pixel Space
+Reasoning via Curiosity-Driven Reinforcement Learning.
+In Advances in Neural Information Processing Systems
+(NeurIPS), 2025. 2
+[65] Maijunxian Wang, Ruisi Wang, Juyi Lin, Ran Ji, Thadd¨aus
+Wiedemer, Qingying Gao, Dezhi Luo, Yaoyao Qian, Lianyu
+Huang, Zelong Hong, et al. A Very Big Video Reasoning
+Suite.
+In International Conference on Machine Learning
+(ICML), 2026. 2
+[66] Qi Wang, Yanrui Yu, Ye Yuan, Rui Mao, and Tianfei
+Zhou. VideoRFT: Incentivizing Video Reasoning Capabil-
+ity in MLLMs via Reinforced Fine-Tuning. In Advances in
+Neural Information Processing Systems (NeurIPS), 2025. 1,
+6, 7, 8, 14
+[67] Qixun Wang, Yang Shi, Yifei Wang, Yuanxing Zhang,
+Pengfei Wan, Kun Gai, Xianghua Ying, and Yisen Wang.
+Monet: Reasoning in Latent Visual Space Beyond Image
+and Language. In IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), 2026. 2
+[68] Ruisi Wang, Zhongang Cai, Fanyi Pu, Junxiang Xu, Wanqi
+Yin, Maijunxian Wang, Ran Ji, Chenyang Gu, Bo Li,
+Ziqi Huang, Hokin Deng, Dahua Lin, Ziwei Liu, and Lei
+Yang.
+Demystifying Video Reasoning.
+arXiv preprint
+arXiv:2603.16870, 2026. 2
+[69] Xuezhi Wang, Jason Wei, Dale Schuurmans, Quoc Le, Ed
+Chi, Sharan Narang, Aakanksha Chowdhery, and Denny
+Zhou. Self-Consistency Improves Chain of Thought Rea-
+soning in Language Models. In International Conference on
+Learning Representations (ICLR), 2023. 2
+[70] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+Bosma, Brian Ichter, Fei Xia, Ed Chi, Quoc Le, and Denny
+Zhou.
+Chain-of-Thought Prompting Elicits Reasoning in
+Large Language Models. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2022. 1, 2
+11
+
+
+[71] Thadd¨aus Wiedemer, Yuxuan Li, Paul Vicol, Shixiang Shane
+Gu, Nick Matarese, Kevin Swersky, Been Kim, Priyank
+Jaini, and Robert Geirhos. Video models are zero-shot learn-
+ers and reasoners. arXiv preprint arXiv:2509.20328, 2025.
+2
+[72] Bo Wu, Shoubin Yu, Zhenfang Chen, Joshua B. Tenenbaum,
+and Chuang Gan. STAR: A Benchmark for Situated Rea-
+soning in Real-World Videos. In Advances in Neural Infor-
+mation Processing Systems Datasets and Benchmarks Track,
+2021. 6, 17
+[73] Yecheng Wu, Zhuoyang Zhang, Junyu Chen, Haotian Tang,
+Dacheng Li, Yunhao Fang, Ligeng Zhu, Enze Xie, Hongxu
+Yin, Li Yi, Song Han, and Yao Lu. VILA-U: a Unified Foun-
+dation Model Integrating Visual Understanding and Genera-
+tion. In International Conference on Learning Representa-
+tions (ICLR), 2025. 2
+[74] Haotian Xia, Zilin Xiao, Junbo Zou, Vicente Ordonez, and
+Hanjie Chen. Perception Before Reasoning: Dynamic La-
+tent Reasoning for Video Understanding and Question An-
+swering. arXiv preprint arXiv:2608.04124, 2026. 1, 2, 3, 6,
+7, 18
+[75] Junbin Xiao, Xindi Shang, Angela Yao, and Tat-Seng Chua.
+NExT-QA: Next phase of question-answering to explaining
+temporal actions.
+In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2021. 6
+[76] Ruihan Xu, Yuting Gao, Lan Wang, Jianing Li, Weihao
+Chen, Qingpei Guo, Ming Yang, and Shiliang Zhang. Loop-
+ing Back to Move Forward: Recursive Transformers for Effi-
+cient and Flexible Large Multimodal Models. arXiv preprint
+arXiv:2602.09080, 2026. 3, 7
+[77] Yi Xu, Chengzu Li, Han Zhou, Xingchen Wan, Caiqi Zhang,
+Anna Korhonen, and Ivan Vuli´c.
+Visual Planning: Let’s
+Think Only with Images.
+In International Conference on
+Learning Representations (ICLR), 2026. 2
+[78] Zihui Xue, Kumar Ashutosh, and Kristen Grauman. Learn-
+ing object state changes in videos: An open-world perspec-
+tive. In IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 18493–18503, 2024. 2
+[79] Zihui Xue, Joungbin An, Xitong Yang, and Kristen Grau-
+man. Progress-aware video frame captioning. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 13639–13650, 2025. 2
+[80] Zuhao Yang, Sudong Wang, Kaichen Zhang, Keming Wu,
+Sicong Leng, Yifan Zhang, Bo Li, Chengwei Qin, Shijian
+Lu, Xingxuan Li, and Lidong Bing. LongVT: Incentiviz-
+ing “Thinking with Long Videos” via Native Tool Calling.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2026. 2
+[81] Zeyuan Yang, Xueyang Yu, Delin Chen, Maohao Shen, and
+Chuang Gan. Machine Mental Imagery: Empower Multi-
+modal Reasoning with Latent Visual Tokens. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2026. 1, 2, 3
+[82] Kexin Yi, Chuang Gan, Yunzhu Li, Pushmeet Kohli, Ji-
+ajun Wu, Antonio Torralba, and Joshua B. Tenenbaum.
+CLEVRER: Collision Events for Video Representation and
+Reasoning. In International Conference on Learning Repre-
+sentations (ICLR), 2020. 2, 6, 17
+[83] Qifan Yu, Zhenyu He, Sijie Li, Xun Zhou, Jun Zhang,
+Jingjing Xu, and Di He. Enhancing Auto-regressive Chain-
+of-Thought through Loop-Aligned Reasoning. In Proceed-
+ings of the 19th Conference of the European Chapter of the
+Association for Computational Linguistics (Volume 1: Long
+Papers), pages 2206–2222. Association for Computational
+Linguistics, 2026. 3
+[84] Zhuoran Yu and Yong Jae Lee.
+How Multimodal LLMs
+Solve Image Tasks: A Lens on Visual Grounding, Task Rea-
+soning, and Answer Decoding. In Conference on Language
+Modeling (COLM), 2025. 4, 6, 13, 14, 16
+[85] Huanyu Zhang, Wenshan Wu, Chengzu Li, Ning Shang, Yan
+Xia, Yangyu Huang, Yifan Zhang, Li Dong, Zhang Zhang,
+Liang Wang, Tieniu Tan, and Furu Wei. Latent Sketchpad:
+Sketching Visual Thoughts to Elicit Multimodal Reasoning
+in MLLMs. arXiv preprint arXiv:2510.24514, 2025. 2
+[86] Haoji Zhang, Xin Gu, Jiawen Li, Chixiang Ma, Sule Bai,
+Chubin Zhang, Bowen Zhang, Zhichao Zhou, Dongliang He,
+and Yansong Tang. Thinking With Videos: Multimodal Tool-
+Augmented Reinforcement Learning for Long Video Rea-
+soning. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2026. 2
+[87] Shufan Zhang, Ziyue Lin, Bairun Wang, Lei Jin, Xuand-
+ing Ding, Xinzhu Ma, and Kunlin Yang. VTI-CoT: Visual-
+Textual Interleaved Chain of Thought for Video Reasoning.
+arXiv preprint arXiv:2606.05736, 2026. 2, 3, 6, 14
+[88] Tianyi Zhang, Mahtab Bigverdi, and Ranjay Krishna.
+Ablate-to-Validate:
+Are Vision-Language Models Really
+Using Continuous Thought Tokens?
+arXiv preprint
+arXiv:2605.21642, 2026. 1, 2, 3, 8
+[89] Yongheng Zhang, Zhipeng Xu, Hao Wu, Yinghui Li, Di Yin,
+Xing Sun, and Philip S. Yu. Latent Visual Cache for Video
+Reasoning. arXiv preprint arXiv:2607.02607, 2026. 2
+[90] Ziwei Zheng, Michael Yang, Jack Hong, Chenxiao Zhao,
+Guohai Xu, Le Yang, Chao Shen, and Xing Yu.
+Deep-
+Eyes: Incentivizing “Thinking with Images” via Reinforce-
+ment Learning.
+In International Conference on Learning
+Representations (ICLR), 2026. 2
+[91] Rui-Jie Zhu, Zixuan Wang, Kai Hua, Tianyu Zhang, Ziniu
+Li, Haoran Que, Boyi Wei, Zixin Wen, Fan Yin, He Xing, Lu
+Li, Jiajun Shi, Kaijing Ma, Shanda Li, Taylor Kergan, An-
+drew Smith, Xingwei Qu, Mude Hui, Bohong Wu, Qiyang
+Min, Hongzhi Huang, Xun Zhou, Wei Ye, Jiaheng Liu,
+Jian Yang, Yunfeng Shi, Chenghua Lin, Enduo Zhao, Tianle
+Cai, Ge Zhang, Wenhao Huang, Yoshua Bengio, and Jason
+Eshraghian. Scaling Latent Reasoning via Looped Language
+Models. arXiv preprint arXiv:2510.25741, 2025. 3, 8
+12
+
+
+Appendix
+A Video Summary
+13
+B
+Additional Results
+13
+B.1
+Results at 32 Frames
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B.2
+Qwen3-VL Backbone . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B.3
+Supervised Training on the RL Data . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+B.4
+Which Layers to Loop
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+C Questions That Need Temporal Reasoning
+14
+D Qualitative Examples
+15
+E
+Inference Cost
+15
+F
+Architecture and SFT Details
+16
+G ALDER Implementation Details
+17
+G.1
+All-Depth Answer Objective . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+G.2
+Stopping Objective . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+G.3
+RL Training Data . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+H Evaluation Protocol
+17
+I
+Complete Depth Analysis
+18
+A. Video Summary
+We invite readers to watch the video summary on our
+project page, https://vision.cs.utexas.edu/
+projects/vloop, for an overview of VLoop, ALDER,
+and the main results. The page also animates the looped re-
+finement and qualitative examples, showing loop by loop
+how VLoop works, how its answer changes, and when
+ALDER decides to stop.
+B. Additional Results
+We extend the main results in four ways: more input frames,
+a second backbone, a control for the data that ALDER trains
+on, and an ablation of the looped layers.
+B.1. Results at 32 Frames
+Table 3 repeats the main comparison at 32 frames, adding
+VIOS, STORM, and VTI-CoT, which report only 32-frame
+results and release no checkpoints. The findings of Sec. 5.1
+hold at 32 frames. VLoop is more accurate than every base-
+line on all six benchmarks and achieves the highest mean,
+65.3%, a gain of 3.3 points over direct Qwen2.5-VL, against
+at most 1.0 for the reasoning baselines with all six scores.
+The margins are again largest on the temporal reasoning
+benchmarks: on TVBench, VLoop is 2.4 points above the
+best baseline, versus 0.4 and 0.2 on NExT-QA and Video-
+MME. The final model is more accurate than VLoop (SFT
+only) on five of six benchmarks. Qwen2.5-VL-SFT aver-
+ages 62.9%, 1.9 points below VLoop (SFT only), and is
+lower on each benchmark.
+B.2. Qwen3-VL Backbone
+Table 4 repeats the main comparison with Qwen3-VL-8B-
+Instruct [3] as the backbone. VLoop improves on direct
+Qwen3-VL by 3.6 points at 16 frames and 3.4 at 32, and
+ALDER adds 1.5 and 1.6 points over VLoop (SFT only),
+more than with Qwen2.5-VL (0.7 and 0.5). Qwen3-VL-
+SFT, trained with the same SFT data as VLoop, is 3.4 and
+3.0 points below VLoop (SFT only) and lower on every
+benchmark, so the gain comes from the loop rather than
+from the data.
+Looped layers. Qwen3-VL’s decoder has 36 layers rather
+than 28, so we locate the recurrent block with a probe of
+the pretrained backbone. At each decoder layer, we mea-
+sure how much the question states change and how much
+they depend on the video, the latter by replacing the video
+with another. On Qwen2.5-VL, the per-layer change settles
+at layer 10 and rises again at layer 21, and the dependence
+on the video peaks in between. The probe thus marks lay-
+ers 10–20, the same layers that prior work [84] identifies
+as the reasoning layers of Qwen2-VL, which has the same
+28-layer decoder. On Qwen3-VL, the same landmarks fall
+at layers 13 and 22, so the recurrent block comprises layers
+13–21 (zero-indexed).
+13
+
+
+Table 3. Main results at 32 frames. Accuracy (%) of 7B models at 32 frames, with the same score sources and notation as Tab. 1; bold
+marks the best per column. VLoop models are the 16-frame-trained checkpoints evaluated with 32 input frames. Green: change from
+Qwen2.5-VL with direct answering at 32 frames.
+Temporal reasoning
+Complex & causal reasoning
+General
+Method
+Reasoning
+MVBench
+TempCompass
+TVBench
+VideoHolmes
+NExT-QA
+Video-MME
+Avg.
+Qwen2.5-VL [4]
+Direct
+64.2
+73.7
+53.1
+40.4
+81.5
+59.2
+62.0
+Video-R1 [20]
+Text CoT
+63.9
+73.2
+52.4
+42.2
+79.7
+59.3
+61.8
+VideoRFT [66]
+Text CoT
+62.1
+73.7
+55.3
+41.3
+77.7
+59.8
+61.6
+Video-VER [43]
+Text CoT
+64.1
+74.0
+52.8
+–
+–
+59.3
+–
+Open-o3-Video [45]
+Text CoT
+66.0
+71.8
+56.8
+41.2
+81.2
+61.3
+63.0
+VIOS [16]
+Text CoT
+65.5
+72.8
+52.2
+–
+–
+59.6
+–
+LVR [36]
+Latent Expansion
+65.1
+72.0
+53.0
+34.8
+81.5
+60.5
+61.1
+Mull-Tokens [55]
+Latent Expansion
+68.5
+73.6
+53.6
+40.3
+79.9
+59.5
+62.6
+STORM [39]
+Latent Expansion
+61.1
+74.3
+–
+37.8
+–
+61.0
+–
+VTI-CoT [87]
+Latent Expansion
+65.9
+74.5
+–
+–
+–
+59.6
+–
+VideoLatent [29]
+Latent Expansion
+69.4
+74.1
+–
+–
+–
+61.4
+–
+Qwen2.5-VL-SFT†
+Direct
+67.3
+74.6
+54.3
+41.5
+80.6
+59.3
+62.9
+VLoop (SFT only)
+Latent Loop
+69.8
+75.0
+58.2
+42.2
+81.7
+62.2
+64.8
+VLoop (Ours)
+Latent Loop
+70.4 (+6.2)
+76.1 (+2.4)
+59.2 (+6.1)
+42.8 (+2.4)
+81.9 (+0.4)
+61.6 (+2.4)
+65.3 (+3.3)
+Table 4. VLoop on Qwen3-VL-8B. Accuracy (%) at 16 and 32 frames with Qwen3-VL-8B-Instruct as the backbone of every row; all rows
+use identical frames within each frame budget. 32-frame rows evaluate the 16-frame-trained checkpoints with 32 input frames. †: SFT on
+the same training data as VLoop. Green rows are ours: SFT only uses r = 2; the final model (Ours) adds ALDER and uses adaptive depth.
+Qwen3-VL answers directly, and its answer letter is credited however it is formatted (e.g., <A> </A>). Green: change from Qwen3-VL
+with direct answering at the same frame budget. Bold marks the best per column within each frame budget.
+Temporal reasoning
+Complex & causal reasoning
+General
+Method
+Reasoning
+MVBench
+TempCompass
+TVBench
+VideoHolmes
+NExT-QA
+Video-MME
+Avg.
+16 frames
+Qwen3-VL [3]
+Direct
+66.2
+76.5
+56.8
+40.1
+81.0
+60.9
+63.6
+Qwen3-VL-SFT†
+Direct
+65.8
+73.7
+53.7
+42.2
+79.1
+59.7
+62.3
+VLoop (SFT only)
+Latent Loop
+69.7 (+3.5)
+76.0 (-0.5)
+59.2 (+2.4)
+46.5 (+6.4)
+82.0 (+1.0)
+60.6 (-0.3)
+65.7 (+2.1)
+VLoop (Ours)
+Latent Loop
+70.0 (+3.8)
+79.1 (+2.6)
+61.9 (+5.1)
+47.4 (+7.3)
+82.9 (+1.9)
+62.1 (+1.2)
+67.2 (+3.6)
+32 frames
+Qwen3-VL [3]
+Direct
+68.3
+76.9
+59.5
+40.6
+82.7
+64.5
+65.4
+Qwen3-VL-SFT†
+Direct
+67.4
+74.8
+56.5
+43.7
+80.3
+62.8
+64.2
+VLoop (SFT only)
+Latent Loop
+70.7 (+2.4)
+76.1 (-0.8)
+60.3 (+0.8)
+48.8 (+8.2)
+82.7 (+0.0)
+64.9 (+0.4)
+67.2 (+1.8)
+VLoop (Ours)
+Latent Loop
+71.3 (+3.0)
+79.4 (+2.5)
+64.3 (+4.8)
+49.9 (+9.3)
+83.8 (+1.1)
+64.4 (-0.1)
+68.8 (+3.4)
+Training. Frames are resized with Qwen3-VL’s own video
+preprocessing, with at most 401,408 pixels per frame. SFT
+uses the same data and recipe as for Qwen2.5-VL (Sec. 5).
+For ALDER, the RL data are reselected from the same
+candidates with the rule in Appendix G.3, profiled by the
+Qwen3-VL SFT model, giving 14,896 questions and one
+epoch of 621 updates; the RL recipe is unchanged.
+B.3. Supervised Training on the RL Data
+ALDER adds 15,237 training questions (Appendix G.3). To
+separate their effect from that of ALDER, we continue train-
+ing VLoop (SFT only) on the same questions for one epoch,
+with Eq. (3) and RSFT = 2.
+The additional training raises the six-benchmark mean
+by 0.2 points at 16 frames and 0.0 at 32, whereas ALDER
+raises it by 0.7 and 0.5 (Fig. 9). The gain of VLoop over
+VLoop (SFT only) therefore comes from ALDER, not from
+the additional questions.
+B.4. Which Layers to Loop
+VLoop loops decoder layers 10–20 of Qwen2.5-VL [4], fol-
+lowing prior work that places reasoning in these layers [84].
+Figure 10 compares VLoop (SFT only) with a model trained
+identically, except that the question and latent slots loop
+through all 28 layers. Over layers 10–20, accuracy rises
+with every loop, and each loop adds 1.2% FLOPs. Over all
+layers, accuracy also rises with a second loop, but one loop
+over layers 10–20 reaches higher accuracy than two loops
+over all layers, at one-fifth of the added FLOPs. The all-
+layer model gives no valid answer at r = 0, so it cannot
+stop without a loop. Re-running the early and late layers
+therefore adds cost but not accuracy.
+C. Questions That Need Temporal Reasoning
+This section details the question labels behind Fig. 5 and
+reports the gains on the labeled questions.
+Probe model and inputs. The labels come from Qwen3.8-
+14
+
+
+63.0
+63.5
+64.0
+64.5
+63.5
+63.7
+64.2
+16 frames
+64.5
+65.0
+65.5
+64.8
+64.8
+65.3
+32 frames
+Accuracy (%)
+VLoop (SFT only)
++ SFT on RL data
+VLoop (Ours)
+Figure 9. Supervised training on the RL data. Six-benchmark
+mean accuracy (%) at 16 and 32 frames; the SFT models are eval-
+uated at r = 2. VLoop (SFT only) and VLoop (Ours) are the rows
+of Tabs. 1 and 3. Axes do not start at zero.
+63.5
+0
+2
+4
+6
+Added FLOPs per answer (% of r = 0)
+Mean accuracy (%)
+r = 0: no valid answer (0%)
+r = 0
+r = 1
+r = 2
+r = 1
+r = 2
+Layers 10–20 (default)
+All 28 layers
+Figure 10. Which layers to loop. Six-benchmark mean accuracy
+against added inference FLOPs relative to r = 0, for separately
+trained SFT models that loop the question and latent slots through
+layers 10–20 or through all 28 layers. The all-layer model gives
+no valid answer at r = 0.
+27B [53], a newer model than the Qwen2.5-VL backbone
+of all compared methods, used without training. It answers
+all 27,166 questions of the six benchmarks with the same 16
+frames as VLoop, under four inputs: the question and op-
+tions alone; the middle frame as one image; the 16 frames as
+a video in a fixed random order; and the 16 frames as a video
+in their original order. With thinking disabled, we take its
+probabilities of the offered option letters. The probe’s ac-
+curacy is 47.1% from the question alone, 55.4% from one
+frame, 62.4% from shuffled frames, and 71.1% from frames
+in order.
+Label and ranking. For a question with K options, let pc
+be the probe’s probability of the correct option under in-
+put c and sc = (pc −1/K)/(1 −1/K), so that chance
+gives 0 and certainty gives 1. We define ∆= sordered −
+max(stext, sframe, sshuffled). A question is labeled as need-
+ing temporal reasoning if ∆> 0, that is, if the frames
+in order raise the probability of the correct answer above
+all three other inputs; this holds for 10,005 of the 27,166
+questions (36.8%). Figure 5 ranks questions by decreasing
+∆. Gains are pooled over questions rather than averaged
+over benchmarks, so the gain over Qwen2.5-VL on all ques-
+tions (3.3 points) differs from the benchmark-mean gain in
+Tab. 1 (3.9). Confidence intervals come from a paired boot-
+strap over source videos (5,000 resamples), which resam-
+ples questions on the same video together.
+Results. Pooled over the six benchmarks, VLoop gains 4.8
+points over Qwen2.5-VL on questions that need temporal
+reasoning and 2.4 on the rest; over VLoop (SFT only), it
+gains 2.4 points and −0.2. The differences between the
+groups, 2.5 [1.5, 3.6] and 2.6 [1.9, 3.3] points, are both
+significant. They hold within benchmarks: the gain over
+VLoop (SFT only) is larger on labeled questions in all six,
+and the gain over Qwen2.5-VL in five. They do not come
+from more room to improve, since all three models are
+more accurate on the labeled questions than on the rest
+(VLoop: 78.8% vs. 66.3%).
+The label also agrees with
+the benchmarks’ design, marking 42–49% of the questions
+in the three temporal reasoning benchmarks and 21–28%
+in the other three. Under a stricter label, the 1,457 ques-
+tions that the probe answers correctly only from the frames
+in order, the gains grow to 10.3 points [7.3, 13.5] over
+Qwen2.5-VL and 6.5 [4.6, 8.5] over VLoop (SFT only). In
+short, VLoop’s gain over direct answering doubles on the
+questions that need temporal reasoning, and the gain from
+ALDER comes from these questions alone.
+D. Qualitative Examples
+Figure 11 shows how VLoop spends its loops on six ques-
+tions. In (a), the model stops at r = 0 and answers without
+looping; every reasoning baseline also answers these ques-
+tions correctly. In (b) and (c), the first pass gives a wrong
+answer, as does every reasoning baseline we evaluate. After
+one loop the answer is correct, and the model then stops (b)
+or continues to a second loop, which keeps the answer (c).
+These examples illustrate the behavior ALDER trains for:
+looping only where it can change the answer.
+Failure cases. Section 4.1 finds that looping lowers accu-
+racy on questions decided by a precise detail: when an ac-
+tion occurs, the order of written characters, or the attribute
+of a moving object. Figure 12 shows one failure of VLoop
+on each. In (a) and (b), the first pass is correct and a loop
+overturns the answer; in (c), the model is wrong at every
+depth. Refinement reuses the evidence already encoded, so
+it does not recover a detail the first pass missed, and further
+updates can drift from it. These failures concern what the
+video encoding captures, not how long the model reasons,
+so they call for richer visual evidence, such as more input
+frames, and not for more loops.
+E. Inference Cost
+FLOPs. We count inference FLOPs per answer analyti-
+cally, from the backbone’s dimensions and each question’s
+token counts. At r = 0, the count covers the vision encoder,
+one pass of the video and question through all 28 decoder
+layers, and a 10-token answer. A loop re-runs layers 10–
+20, 11 of the 28, over the looped positions only, reusing the
+video cache. For VLoop these are the question and slots,
+15
+
+
+(a) Answers without looping
+all reasoning baselines also correct
+TVBench · action antonym
+1/16
+6/16
+16/16
+What is the action being performed in the video?
+Options: take off a hat/cap · put on a hat/cap
+r = 0
+take off a hat/cap  ✓
+stop (0.16)
+r = 1
+not run
+r = 2
+not run
+TVBench · object count
+1/16
+6/16
+16/16
+How many objects are moving when the video 
+ends?
+Options: 3 · 1 · 0 · 2
+r = 0
+3  ✓
+stop (0.26)
+r = 1
+not run
+r = 2
+not run
+(b) One loop corrects the answer
+all evaluated reasoning baselines wrong
+TVBench · moving direction
+1/16
+6/16
+16/16
+Which direction does the red sphere move?
+Options: up-left · down-left · up-right · down-right
+r = 0
+up-right  ✗
+continue (1.00)
+r = 1
+down-right  ✓
+stop (0.02)
+r = 2
+not run
+NExT-QA
+6/16
+11/16
+16/16
+How do the people place their left hand while they 
+tap the block?
+Options: opposite side of the block · hold each 
+other's hand · with the sticks · on the table · on 
+the chair
+r = 0
+on the table  ✗
+continue (1.00)
+r = 1
+opposite side  ✓
+stop (0.18)
+r = 2
+not run
+(c) Continues to a second loop
+all evaluated reasoning baselines wrong
+TVBench · object shuffle
+1/16
+6/16
+16/16
+Where is the hidden object at the end?
+Options: third from the left · second from the left 
+· first from the left
+r = 0
+first from the left  ✗
+continue (1.00)
+r = 1
+second from the left  ✓
+continue (0.63)
+r = 2
+second from the left  ✓
+last pass
+TVBench · egocentric sequence
+1/16
+6/16
+16/16
+What is the sequence of actions in the video?
+Options: take up bottle, uncover bottle, 
+squeeze dropper, cover bottle with dropper, 
+put down bottle, take up tube, put down tube
+Other options: these 7 actions in other orders
+r = 0
+squeeze dropper, …  ✗
+continue (1.00)
+r = 1
+take up bottle, …  ✓
+continue (0.55)
+r = 2
+take up bottle, …  ✓
+last pass
+Figure 11. Adaptive depth in practice. Six questions answered by VLoop. Each line gives the model’s answer after r loops and its
+stopping decision, with the probability of continuing in parentheses; the box marks the answering depth, and later loops are not run. The
+correct option is in green. The reasoning baselines are those we evaluate on each benchmark. Questions and options are shortened.
+(a) When an action occurs
+TVBench · action localization
+6/16
+11/16
+16/16
+When does the person begin tidying their clothes?
+Options: at the end  ·  in the middle  ·  at the 
+beginning  ·  throughout
+r = 0
+in the middle  ✓
+continue (1.00)
+r = 1
+at the beginning  ✗
+stop (0.01)
+r = 2
+not run; would answer at the beginning  ✗
+(b) The order of written characters
+MVBench · character order
+6/16
+11/16
+16/16
+What was the second letter written on the paper?
+Options: a  ·  e  ·  t
+r = 0
+e  ✓
+continue (1.00)
+r = 1
+a  ✗
+stop (0.35)
+r = 2
+not run; would answer a  ✗
+(c) The attribute of a moving object
+MVBench · moving attribute
+1/16
+6/16
+16/16
+What is the shape of the first object that enters 
+the scene?
+Options: cylinder  ·  cube  ·  sphere
+r = 0
+cylinder  ✗
+stop (0.16)
+r = 1
+not run; would answer cylinder  ✗
+r = 2
+not run; would answer cylinder  ✗
+Figure 12. Failure cases. One failure of VLoop on each kind of question that Sec. 4.1 finds to be decided by a precise detail, in the format
+of Fig. 11. In (a) and (b), a loop overturns a correct first answer; in (c), the answer is wrong at every depth. For loops that are not run, the
+answer they would give is shown in gray. Questions and options are shortened.
+about 80 of the roughly 1,950 positions in the prompt, so
+one loop adds 1.2% of the r = 0 FLOPs and two loops add
+2.4%. Looping every token re-runs the same layers over the
+whole prompt, which costs 24 times more per loop and adds
+57% for two loops (Fig. 6).
+Latency. Table 5 gives the per-benchmark latencies aver-
+aged in Tab. 2. Latency rises by more than FLOPs because
+the two measure different things. Most FLOPs are spent on
+the video tokens, which the GPU processes in one paral-
+lel pass, whereas latency at batch size one grows with the
+number of sequential decoder calls: a call over a few tokens
+needs little arithmetic but still runs every layer in turn. Text
+CoT is slow for this reason, since it decodes its rationale
+one token at a time. VLoop adds only a few short calls, for
+its loops, its stopping decisions, and its answer, so it adds
+0.2 s to direct answering where Video-R1 adds 2.8 s.
+F. Architecture and SFT Details
+We use Qwen2.5-VL-7B [4], whose decoder has 28 lay-
+ers. The recurrent block Fθ comprises layers 10–20 (zero-
+indexed), following layer-wise probes that place reasoning
+in the middle layers [84]; the upper block Gθ includes the
+final decoder normalization. The M = 8 slots share a seed
+initialized from the latent-start embedding and optimized as
+a separate parameter, and each slot occupies a distinct se-
+quence position. The post-video prompt Eq includes ques-
+tion text, answer options, and formatting tokens. Question
+and slot keys and values are recomputed at every pass, using
+the same weights and sequence positions. SFT uses 80,614
+questions for two epochs (2,443 updates). Both SFT and
+ALDER use AdamW with weight decay 0.01, gradient clip-
+ping at norm 1, and a learning rate that warms up linearly to
+10−6 over the first 5% of updates and then decays linearly
+16
+
+
+Table 5. Latency per benchmark. Mean seconds per question at 16 frames, on
+30 fixed questions per benchmark with three repetitions on H100 GPUs (batch size
+one, BF16). All methods receive the same cached frames. Timings include visual
+encoding, reasoning, stopping decisions, and answer generation, and exclude input
+preparation. Released models keep their own inference backends and prompts.
+Benchmark
+Qwen2.5-VL
+Video-R1
+Mull-Tokens
+VLoop
+MVBench
+0.42
+3.15
+1.10
+0.64
+TempCompass
+0.46
+3.21
+1.37
+0.64
+TVBench
+0.44
+3.10
+1.18
+0.67
+VideoHolmes
+0.47
+3.45
+1.39
+0.68
+NExT-QA
+0.41
+3.22
+1.09
+0.57
+Video-MME
+0.48
+3.32
+1.41
+0.67
+Table 6. RL training data by source family.
+Source
+Questions
+STAR
+2,800
+CLEVRER
+2,800
+RTime
+2,800
+SEED-Bench-R1
+2,779
+Video-R1 subset
+598
+VideoKR
+2,763
+Perception Test
+697
+Total
+15,237
+to zero.
+G. ALDER Implementation Details
+ALDER is initialized from the SFT checkpoint analyzed in
+Sec. 4.1. The answer and stopping objectives use the same
+training questions but have separate optimizers and gradi-
+ents.
+G.1. All-Depth Answer Objective
+For input x = (V, q), let π(r)
+θ
+denote the answer distribution
+at exit r. At each exit we sample K answers y(r)
+i
+from the
+behavior policy π(r)
+θold and compute the leave-one-out advan-
+tages in Eq. (4). The clipped objective is
+LGRPO = −E
+
+
+1
+(R + 1)K
+R
+X
+r=0
+K
+X
+i=1
+T (r)
+iX
+t=1
+ℓ(r)
+i,t
+
+,
+(8)
+where ℓ(r)
+i,t = ℓ(ρ(r)
+i,t , A(r)
+i ), ℓ(ρ, A) = min{ρA, clip(ρ, 1 −
+ϵ, 1 + ϵ)A}, ρ(r)
+i,t is the current-to-behavior probability ratio
+of the sampled token given x, depth r, and the preceding
+answer tokens, and T (r)
+i
+is the response length. We use K =
+8 sampled answers per exit, clipping threshold ϵ = 0.2, and
+βref = βperm = 0.05.
+Answer decoding. At each depth, sampled and greedy an-
+swers stop at the first valid boxed answer matching an of-
+fered option, EOS, or a 128-token limit. Invalid answers
+and responses that exhaust the token budget receive zero re-
+ward.
+Reference and permutation-consistency losses. Lref is
+the KL from the frozen SFT distribution over the offered
+answers to the current model at r = 0. For permutation con-
+sistency, the distribution under permuted answer choices is
+mapped back to the original choice identities and detached;
+Lperm sums the KL from this teacher to the current distri-
+bution over all exits.
+G.2. Stopping Objective
+Stopping features.
+A single head is shared across the
+two nonterminal exits, with nine inputs, a 16-unit tanh
+hidden layer, and a scalar continuation logit.
+Three in-
+puts describe the current answer distribution: the maximum
+offered-answer probability, the normalized entropy, and the
+log-probability margin between the two highest-scoring op-
+tions. Five describe its change from the preceding pass and
+are zero at r = 0: whether the preferred option changed,
+the changes in the three inputs above, and the normalized
+Jensen–Shannon divergence between the two distributions.
+The ninth is a depth flag.
+Online updates.
+Every 16 answer-model updates, we
+recompute the greedy outcomes and stopping features
+at all depths for the latest 64 batches, with the back-
+bone held fixed, and take 16 AdamW steps on the
+head (learning rate 0.01) to maximize Jϕ in Eq. (7).
+We add a prior toward equal stop/continue probabilities,
+DKL(Bern( 1
+2) ∥Bern(hr)) averaged over the nonterminal
+exits, which discourages prematurely deterministic deci-
+sions; its weight decays from 10−2 to 10−4 on a cosine
+schedule.
+G.3. RL Training Data
+Sources. The RL data contain multiple-choice questions
+from STAR [72], CLEVRER [82], SEED-Bench-R1 [8],
+VideoKR [22], and Perception Test [49], including action-
+order questions derived from Perception Test annotations.
+They also include Video-R1-derived questions [20] and
+questions on RTime videos [15], whose forward and time-
+reversed versions count as one source family. All questions
+come from training splits, and a check of video identifiers
+finds none of their videos in the six evaluation benchmarks.
+Selection. Candidate questions are profiled with a VLoop
+SFT model; we keep those whose gold-answer probabil-
+ity after two loops lies between 0.1 and 0.9. To balance
+sources, each source family is capped at 2,800 questions,
+yielding 15,237 (Tab. 6).
+H. Evaluation Protocol
+Evaluation populations and score sources. Our evalua-
+tions use the complete benchmarks: MVBench (4,000 ques-
+tions), TempCompass (7,540, in the multiple-choice ver-
+17
+
+
+sion of Video-R1 [20]), TVBench (2,525), VideoHolmes
+(1,837), NExT-QA (8,564), and Video-MME (2,700). For
+baselines, published scores take precedence: we use the
+original paper where it reports a result, and otherwise
+the results reported by VideoLatent, DyLaR, and Video-
+VER [29, 43, 74]. We evaluate only the remaining bench-
+marks of baselines with public code and checkpoints.
+Baseline inference. The reasoning baselines we evaluate
+are Video-R1, Mull-Tokens, Open-o3-Video, VideoRFT,
+and LVR. They receive the same sampled frames and pixel
+budget as VLoop and run their released inference code and
+prompts with greedy decoding. LVR is an image model,
+so we give it the sampled frames as one video with the
+same visual tokens as VLoop and use the number of latent
+steps (16) that best reproduces its published MVBench ac-
+curacy. In Fig. 2, the MVBench panel plots our evaluations
+of Video-R1 and Mull-Tokens on these frames, whereas
+Tab. 1 retains their published scores.
+Checkpoints and depth selection. VLoop (SFT only) uses
+the final 16-frame SFT checkpoint, evaluated at fixed r = 2,
+and VLoop (Ours) the final ALDER checkpoint with adap-
+tive stopping; the 32-frame rows evaluate the same check-
+points, gate, and threshold with only the frames increased
+from 16 to 32. Checkpoints are not selected per bench-
+mark, and fixed and adaptive results use identical weights
+and inputs. For the random control in Fig. 7b, let pb,r be
+the learned policy’s depth frequency on benchmark b; its
+expected accuracy is P
+r pb,r Accb,r, drawing depth inde-
+pendently of the question with the same depth budget.
+I. Complete Depth Analysis
+Figure 13 extends the depth analysis of Sec. 4.1 to all ten
+TVBench and twenty MVBench categories. As in the main
+paper, the model is VLoop (SFT only), before ALDER,
+evaluated at fixed depths.
+Depth beyond training. VLoop (SFT only) and VLoop
+(Ours) were trained with at most two loops. Table 7 eval-
+uates them separately at fixed depths r = 0–3 with the
+same inputs; its r ≤2 values agree with the main evalu-
+ation within 0.06 points on the six-benchmark mean. At
+r = 3 the mean falls below r = 2 for both checkpoints, and
+from r = 2 to r = 3 more answers change from correct to
+incorrect than the reverse.
+18
+
+
+−10
+0
+10
+20
+Change (pp)
+Action Antonym
++0.9
++1.3
+−10
+0
+10
+20
+Action Count
+0
+0
+−10
+0
+10
+20
+Action Localization
+-1.3
+-1.9
+−10
+0
+10
+20
+Action Sequence
++0.2
+-1.1
+−10
+0
+10
+20
+Egocentric Sequence
++14.5
++19.0
+−10
+0
+10
+20
+Change (pp)
+Moving Direction
++4.3
++8.6
+−10
+0
+10
+20
+Object Count
++2.0
+-0.7
+−10
+0
+10
+20
+Object Shuffle
+-1.8
+-1.3
+−10
+0
+10
+20
+Scene Transition
++0.5
++1.1
+−10
+0
+10
+20
+Unexpected Action
++11.0
++13.4
+−5
+0
+5
+10
+Change (pp)
+Action Antonym
++2.5
++2.0
+−5
+0
+5
+10
+Action Count
++2.5
++2.0
+−5
+0
+5
+10
+Action Localization
+-1.0
+-0.5
+−5
+0
+5
+10
+Action Prediction
++0.5
+-0.5
+−5
+0
+5
+10
+Action Sequence
++2.0
++1.0
+−5
+0
+5
+10
+Change (pp)
+Character Order
+-1.0
+-1.5
+−5
+0
+5
+10
+Counterfactual Inference
++5.0
++5.5
+−5
+0
+5
+10
+Egocentric Navigation
++1.0
++1.0
+−5
+0
+5
+10
+Episodic Reasoning
+-2.0
+-1.0
+−5
+0
+5
+10
+Fine-grained Action
+0
+-0.5
+−5
+0
+5
+10
+Change (pp)
+Fine-grained Pose
+-2.5
+-1.0
+−5
+0
+5
+10
+Moving Attribute
+-1.5
+-1.5
+−5
+0
+5
+10
+Moving Count
+-3.0
+-1.0
+−5
+0
+5
+10
+Moving Direction
++5.0
++7.5
+−5
+0
+5
+10
+Object Existence
++1.0
++1.0
+−5
+0
+5
+10
+Change (pp)
+Object Interaction
+-1.5
+0
+−5
+0
+5
+10
+Object Shuffle
++0.5
++2.0
+−5
+0
+5
+10
+Scene Transition
+-1.5
+-1.5
+−5
+0
+5
+10
+State Change
+-1.5
+-3.5
+−5
+0
+5
+10
+Unexpected Action
+0
+0
+TVBench
+MVBench
+r = 1
+r = 2
+Figure 13. Complete category-level depth analysis. All ten TVBench and twenty MVBench categories, ordered alphabetically. Bars
+show accuracy changes (pp) at r = 1, 2 relative to r = 0 for VLoop (SFT only) at fixed depths, before ALDER, at 16 frames. Scales are
+shared within each benchmark.
+Table 7. Fixed-depth accuracy beyond the trained depth. Accuracy (%) at 16 frames from a separate evaluation of the same checkpoints;
+∗: beyond the trained depth.
+VLoop (SFT only)
+r
+MVB
+TC
+TVB
+VH
+NQA
+VME
+Avg.
+0
+68.2
+74.8
+54.8
+40.0
+80.4
+58.7
+62.8
+1
+68.7
+74.5
+56.8
+40.4
+80.4
+59.4
+63.4
+2
+69.0
+74.5
+57.3
+40.6
+80.4
+59.6
+63.5
+3∗
+68.8
+74.6
+57.1
+40.6
+80.3
+58.9
+63.4
+VLoop (Ours)
+r
+MVB
+TC
+TVB
+VH
+NQA
+VME
+Avg.
+0
+69.6
+75.5
+56.8
+41.3
+80.8
+59.2
+63.9
+1
+69.9
+75.6
+57.2
+41.5
+80.8
+59.7
+64.1
+2
+69.6
+75.7
+57.5
+41.8
+80.7
+59.6
+64.1
+3∗
+69.5
+75.5
+57.2
+42.0
+80.7
+59.3
+64.0
+19
