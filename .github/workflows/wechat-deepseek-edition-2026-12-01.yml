@@ -1,0 +1,99 @@
+name: 2026-12-01 微信论文日报 · DeepSeek 原版重发
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wechat-deepseek-edition-2026-12-01.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-paper-reader
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.run_attempt == 1 && github.event.deleted == false && github.event.head_commit.message == 'Send the DeepSeek-only December 1 digest once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+      SUMMARY_BASE_URL: ${{ secrets.SUMMARY_BASE_URL }}
+      SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install PyYAML PyMuPDF Pillow
+      - name: Rebuild the fixed edition and send at most once
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'DPR_PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          import subprocess
+          import os
+          import re
+          import dpr_wechat_digest as d
+          today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+          if today != "2026-12-01":
+              raise SystemExit("重发日期已过，未发送。")
+          titles = {"2611.32143":"Calibrated Reading of Latent Reasoning and Communication","2611.32687":"Are We Rewarding the Wrong Module? Module-Specific Policy Optimization for Multimodal Reinforcement Learning","2611.32131":"Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?","2611.32645":"TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination","2611.31063":"From Local Errors to System Failures: Modeling and Benchmarking Error Propagation in Multi-Agent LLM Systems","2611.32539":"Avalon-M1: Reinforcement Learning from Collective Rewards","2611.32508":"RecurSciBench: Benchmarking Recursive Self-Improvement in Data-Driven Scientific Research","2611.32390":"Evolve to Learn: Gradient-aligned experience evolution for model self-improvement","2611.37168":"What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement"}
+          groups = {
+              "implicit-rl": ("2611.32143", "2611.32687", "2611.32131"),
+              "multi-agent": ("2611.32645", "2611.31063", "2611.32539"),
+              "rsi-agents": ("2611.32508", "2611.32390", "2611.37168"),
+          }
+          pdf_figures = {"2611.32143": (2,4), "2611.32131": (1,4), "2611.32687": (2,3),
+                         "2611.31063": (1,4), "2611.32539": (2,6), "2611.32645": (2,4),
+                         "2611.32508": (1,3), "2611.32390": (2,5)}
+          papers = {pid: {"id": pid, "version": pid + "v1", "title": titles[pid],
+                          "topics": {tag: (0, "")}, "route": ""}
+                    for tag, pids in groups.items() for pid in pids}
+          profiles = [{"tag": tag} for tag in groups]
+          with ThreadPoolExecutor(max_workers=3) as pool:
+              abstracts = dict(zip(papers, pool.map(lambda paper: d.original_abstract({**paper, "detail": {}}, True), papers.values())))
+          if any(len(abstract) < 100 for abstract in abstracts.values()):
+              raise SystemExit("固定版未发送：至少一篇论文未取得原始摘要。")
+          d.original_abstract = lambda paper, online: abstracts[paper["id"]]
+          if not d.model_settings():
+              raise SystemExit("未取得可验证的 DeepSeek 官方接口配置，未发送。")
+
+          # Keep the same captions and let DeepSeek choose. Only swap an exact
+          # original image URL for the previously tested copy of that image.
+          find_candidates = d.candidate_figures
+          path = "docs/assets/wechat-figures/2611.37168v1/road-wechat-preview-20261201.jpg"
+          asset_sha = subprocess.check_output(["git", "log", "-1", "--format=%H", "--", path], text=True).strip()
+          mobile_url = f"{d.RAW_ROOT}{asset_sha}/{path}"
+          roadmap = "https://arxiv.org/html/2611.37168v1/road.png"
+          mobile_ok = re.fullmatch("[0-9a-f]{40}", asset_sha) and d.image_fingerprint(mobile_url)
+
+          def candidates(paper, detail, docs, commit, online):
+              rows = find_candidates(paper, detail, docs, commit, online)
+              return [(caption, mobile_url if url == roadmap and mobile_ok else url) for caption, url in rows]
+
+          d.candidate_figures = candidates
+          locate_pdf_figure = d.pdf_figure_location
+          d.pdf_figure_location = lambda version: pdf_figures.get(version.removesuffix("v1")) or locate_pdf_figure(version)
+          body = d.make_digest({}, papers, profiles, docs=Path("docs"), commit=os.environ["GITHUB_SHA"], online=True)
+          body = body.replace(" · 相关度 **0 分**", "")
+          rows = re.split(r"^### ", body, flags=re.M)[1:]
+          covered = sum(bool(re.search(r"^!\[论文配图 [12]\]\(https://", row, re.M)) for row in rows)
+          summaries = sum("**方法怎么做：**" in row for row in rows)
+          if len(rows) != 9 or summaries != 9:
+              raise SystemExit(f"未发送：固定版 {len(rows)} 篇，{summaries} 篇获得 DeepSeek 方法说明。")
+          if datetime.now(timezone(timedelta(hours=8))).date().isoformat() != today:
+              raise SystemExit("重发日期已过，未发送。")
+          print(f"固定原刊核验：{len(rows)} 篇，{summaries} 篇 DeepSeek 概括，{covered} 篇含 DeepSeek 选择的原图。", flush=True)
+          d.send(f"论文日报 · {today}", body)
+          DPR_PY
