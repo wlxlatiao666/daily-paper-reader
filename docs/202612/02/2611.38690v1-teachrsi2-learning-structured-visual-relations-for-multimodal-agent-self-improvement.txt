@@ -1,0 +1,4271 @@
+TeachRSI2: Learning Structured Visual Relations
+for Multimodal Agent Self-Improvement
+Ke He1,*
+Yonghan Peng1,*
+Chenxu Zhang2,*
+Xiang Zhang1
+ZePing Tian3
+Yuejia Li5
+Zihan Tan1
+Qishun Yang4
+Bin Yang1,†
+1Wuhan University
+2Imperial College London
+3The Chinese University of Hong Kong Shenzhen
+4King Abdullah University of Science and Technology
+5University of California, Berkeley
+Recursive self-improvement (RSI) of multimodal agents requires turning visual interaction experience into reusable
+capabilities. Existing RSI methods reuse interaction experience by refining external instructions, programs, and
+triggering rules while keeping model parameters fixed. Two challenges in this process motivate our approach: 1)
+Continued accumulation of external guidance can increase execution overhead and dependence on specialized rules,
+motivating the internalization of reusable capabilities into model parameters. 2) Small targets, cluttered backgrounds,
+and unclear evidence can make raw visual experience difficult to learn from directly, motivating more learnable training
+examples. We propose Teacher-guided dual-loop Recursive Self-Improvement (TeachRSI2), which couples harness
+evolution with curriculum-based model learning. Harness-RSI uses teacher feedback to refine execution strategies and
+identify model weaknesses. Model-RSI constructs multiple views of the same task through image augmentation while
+preserving necessary evidence, and organizes the resulting examples into an easy-to-hard curriculum, progressing from
+clearer views to more challenging visual conditions. Alongside verified answer and action supervision, a visual relation
+loss encourages consistent predictions under answer-preserving transformations and correct answer mappings under
+reference-frame changes. Harness and model updates alternate, with the refined harness supplying training experience
+and the updated model enabling further harness refinement and the removal of redundant guidance when performance
+is preserved. Experiments on TIR-Bench, MME-RealWorld-Lite, and BLINK demonstrate consistent improvements
+over harness, model, and joint optimization baselines across student backbones, supporting the effectiveness of learning
+from structured visual experience. The source code will be released.
+* Equal contribution.
+† Corresponding author.
+1
+Introduction
+Multimodal agents acquire visual evidence through tool
+use [49] and make decisions from the resulting observa-
+tions [10, 16, 38]. Their successes and failures provide ex-
+perience for recursive self-improvement (RSI) [30, 33, 56].
+Existing methods reuse such experience by refining skills and
+instructions [1, 19, 40] within the harness, the software that
+organizes an agent’s tools and execution [20]. Agents can
+thus adapt their behavior through external guidance while
+keeping the underlying model parameters fixed.
+As experience accumulates, however, external guidance
+can become longer and more specialized, increasing execu-
+tion overhead and dependence on task-specific rules [37, 50].
+Model learning offers a way to internalize reusable capa-
+bilities [13, 22, 27], and recent work has begun coupling
+harness evolution with parameter updates [32, 37].
+For
+multimodal agents, a central challenge is to turn harness
+experience into transferable visual skills that can support
+further improvement with less external guidance.
+Raw visual experience is not always easy to learn from.
+Small targets and cluttered backgrounds can obscure the
+evidence needed to solve a task [8, 46, 55]. A crop that
+makes small text legible, for example, can provide an eas-
+ier training view before the model learns from the full im-
+age. This motivates constructing multiple views of the same
+task [6, 7, 9] and organizing them into an easy-to-hard cur-
+riculum [3, 21, 42]. Learning across these views also re-
+quires respecting their semantics [12, 34, 47]. Recogniz-
+ing the same text should preserve the answer, whereas mea-
+suring an object’s area relative to a crop or the full image
+requires different answers linked by a known conversion.
+Training should therefore account for both visual difficulty
+and the answer relations induced by each operation.
+We propose Teacher-guided dual-loop Recursive Self-
+Improvement (TeachRSI2).
+Harness-RSI uses teacher
+feedback to improve execution strategies and identify
+model weaknesses.
+Model-RSI generates and verifies
+augmented views, orders training examples by difficulty,
+and combines answer and action supervision with a vi-
+sual relation loss. Harness and model updates alternate,
+allowing new capabilities to inform subsequent harness
+refinement and performance-preserving removal of redun-
+dant guidance. Experiments on TIR-Bench [23], MME-
+RealWorld-Lite [55], and BLINK [8] demonstrate gains
+across four students from two model families.
+1
+arXiv:2611.38690v1  [cs.CV]  28 Nov 2026
+
+
+Contributions.
+1 We introduce TeachRSI2, a dual-loop framework that
+alternates harness refinement with model learning to
+internalize external interaction experience.
+2 We construct training views of varying difficulty from
+the same task through image augmentation and organize
+verified examples into an easy-to-hard curriculum.
+3 We introduce visual relation supervision alongside an-
+swer and action targets, enforcing prediction consistency
+for answer-preserving transformations and correct an-
+swer mappings for reference-frame changes.
+4 We evaluate TeachRSI2 on three benchmarks with four
+student backbones and use component ablations to as-
+sess harness refinement, model learning, curriculum or-
+dering, relation supervision, and compaction.
+2
+Related Work
+2.1
+Multimodal Harness Evolution
+One line of agent self-improvement changes external memory
+and execution procedures while leaving model parameters
+fixed [33, 40, 56]. Agent Workflow Memory [44] extracts
+reusable workflows, Dynamic Cheatsheet [39] accumulates
+task strategies, and XSkill [19] organizes multimodal expe-
+riences into reusable skills. A complementary line directly
+searches the harness [15, 20, 51, 53]: GEPA [1] and Skil-
+lOpt [48] optimize textual guidance, whereas Video-RSI [29]
+evolves executable visual procedures. These approaches
+make past executions reusable, but an improved external
+procedure does not specify which capabilities should be
+internalized by the model. TeachRSI2 retains harness re-
+finement while turning the visual operations and returned
+observations inside its executions into answer, action, and
+relation supervision for model learning.
+2.2
+Harness-to-Model Transfer
+A second line transfers externally supported behavior into
+model parameters [13, 31]. Visual Program Distillation [17]
+distills tools and programmatic reasoning into vision-
+language models, while Harness-Zero [50] and Harness-
+Aware Distillation [5] derive training signals from harness-
+guided executions. Complementary to demonstration-based
+transfer, Radioactive Feedback [25] studies how evaluator-
+specific behavioral preferences can be transferred and traced
+through label-only rewards. Joint optimization methods fur-
+ther connect external and parametric improvement. Bet-
+terTogether [36] and MetaTuner [4] combine prompt and
+parameter optimization, whereas HERD [37] and RLHar-
+ness [32] couple evolving procedures with distillation or
+reinforcement learning. These methods establish that ex-
+ternal guidance and parameter learning can reinforce each
+other, but they do not explicitly model how a visual op-
+eration changes the meaning or reference frame of an an-
+swer. TeachRSI2 addresses this gap with verified operation-
+grounded answer relations and fixed-counterpart acceptance
+tests for harness and model updates.
+2.3
+Data Generation and Curriculum
+Data generation converts experience into examples [43,
+54], while curricula organize their presentation [21, 42].
+STaR [52] iteratively generates reasoning traces and trains on
+those yielding correct answers, allowing an updated model
+to produce subsequent training data. In vision, AutoAug-
+ment [6] searches for image transformation policies that
+improve classification performance. Curriculum learning [3]
+organizes training from easier examples toward more dif-
+ficult ones. These ideas motivate our use of visual inter-
+actions to construct a learning progression for multimodal
+agents.
+Given a source task, TeachRSI2 generates aug-
+mented views that preserve necessary evidence, verifies
+their targets, and organizes them by difficulty.
+Related visual generation work also explicitly models
+structure. See Before You Code [24] combines visual plan-
+ning with structured post-render diagnostics for educational
+animation generation. OneWorld [11] encourages consis-
+tency of the underlying physical mechanism across action-
+conditioned futures while preserving action-dependent out-
+comes.
+These approaches address spatial quality and
+physical consistency in generation, respectively, whereas
+TeachRSI2 learns operation-grounded answer relations across
+augmented observations, preserving predictions when appro-
+priate and mapping them when the reference frame changes.
+3
+Method
+3.1
+Formulation
+Agent state and interaction. A visual task is an image–
+question pair x = (I, q). The agent state St = (θt, Ht) con-
+tains model parameters θt and a harness Ht comprising op-
+erating instructions, reusable programs, and tool-invocation
+rules. Given x, the model acts through the harness to produce
+a trajectory τ = (x, h, ˆy), where h records model outputs,
+tool arguments, and actual returns, and ˆy is the final answer.
+Source images, transformation parameters, and component
+versions accompany each record. This provenance links pre-
+dictions to their evidence and execution procedures, distin-
+guishing incorrect answers from misinterpreted tool results.
+Optimization objective. Let E be a fixed selection set of
+task–seed pairs, and let Rθ,H(x, s) ∈{0, 1} denote final-
+answer correctness under seed s. We evaluate a state by
+A(θ, H) = 1
+|E|
+X
+(x,s)∈E
+Rθ,H(x, s).
+(1)
+2
+
+
+(a) Why Harness-Only RSI Is Not Enough
+  Issues of Traditional RSI
+growing rule burden
+Instructions
+•  If … then …
+•  Use tool …
+•  When … …
+visual skills not internalized
+External
+Instructions
+Dual-loop RSI (ours)
+…
+Interaction experience
+Harness-RSI
+Model-RSI
+update and compress the harness
+(b) Why Visual Curriculum & Relation Supervision
+Small targets
+Cluttered background
+Unclear visual cues
+Direct Learning Is Hard
+Curriculum Learning
+Easy
+Medium
+Hard
+Visual Relation Supervision
+answer-preserving
+reference-changing
+y′ = y
+40%
+8%
+Figure 1. Motivation for TeachRSI2. (a) Harness refinement and
+model learning jointly reuse visual interaction experience, reduc-
+ing reliance on accumulating task-specific rules. (b) A curriculum
+organizes views from easy to hard, while visual relation learning
+connects answer-preserving transformations and reference-frame
+changes, including crop-to-image area conversion.
+The goal is to improve A by updating external procedures
+and model parameters within fixed search and training bud-
+gets. Harness-RSI first obtains H+
+t with θt fixed. Its execu-
+tions supply the verified views and relations used by Model-
+RSI to learn θ+
+t with H+
+t
+fixed. Optional consolidation
+then removes redundant guidance if correctness is preserved.
+Training interactions provide proposals and supervision, se-
+lection tasks govern acceptance under matched execution
+settings, and held-out test tasks measure final performance.
+Figure 2 summarizes this division of responsibilities.
+3.2
+Harness Refinement
+Trace-based proposal generation.
+With θt frozen, the
+teacher examines successful and failed training executions to-
+gether with the current harness and search history. Successful
+traces identify reusable procedures; failures expose missing
+operations, incorrect tool arguments, or misinterpretation of
+returned evidence. The teacher turns these observations into
+edits to instructions or executable programs. For example,
+copying a crop-relative fraction into a global answer moti-
+vates guidance that records the crop footprint and requested
+denominator. The archive stores parent revisions, candidates,
+and outcomes for subsequent proposals (Algorithm 1).
+Execution and acceptance. At each search step, at most
+Algorithm 1 Harness-RSI: Harness refinement
+Input Fixed θt, initial Ht, training tasks D
+Input Selection pairs E, search steps J, limit B
+Output Accepted H+
+t and fresh training traces T +
+t
+1 H ←Ht; initialize the revision archive
+2 for j = 1, . . . , J do
+3
+Collect training traces under (θt, H)
+4
+Teacher proposes up to B harness edits
+5
+Execute in isolation; archive edits and outcomes
+6
+for each valid, novel candidate e
+H do
+7
+if ∆H( e
+H; H) > 0 then
+8
+H ←e
+H
+9
+end if
+10
+end for
+11 end for
+12 H+
+t ←H; collect T +
+t
+on D
+13 return H+
+t , T +
+t
+B candidates are proposed from the current incumbent
+H.
+Candidates run in isolated workspaces under the
+same underlying tool implementations, model, and exe-
+cution limits.
+Executable candidates are assessed using
+Eq. 1; the resulting selection gain is
+∆H( eH; H) = A(θt, eH) −A(θt, H).
+(2)
+A candidate replaces the incumbent only when its selec-
+tion gain is positive; otherwise the incumbent is retained.
+Failed execution does not yield an accepted revision, and
+invalid or duplicate proposals are recorded in search account-
+ing. Repeating proposal, execution, and comparison within
+the allocated budget yields H+
+t . Because the model is un-
+changed, an accepted gain is attributable to the modified
+external procedure on the shared selection set.
+Transfer to model learning. The accepted harness col-
+lects fresh training executions under (θt, H+
+t ).
+These
+records provide source tasks, observed weaknesses, and tool-
+generated views for the curriculum. The next section de-
+scribes how these records support training-view construc-
+tion, target verification, and curriculum design.
+3.3
+Visual Curriculum
+View construction and verification. For each source task
+i, the teacher uses its image, question, and execution history
+to construct training views through actual image operations.
+Cropping, resizing, and contrast adjustment can expose small
+targets or reduce distracting context while preserving the ev-
+idence required by the question. Each view vij records its
+image, question, verified target, and operation provenance.
+Views of the same task may differ in visual difficulty without
+changing the requested answer. If an operation changes the
+quantity or reference frame being queried, the corresponding
+question and target are recorded explicitly rather than inher-
+iting the original label. The teacher checks answer targets
+against task references or independently reviewed visual con-
+3
+
+
+(b) Model-RSI: Model Self-Improvement
+Harness fixed
+01  Construct Verified Learning Materials
+02  Joint Student Learning
+Answer-Preserving Learning
+Q: What’s on the wall?
+A: A framed photo.  (both views)
+p₁
+p₂
+Linv
+Symmetric KL
+Shared text & gold prefixes
+Refresh Traces
+Teacher Task Design
+Execute & Record
+Independent Verification
+Current θt
+Selected Ht⁺
+ CV operations
+? Questions & labels
+ View relations
+Keep
+Reject
+Run evidence
+Q & A
+view relations
+Answer & Action Supervision
+prediction
+ p̂
+Verified target
+y
+△○□◇
+LSFT
+Cross-entropy
+Verified answer
+</> Next action
+03 Model Update and Selection
+Paired Evaluation
+Fixed Ht+
+Same tasks & setup
+LoRA with Li
+θ̃t
+(a) Harness-RSI: Harness Evolution
+01  Execution and Traces
+Caliper reading (cm)?
++
+Student VLM θt
+Harness Ht
+Saved traces
+Success & failure
+Tool calls
+Returned view
+Reference
+crop(bbox)
+zoom(2×)
+9.3 cm
+      TIR-Bench 142
+02 History-guided Teacher Decisions
+Student fixed
+Teacher
+Observe · Call · Return · Answer
++
+</>
+Current
+trajectories
+Historical revisions
+Edits results traces
+Success & failure
+03  Teacher Revises Harness
+Edit
+Teacher
+HARNESS.md
+</>Code files
+Current Harness Ht
+Validity checks
+</> Code files
+HARNESS.md
+Revised Harness H ′
+Update revision history
+04  Selection Evaluation
+</> Current Ht
+Revised  H ′
+Same selection set
+Fixed θt · Same seeds
+</>
+Log edits +
+paired runs
+Answer-Mapping Learning
+Q: Marked point’s x-coordinate (px)?
+x′
+x
+T(x′) = 2x′
+Verified Mf+ p′
+Wrong
+Mf− p′
+Ref probs.
+p
+Lrel
+JS fit + wrong-map contrast
+Resize
+×0.5
+</>
+(θt₊₁, Ht₊₁)
+Next-round agent
+Execution trace τ
+</>
+</>
+Proposed edit
+</>
+Traces
+CV & teacher demos
+Params
+Images Outputs
+Improved → Accept H′
+Otherwise → Keep Ht
+Improved → Accept θ̃t
+Otherwise → Keep θt
+θt
+Figure 2. Overview of TeachRSI2. Harness-RSI refines programs and instructions with the model fixed. Model-RSI uses verified
+visual experience to construct training views, organize a curriculum, and learn answers, actions, and visual relations with the har-
+ness fixed.
+Accepted model updates support subsequent harness refinement and consolidation.
+tent. Views lacking sufficient evidence are excluded. Verified
+views form a direct-answer set Di, while exact execution pre-
+fixes paired with verified next tool calls or final answers form
+an action set Ai. A view pair receives additional relation su-
+pervision only when its operation is traceable, both answers
+are supported, and the proposed relation has an independent
+basis in the recorded transformation and visual evidence.
+Pairs with unresolved relations retain only their individu-
+ally verified targets. Figure 3 illustrates answer-preserving
+rotation and a crop that changes the counting scope.
+Progressive admission. Before optimization, the teacher
+assigns each view an ordinal difficulty dij from tar-
+get visibility, distracting context, and required reasoning,
+rather than transformation severity alone. Stage s admits
+V(s)
+i
+= {j : dij ≤bs} with nondecreasing thresholds
+bs ≤bs+1. Clearer views precede harder ones, including
+the original image when appropriate. Targets and difficulty
+labels remain fixed within a round, and earlier views stay
+eligible. A source becomes active with its first eligible view;
+paired losses activate only when both endpoints are admit-
+ted. Verified action examples accompany the views. This
+schedule controls when verified supervision becomes avail-
+able without changing the meaning of its targets.
+3.4
+Model Learning
+Answer and action supervision. With H+
+t fixed, Model-
+RSI learns from verified answers, actions, and relations
+among eligible views. For context c and target sequence
+y, we define the token-averaged cross-entropy loss as
+LCE(c, y) = −1
+|y|
+|y|
+X
+k=1
+log πθ(yk | c, y<k).
+(3)
+Contexts contain images, questions, harness instructions,
+and history; only target assistant tokens receive labels.
+Let Li
+D and Li
+A average the answer and action losses for
+source i.
+Their supervised objective is
+Li
+SFT = Li
+D + ωiLi
+A
+1 + ωi
+.
+(4)
+Here ωi = ω ≥0 when action targets exist and zero
+otherwise. Group averaging prevents sources with more
+views or actions from dominating through their size.
+Answer-preserving consistency. Paired contexts share a
+verified answer, identical non-image content, and aligned
+target tokens. Let pk and p′
+k be next-token distributions
+conditioned on the same answer prefix. The symmetric
+divergence between the distributions is
+DSKL(p, q) = DKL(p∥q) + DKL(q∥p)
+2
+.
+(5)
+4
+
+
+(a) Rotate
+Case1
+(b) Mapping
+Case2
+Original view
+Rotate 180°
+CV output
+Original view
+CV output
+What is written in the image?
+rcaihttnu  (both views)
+How many people are
+in the full image?
+How many people are
+in the crop?
+3 people
+2 people
+Figure 3. Training-view examples. (a) A 180◦rotation preserves
+the text-recognition target. (b) Cropping changes the counting
+scope: the full image contains three people, while the crop con-
+tains two. The count relation requires verified evidence outside
+the crop; visual difficulty is assessed separately.
+For pair e, the n-token consistency loss is [26]
+Le
+inv = 1
+n
+n
+X
+k=1
+DSKL(pk, p′
+k).
+(6)
+Reference-changing relations. For a reference-changing
+pair e, a verified mapping f ⋆
+e connects local and global an-
+swer frames. If an object is fully contained in crop Ce
+of image Ie, its area fractions satisfy rg = αerl, where
+αe = |Ce|/|Ie|. Areas are measured in source coordinates,
+preserving the conversion after resizing. Coordinate map-
+pings use recorded offsets and scales, and compositions re-
+quire compatible intermediate domains. These conditions
+establish a relation independently of simply fitting the two an-
+swer labels. To compare semantic answers, each context has
+a fixed candidate set with canonical strings s(a). A softmax
+over scores uθ(a, c) = −LCE(c, s(a)) gives a candidate dis-
+tribution. A mapping f defines a fixed nonnegative transport
+matrix Mf whose columns sum to one. Exact matches trans-
+fer mass directly, while intermediate values use predefined
+interpolation within the covered range. For the candidate
+distributions pl
+θ and pg
+θ, the mapping discrepancy is
+de(f) = DJS(pg
+θ∥Mfpl
+θ).
+(7)
+Wrong mappings F−
+e represent errors such as omitting an
+offset or copying a local fraction into a global answer. They
+use the same candidate domains and differ from the verified
+mapping at the target beyond numerical and discretization
+Algorithm 2 Model-RSI: Curriculum learning
+Input θt, fixed H+
+t , verified data Z, schedule C
+Output Updated model candidate eθ
+1 Initialize eθ ←θt with LoRA parameters ϕ
+2 Freeze harness, base weights, and supervision
+3 for s = 1, . . . , K do
+4
+Admit views with dij ≤bs
+5
+Retain pairs with both views admitted
+6
+for u = 1, . . . , Us do
+7
+Sample sources B and verified targets
+8
+Compute Li using Eq. 9
+9
+Lbatch ←|B|−1 P
+i∈B Li
+10
+ϕ ←AdamW(ϕ, ∇ϕLbatch)
+11
+end for
+12 end for
+13 return eθ
+tolerances. Writing d+
+e = de(f ⋆
+e ) and δe(f) = d+
+e −de(f),
+we combine relation fitting with wrong-map contrast
+Le
+rel = d+
+e + γ log
+
+1 +
+X
+f∈F−
+e
+eδe(f)/β
+
+.
+(8)
+Here γ ≥0 weights the contrast and β > 0 is its tem-
+perature. Both branches receive gradients and answer su-
+pervision, while targets, candidates, and mappings remain
+fixed. Therefore, even when mutually consistent answers
+are incorrect, our method uses answer supervision to guide
+each view’s prediction toward its verified target.
+Joint optimization. For source i, let Li
+inv and Li
+rel aver-
+age the pair losses Le
+inv and Le
+rel over eligible invariant and
+reference-changing pairs, respectively. The stage objective is
+Li = Li
+SFT + λinvLi
+inv + λrelLi
+rel.
+(9)
+Empty pair sets contribute zero; both relation weights
+are nonnegative. Model-RSI minimizes the batch mean us-
+ing AdamW [28] to update LoRA adapters [14] in atten-
+tion query, key, value, and output projections, with pre-
+trained weights and the harness fixed. Algorithm 2 uses
+a verified snapshot Z of views, action targets, relations,
+and difficulty labels. Its schedule C = {(bs, Us)}K
+s=1 spec-
+ifies thresholds and optimizer steps per stage; ϕ denotes
+the candidate model’s trainable LoRA parameters.
+3.5
+Dual-Loop Optimization
+Model acceptance. Each round freezes a verified train-
+ing snapshot generated under (θt, H+
+t ). Eligible historical
+records may supplement it with their original contexts, while
+labels and relation mappings remain fixed throughout opti-
+mization. Algorithm 2 returns a candidate eθ, whose selection
+gain is measured with the same harness on both sides:
+∆θ(eθ; θt) = A(eθ, H+
+t ) −A(θt, H+
+t ).
+(10)
+5
+
+
+The candidate becomes θ+
+t only if ∆θ > 0; otherwise
+θ+
+t
+= θt. Equations 2 and 10 use the same correctness
+measure while fixing complementary components. This iso-
+lates each component’s gain and retains harness improve-
+ments when model updates are rejected.
+Consolidation and recurrence. After an accepted model
+update, the teacher may propose a shorter harness bH by merg-
+ing repeated guidance while preserving executable programs.
+Let T(H) count harness tokens with a fixed tokenizer. Con-
+solidation is accepted only when A(θ+
+t , bH) ≥A(θ+
+t , H+
+t )
+and T( bH) < T(H+
+t ). The next state uses θt+1 = θ+
+t
+and the retained harness as Ht+1. New interactions are
+then collected under this state, so later harness proposals
+respond to the updated model’s strengths and remaining er-
+rors. Acceptance preserves the observed selection score at
+each transition; it does not guarantee test-set improvement,
+which is evaluated separately on held-out tasks.
+4
+Experiments
+4.1
+Experimental Setup
+Datasets and metrics.
+The evaluation covers TIR-Bench [23], MME-RealWorld-
+Lite [55], and BLINK [8]. Source tasks are divided into train-
+ing, selection, and test splits, with image hashes and source
+identifiers keeping all derived views in their source partition.
+Average@4 measures mean correctness over four rollouts per
+task, and Pass@4 measures the fraction of tasks with at least
+one correct rollout. Both are reported in percent, with equal
+benchmark weights for macro averages. Paired 95% confi-
+dence intervals use 10,000 bootstrap replicates over source
+tasks while retaining their four seeds together. Transfor-
+mation analysis measures correct-map agreement, endpoint
+accuracy, and wrong-frame answers on applicable pairs. Ap-
+pendix A gives the splits and implementation settings.
+Students and baselines.
+Students are Qwen3-VL-2B-Instruct, Qwen3-VL-8B-
+Instruct [2], InternVL3.5-4B, and InternVL3.5-8B [41].
+Qwen3-VL-8B is the reference student for ablations. Table 1
+groups baselines by the component they update. AWM [44],
+DC [39], XSkill [19], GEPA [1], and SkillOpt [48] refine
+external procedures. VTool-R1 [45], AdaReasoner [35], and
+VisTA [18] provide visual tool-learning comparisons, with
+VisTA retaining its separate selector. BetterTogether [36]
+and MetaTuner [4] optimize external prompts and model
+parameters.
+Their recipes are adapted to the declared
+backbones and tool interfaces, with auxiliary networks
+and calls included in resource accounting.
+Implementation and controls.
+We use gpt-5.6-sol as the teacher. Model-RSI uses
+AdamW [28] to train LoRA adapters [14] in attention query,
+key, value, and output projections. The pretrained weights
+and selected harness remain fixed during training. Compar-
+isons share initial students, training sources, image settings,
+tool implementations, and inference limits, with method-
+specific budget differences recorded. Matched-data con-
+trols use a common verified pool and fixed harness. Ap-
+pendix F reports equal source-step and equal training-FLOP
+controls, including paired branches and candidate scoring.
+Appendix G reports offline costs for generation, selection,
+and optimization across accepted and rejected updates.
+4.2
+Main Results
+Comparison across backbones.
+Table 1 shows that
+TeachRSI2 achieves the highest reported Average@4 and
+Pass@4 on every backbone–benchmark pair, spanning both
+model families and all tested sizes. Macro Average@4 im-
+proves by 4.40–5.67 percentage points over the strongest
+reported baseline for each backbone.
+Comparison across optimization strategies. Among har-
+ness baselines, SkillOpt approaches TeachRSI2 on TIR-
+Bench with InternVL3.5-4B, but the gap is wider on MME-
+RealWorld-Lite and BLINK. TeachRSI2 also outperforms
+model and joint optimization baselines, including BetterTo-
+gether and MetaTuner, which already update prompts and
+model parameters. Our framework connects the two loops
+through visual experience: harness executions supply veri-
+fied views, actions, and relations for model learning, while
+updated models guide subsequent harness refinement. The
+results are consistent with this design; the ablations below
+examine individual component contributions.
+4.3
+Ablation Studies
+Harness and model updates. Table 2 compares the full
+method with five component-removal variants. Removing
+model updates causes the largest decline, indicating that
+harness search alone cannot recover the benefit of learning
+from visual experience. Removing harness refinement also
+hurts every benchmark, supporting continued adaptation of
+external procedures. Without model updates, curriculum,
+relation losses, and post-model compaction are also disabled.
+Curriculum and relation supervision. Randomizing the
+same verified examples lowers performance despite matched
+exposure counts and optimizer steps, supporting progres-
+sive admission as a useful way to organize supervision. Re-
+moving relation losses also hurts performance while retain-
+ing answer and action targets. This comparison supports
+learning dependencies between views in addition to super-
+vising each view individually. The two ablations exhibit
+similar macro-level declines, consistent with contributions
+from both training order and relational structure.
+Harness compaction. Removing compaction has the small-
+est effect, with performance remaining close to the full con-
+figuration. This pattern is consistent with its role in con-
+solidating external guidance after model learning.
+6
+
+
+Table 1. End-to-end comparison from identical initial students in two VLM families. Results report Average@4 (Avg.@4) and Pass@4
+in percent (↑), with equal benchmark weights for Macro Avg. Methods are grouped by harness, model, or joint (H+M) updates.
+TIR-Bench
+MME-RealWorld-Lite
+BLINK
+Macro Avg.
+Type Method
+Venue
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+Qwen3-VL-2B
+AWM [44]
+ICML-25
+16.45
+29.93
+42.04
+61.69
+52.42
+80.84
+36.97
+57.49
+DC [39]
+EACL-26
+16.12
+28.62
+41.43
+61.92
+45.58
+73.26
+34.37
+54.60
+XSkill [19]
+ICML-26
+17.60
+32.57
+45.94
+65.92
+51.89
+76.63
+38.48
+58.37
+GEPA [1]
+ICLR-26
+15.13
+31.25
+48.55
+60.80
+55.05
+79.58
+39.58
+57.21
+Harness
+SkillOpt [48]
+NeurIPS-26
+15.13
+24.67
+47.72
+65.70
+52.37
+76.63
+38.41
+55.67
+VTool-R1∗[45]
+ICLR-26
+19.81
+36.07
+46.20
+62.96
+54.55
+73.43
+40.19
+57.49
+AdaReasoner∗[35]
+ICLR-26
+15.57
+28.42
+42.04
+65.56
+51.92
+70.98
+36.51
+54.98
+Model
+VisTA∗[18]
+CVPR-26
+12.43
+16.94
+40.56
+48.89
+47.73
+53.50
+33.57
+39.78
+BetterTogether∗[36]
+EMNLP-24
+16.26
+25.14
+50.83
+65.19
+49.65
+52.80
+38.91
+47.71
+MetaTuner∗[4]
+ICLR-26
+23.77
+51.37
+52.41
+68.89
+57.17
+77.62
+44.45
+65.96
+H+M
+TeachRSI2
+—
+27.73
+56.83
+58.15
+74.07
+63.11
+84.27
+49.66
+71.72
+Qwen3-VL-8B
+AWM [44]
+ICML-25
+17.43
+29.28
+35.58
+46.77
+61.21
+80.63
+38.07
+52.23
+DC [39]
+EACL-26
+15.87
+24.67
+14.09
+22.27
+61.79
+80.63
+30.58
+42.52
+XSkill [19]
+ICML-26
+18.01
+29.61
+37.69
+50.11
+63.58
+79.58
+39.76
+53.10
+GEPA [1]
+ICLR-26
+17.93
+26.32
+54.68
+64.59
+64.47
+74.74
+45.69
+55.21
+Harness
+SkillOpt [48]
+NeurIPS-26
+16.69
+27.30
+54.73
+65.26
+64.42
+79.58
+45.28
+57.38
+VTool-R1∗[45]
+ICLR-26
+20.49
+33.88
+52.59
+67.04
+64.16
+78.32
+45.75
+59.75
+AdaReasoner∗[35]
+ICLR-26
+20.90
+35.52
+55.00
+73.70
+66.52
+81.47
+47.47
+63.56
+Model
+VisTA∗[18]
+CVPR-26
+17.76
+26.78
+49.91
+59.63
+59.62
+72.03
+42.43
+52.81
+BetterTogether∗[36]
+EMNLP-24
+21.45
+31.69
+57.69
+70.00
+64.42
+77.97
+47.85
+59.89
+MetaTuner∗[4]
+ICLR-26
+20.22
+29.51
+56.20
+74.44
+67.40
+83.92
+47.94
+62.62
+H+M
+TeachRSI2
+—
+26.09
+41.53
+63.33
+79.63
+71.42
+87.76
+53.61
+69.64
+InternVL3.5-4B
+AWM [44]
+ICML-25
+17.97
+31.37
+52.78
+66.37
+56.26
+75.16
+42.34
+57.63
+DC [39]
+EACL-26
+17.19
+33.55
+42.54
+57.02
+55.79
+74.95
+38.51
+55.17
+XSkill [19]
+ICML-26
+18.34
+35.53
+42.87
+56.12
+57.63
+78.11
+39.61
+56.59
+GEPA [1]
+ICLR-26
+18.32
+35.64
+48.55
+60.58
+59.11
+77.47
+41.99
+57.90
+Harness
+SkillOpt [48]
+NeurIPS-26
+21.23
+45.21
+48.66
+61.92
+58.26
+78.32
+42.72
+61.82
+VTool-R1∗[45]
+ICLR-26
+18.85
+34.43
+49.35
+64.44
+59.35
+79.02
+42.52
+59.30
+AdaReasoner∗[35]
+ICLR-26
+17.08
+37.16
+53.52
+69.63
+60.93
+81.82
+43.84
+62.87
+Model
+VisTA∗[18]
+CVPR-26
+13.66
+23.50
+46.85
+56.67
+55.59
+69.23
+38.70
+49.80
+BetterTogether∗[36]
+EMNLP-24
+13.25
+26.23
+50.74
+61.11
+56.38
+75.52
+40.12
+54.29
+MetaTuner∗[4]
+ICLR-26
+12.57
+24.59
+53.61
+67.41
+62.33
+81.12
+42.83
+57.71
+H+M
+TeachRSI2
+—
+21.86
+45.90
+58.98
+75.56
+66.08
+87.41
+48.97
+69.62
+InternVL3.5-8B
+AWM [44]
+ICML-25
+16.90
+28.47
+54.45
+66.82
+53.26
+74.32
+41.54
+56.54
+DC [39]
+EACL-26
+15.46
+29.93
+35.08
+45.21
+54.11
+74.95
+34.88
+50.03
+XSkill [19]
+ICML-26
+16.53
+32.57
+47.83
+61.25
+58.26
+74.11
+40.87
+55.98
+GEPA [1]
+ICLR-26
+16.56
+27.48
+53.84
+65.70
+56.68
+75.16
+42.36
+56.11
+Harness
+SkillOpt [48]
+NeurIPS-26
+17.02
+31.58
+53.67
+67.26
+56.89
+72.84
+42.53
+57.23
+VTool-R1∗[45]
+ICLR-26
+13.52
+27.32
+54.63
+68.52
+58.65
+77.27
+42.27
+57.70
+AdaReasoner∗[35]
+ICLR-26
+14.75
+28.96
+56.02
+72.96
+59.97
+82.17
+43.58
+61.36
+Model
+VisTA∗[18]
+CVPR-26
+12.02
+20.77
+51.39
+62.59
+53.32
+68.88
+38.91
+50.75
+BetterTogether∗[36]
+EMNLP-24
+9.84
+19.13
+55.37
+69.26
+56.21
+73.78
+40.47
+54.05
+MetaTuner∗[4]
+ICLR-26
+15.98
+32.24
+59.07
+76.30
+61.63
+83.22
+45.56
+63.92
+H+M
+TeachRSI2
+—
+19.95
+39.34
+63.06
+80.37
+66.87
+88.46
+49.96
+69.39
+4.4
+Further Analysis
+Hyperparameter sensitivity. Figure 4 suggests trade-offs
+between exploration, curriculum granularity, and supervi-
+sion balance. Increasing B gives selection more alternative
+harness edits, but gains from further evaluations diminish
+as selection can reject additional candidates. The prefer-
+ence for K = 3–4 is consistent with gradually introduc-
+ing harder views: too few stages weaken this progression,
+whereas too many may delay access to challenging exam-
+ples. Earlier views remain eligible after admission, so later
+stages broaden supervision without discarding the easier ex-
+amples. The schedule changes access to fixed targets rather
+than relabeling them. Relation weights control how strongly
+paired predictions constrain one another beyond answer and
+action supervision. Small weights provide weak coupling;
+large weights may overwhelm answer supervision. These
+coefficients adjust the balance of training signals while the
+verified targets and relation mappings remain fixed. The
+favorable performance near λinv = λrel = 0.1 supports a
+7
+
+
+Table 2. Core-component ablation with Qwen3-VL-8B. Results report Average@4 and Pass@4 in percent (↑) on the same benchmarks
+as Table 1. Macro Avg. weights the three benchmarks equally. The full configuration is highlighted in red.
+Components
+TIR-Bench
+MME-RealWorld-Lite
+BLINK
+Macro Avg.
+Index
+H
+M
+Curr.
+Rel.
+Comp.
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+Avg.@4
+Pass@4
+1
+–
+✓
+✓
+✓
+✓
+22.81
+36.07
+57.59
+72.22
+66.70
+82.52
+49.03
+63.60
+2
+✓
+–
+–
+–
+–
+21.58
+33.33
+55.28
+67.78
+64.51
+80.07
+47.12
+60.39
+3
+✓
+✓
+–
+✓
+✓
+24.59
+38.25
+59.07
+74.44
+69.06
+84.97
+50.91
+65.89
+4
+✓
+✓
+✓
+–
+✓
+23.77
+37.16
+60.46
+75.56
+68.09
+83.92
+50.78
+65.54
+5
+✓
+✓
+✓
+✓
+–
+25.82
+40.98
+63.06
+79.26
+71.07
+87.41
+53.31
+69.22
+6
+✓
+✓
+✓
+✓
+✓
+26.09
+41.53
+63.33
+79.63
+71.42
+87.76
+53.61
+69.64
+H: harness refinement; M: model updates; Curr.: curriculum ordering; Rel.: visual relation supervision; Comp.: harness compaction. Checks mark active
+components; dashes mark disabled or inapplicable components. Disabling model updates also disables curriculum, relation losses, and post-model compaction.
+1
+2
+3
+4
+5
+Candidates per round B
+−3
+−2
+−1
+0
+Δ Avg.@4 (pp)
+(a) Harness search
+1
+2
+3
+4
+6
+Curriculum stages K
+−3
+−2
+−1
+0
+(b) Curriculum
+0
+0.03
+0.1
+0.3
+1
+Loss weight λinv
+−3
+−2
+−1
+0
+(c) Invariance
+0
+0.03
+0.1
+0.3
+1
+Loss weight λrel
+−5
+−4
+−3
+−2
+−1
+0
+(d) Visual relations
+TIR-Bench
+MME-RealWorld-Lite
+BLINK
+Figure 4. Hyperparameter sensitivity of Qwen3-VL-8B on TIR-Bench, MME-RealWorld-Lite, and BLINK. Panels vary (a) candidates per
+round B, (b) curriculum stages K, (c) invariance weight λinv, and (d) visual relation weight λrel. Vertical axes show validation Average@4
+changes (percentage points) relative to B = 3, K = 3, and λinv = λrel = 0.1. Discrete loss weights use equally spaced positions.
+moderate contribution from relational constraints.
+Transformation interpretation.
+Figure 1 illustrates how a recorded crop links local and
+global answers.
+The same target occupies 40% of the
+crop and 8% of the full image, with the crop footprint de-
+termining the conversion. Qualitative comparisons align
+the source image, tool arguments, returned observation,
+requested frame, next action, and final answer to reveal
+where interpretation changes along an execution.
+5
+Discussion
+Visual tools expose relationships between observations as
+well as new task information. Learning these relationships
+provides a common principle for interpreting local measure-
+ments, converting coordinates, and composing visual oper-
+ations. TeachRSI2 connects this principle to two comple-
+mentary forms of adaptation: reusable execution guidance
+and learned model behavior. Extending this approach to
+richer tool libraries and longer workflows requires reliable
+transformation semantics for supervision and update selec-
+tion. The formulation assumes that a recorded operation
+supports a verifiable answer mapping. Occlusion, incom-
+plete tool returns, or ambiguous reference frames can inval-
+idate that assumption; such examples retain only indepen-
+dently verified supervision. Moreover, repeated acceptance
+tests can adapt to a finite selection set. Improvements on
+that set therefore require separate held-out evaluation be-
+fore being interpreted as broader generalization.
+Relation supervision depends on the question as well
+as the image operation. A crop can preserve a recogni-
+tion target while changing a count or an area denomina-
+tor.
+The same operation therefore need not define the
+same relation across tasks.
+Explicitly recording the re-
+quested quantity and reference frame makes this distinc-
+tion testable and helps determine whether paired supervi-
+sion is justified. It also separates failures to recognize vi-
+sual evidence from failures to convert an otherwise correct
+measurement into the requested answer frame.
+6
+Conclusion
+We introduce TeachRSI2 for learning structured visual re-
+lations from multimodal tool interactions.
+The method
+combines verified answer and action targets with answer-
+preserving consistency, transformation mappings, and wrong-
+map contrast.
+A progressive curriculum connects these
+signals to alternating harness refinement and parameter
+learning, with each update evaluated under a fixed coun-
+terpart. This framework turns recorded visual operations
+into reusable supervision for multimodal agents, linking
+external guidance to learned visual capabilities.
+8
+
+
+LLM Usage Statement
+OpenAI ChatGPT assisted with author-produced text, related
+work and citations, code, experimental design and analysis,
+figures and visual material, data-related material, research
+ideas, and reviewer-style manuscript feedback. OpenAI
+Codex assisted with LaTeX template migration, manuscript
+language polishing, paragraph and caption layout, PDF
+compilation checks, and this disclosure. These tools are
+distinct from the models evaluated in our method.
+The
+authors take full responsibility for the accuracy, original-
+ity, and integrity of all submitted content.
+References
+[1] L. A. Agrawal, S. Tan, D. Soylu, N. Ziems, R. Khare,
+K. Opsahl-Ong, et al., “GEPA: Reflective Prompt Evolution
+Can Outperform Reinforcement Learning,” in International
+Conference on Learning Representations (ICLR), 2026.
+[2] S. Bai, Y. Cai, R. Chen, K. Chen, X. Chen, Z. Cheng,
+et al., “Qwen3-VL Technical Report,” arXiv preprint
+arXiv:2511.21631,
+2025.
+[3] Y. Bengio, J. Louradour, R. Collobert, and J. Weston, “Cur-
+riculum Learning,” in Proceedings of the 26th International
+Conference on Machine Learning (ICML), 2009.
+[4] X. Bo, R. Li, Z. Sun, Q. Dai, Z. Zhang, Z. Tian, et al.,
+“Prompt and Parameter Co-Optimization for Large Lan-
+guage Models,” in International Conference on Learn-
+ing Representations (ICLR), 2026.
+[5] M. Choi, T. Moon, G. Nam, and J. Lee, “Harness-Aware
+Distillation for Small Language Model Agents,” arXiv
+preprint arXiv:2610.02858, 2026.
+[6] E. D. Cubuk, B. Zoph, D. Mane, V. Vasudevan, and Q. V.
+Le, “AutoAugment: Learning Augmentation Strategies From
+Data,” in Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2019.
+[7] E. D. Cubuk, B. Zoph, J. Shlens, and Q. V. Le, “Ran-
+dAugment: Practical Automated Data Augmentation with
+a Reduced Search Space,” in Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2020.
+[8] X. Fu, Y. Hu, B. Li, Y. Feng, H. Wang, X. Lin, et al., “BLINK:
+Multimodal Large Language Models Can See but Not Per-
+ceive,” in Computer Vision – ECCV 2024, 2025.
+[9] C. Gong, D. Wang, M. Li, V. Chandra, and Q. Liu, “KeepAug-
+ment: A Simple Information-Preserving Data Augmentation
+Approach,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2021.
+[10] T. Gupta and A. Kembhavi, “Visual Programming: Com-
+positional Visual Reasoning Without Training,” in Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2023.
+[11] K. He, Y. Ding, and B. Yang, “OneWorld: Learning Con-
+sistent Physics Across Actions in World Models,” arXiv
+preprint arXiv:2609.30946, 2026.
+[12] D. Hendrycks, N. Mu, E. D. Cubuk, B. Zoph, J. Gilmer, and
+B. Lakshminarayanan, “AugMix: A Simple Data Processing
+Method to Improve Robustness and Uncertainty,” in Interna-
+tional Conference on Learning Representations (ICLR), 2020.
+[13] C.-Y. Hsieh, C.-L. Li, C.-K. Yeh, H. Nakhost, Y. Fujii,
+A. Ratner, et al., “Distilling Step-by-Step!
+Outperform-
+ing Larger Language Models with Less Training Data and
+Smaller Model Sizes,” in Findings of the Association for
+Computational Linguistics (ACL), 2023.
+[14] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang,
+et al., “LoRA: Low-Rank Adaptation of Large Language
+Models,” in International Conference on Learning Rep-
+resentations (ICLR), 2022.
+[15] S. Hu, C. Lu, and J. Clune, “Automated Design of Agen-
+tic Systems,” in International Conference on Learning
+Representations (ICLR), 2025.
+[16] Y. Hu, W. Shi, X. Fu, D. Roth, M. Ostendorf, L. Zettlemoyer,
+et al., “Visual Sketchpad: Sketching as a Visual Chain of
+Thought for Multimodal Language Models,” in Advances in
+Neural Information Processing Systems (NeurIPS), 2024.
+[17] Y. Hu, O. Stretcu, C.-T. Lu, K. Viswanathan, K. Hata, E. Luo,
+et al., “Visual Program Distillation: Distilling Tools and
+Programmatic Reasoning into Vision-Language Models,” in
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), 2024.
+[18] Z. Huang, Y. Ji, A. S. Rajan, Z. Cai, W. Xiao, H. Wang,
+et al., “Learning to Select Visual Tools from Experience,”
+in Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2026.
+[19] G. Jiang, Z. Su, X. Qu, and Y. R. Fung, “XSkill: Con-
+tinual Learning from Experience and Skills in Multimodal
+Agents,” in Proceedings of the International Conference
+on Machine Learning (ICML), 2026.
+[20] O. Khattab, A. Singhvi, P. Maheshwari, Z. Zhang, K. San-
+thanam, S. Vardhamanan, et al., “DSPy:
+Compiling
+Declarative Language Model Calls into Self-Improving
+Pipelines,” in International Conference on Learning Rep-
+resentations (ICLR), 2024.
+[21] M. P. Kumar, B. Packer, and D. Koller, “Self-Paced Learn-
+ing for Latent Variable Models,” in Advances in Neural In-
+formation Processing Systems (NeurIPS), 2010.
+[22] J. Li, D. Li, S. Savarese, and S. Hoi, “BLIP-2: Bootstrapping
+Language-Image Pre-training with Frozen Image Encoders
+and Large Language Models,” in Proceedings of the Interna-
+tional Conference on Machine Learning (ICML), 2023.
+[23] M. Li, J. Zhong, S. Zhao, H. Zhang, S. Lin, Y. Lai, et al., “TIR-
+Bench: A Comprehensive Benchmark for Agentic Thinking-
+with-Images Reasoning,” in Proceedings of the European
+Conference on Computer Vision (ECCV), 2026.
+[24] Y. Li, K. He, J. Li, S. Chen, J. Xia, Z. Su, et al.,
+“See Before You Code: Learning Visual Priors for Spa-
+tially Aware Educational Animation Generation,” arXiv
+preprint arXiv:2605.15585, 2026.
+[25] Y. Li, J. Li, H. Wu, K. He, and M. Ye, “Radioactive Feed-
+back: Tracing Models Trained by Label-Only LLM Super-
+vision,” arXiv preprint arXiv:2610.15685, 2026.
+[26] X. Liang, L. Wu, J. Li, Y. Wang, Q. Meng, T. Qin,
+et al., “R-Drop:
+Regularized Dropout for Neural Net-
+works,” in Advances in Neural Information Processing
+Systems (NeurIPS), 2021.
+[27] H. Liu, C. Li, Q. Wu, and Y. J. Lee, “Visual Instruc-
+tion Tuning,” in Advances in Neural Information Process-
+ing Systems (NeurIPS), 2023.
+9
+
+
+[28] I. Loshchilov and F. Hutter, “Decoupled Weight Decay
+Regularization,” in International Conference on Learning
+Representations (ICLR), 2019.
+[29] B. Luo, J. Guo, and S. Li, “Video-RSI: Recursive Self-
+Improvement of Video Understanding Agents via Harness
+Evolution,” arXiv preprint arXiv:2609.37950, 2026.
+[30] A. Madaan, N. Tandon, P. Gupta, S. Hallinan, L. Gao,
+S. Wiegreffe, et al., “Self-Refine:
+Iterative Refinement
+with Self-Feedback,” in Advances in Neural Information
+Processing Systems (NeurIPS), 2023.
+[31] T. Schick, J. Dwivedi-Yu, R. Dess`ı, R. Raileanu, M. Lomeli,
+E. Hambro, et al., “Toolformer: Language Models Can Teach
+Themselves to Use Tools,” in Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2023.
+[32] Z. Shang, Z. Xu, J.-C. Yan, W. Wu, Z. Jia, J. Meng, et al.,
+“RLHarness: Co-evolving Procedural Skills with Reinforce-
+ment Learning for Long-horizon Multimodal Reasoning,”
+arXiv preprint arXiv:2609.32326, 2026.
+[33] N. Shinn, F. Cassano, A. Gopinath, K. Narasimhan, and
+S. Yao, “Reflexion: language agents with verbal reinforce-
+ment learning,” in Advances in Neural Information Pro-
+cessing Systems (NeurIPS), 2023.
+[34] K. Sohn, D. Berthelot, C.-L. Li, Z. Zhang, N. Carlini, E. D.
+Cubuk, et al., “FixMatch: Simplifying Semi-Supervised
+Learning with Consistency and Confidence,” in Advances
+in Neural Information Processing Systems (NeurIPS), 2020.
+[35] M. Song, H. Sun, J. Gu, L. Li, R. Krishna, and Y. Cheng,
+“AdaReasoner: Dynamic Tool Orchestration for Iterative
+Visual Reasoning,” in International Conference on Learn-
+ing Representations (ICLR), 2026.
+[36] D. Soylu, C. Potts, and O. Khattab, “Fine-Tuning and Prompt
+Optimization: Two Great Steps that Work Better Together,”
+in Proceedings of the Conference on Empirical Methods in
+Natural Language Processing (EMNLP), 2024.
+[37] X. Sun, T. T. Nguyen, and T.-T. Vu, “HERD: Harness-
+Evolving Recursive Distillation for Continual Learning,”
+arXiv preprint arXiv:2610.31401, 2026.
+[38] D. Sur´ıs, S. Menon, and C. Vondrick, “ViperGPT: Vi-
+sual Inference via Python Execution for Reasoning,” in
+Proceedings of the IEEE/CVF International Conference
+on Computer Vision (ICCV), 2023.
+[39] M. Suzgun, M. Yuksekgonul, F. Bianchi, D. Jurafsky, and
+J. Zou, “Dynamic Cheatsheet: Test-Time Learning with
+Adaptive Memory,” in Proceedings of the 19th Confer-
+ence of the European Chapter of the Association for Com-
+putational Linguistics (EACL), 2026.
+[40] G. Wang, Y. Xie, Y. Jiang, A. Mandlekar, C. Xiao, Y. Zhu,
+et al., “Voyager: An Open-Ended Embodied Agent with
+Large Language Models,” Transactions on Machine Learn-
+ing Research (TMLR), 2024.
+[41] W. Wang, Z. Gao, L. Gu, H. Pu, L. Cui, X. Wei,
+et al., “InternVL3.5: Advancing Open-Source Multimodal
+Models in Versatility, Reasoning, and Efficiency,” arXiv
+preprint arXiv:2508.18265, 2025.
+[42] X. Wang, Y. Chen, and W. Zhu, “A Survey on Curricu-
+lum Learning,” IEEE Transactions on Pattern Analysis and
+Machine Intelligence (TPAMI), 2022.
+[43] Y. Wang, Y. Kordi, S. Mishra, A. Liu, N. A. Smith,
+D. Khashabi, et al., “Self-Instruct:
+Aligning Language
+Models with Self-Generated Instructions,” in Proceedings
+of the 61st Annual Meeting of the Association for Com-
+putational Linguistics (ACL), 2023.
+[44] Z. Z. Wang, J. Mao, D. Fried, and G. Neubig, “Agent Work-
+flow Memory,” in Proceedings of the International Confer-
+ence on Machine Learning (ICML), 2025.
+[45] M. Wu, J. Yang, J. Jiang, M. Li, K. Yan, H. Yu, et al., “VTool-
+R1: VLMs Learn to Think with Images via Reinforcement
+Learning on Multimodal Tool Use,” in International Con-
+ference on Learning Representations (ICLR), 2026.
+[46] P. Wu and S. Xie, “V*:
+Guided Visual Search as a
+Core Mechanism in Multimodal LLMs,” in Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), 2024.
+[47] Q. Xie, Z. Dai, E. Hovy, M.-T. Luong, and Q. V.
+Le, “Unsupervised Data Augmentation for Consistency
+Training,” in Advances in Neural Information Process-
+ing Systems (NeurIPS), 2020.
+[48] Y. Yang, Z. Gong, W. Huang, Q. Yang, Z. Zhou, Z. Huang,
+et al., “SkillOpt: Executive Strategy for Self-Evolving Agent
+Skills,” in Advances in Neural Information Processing Sys-
+tems (NeurIPS) (Accepted, Spotlight), 2026.
+[49] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan,
+et al., “ReAct: Synergizing Reasoning and Acting in Lan-
+guage Models,” in International Conference on Learn-
+ing Representations (ICLR), 2023.
+[50] H. Ye, Y. Lu, H. Dong, Z. Su, and G. Song, “Harness-
+Zero: Harness Distillation via Agent-as-Harness,” arXiv
+preprint arXiv:2609.24974, 2026.
+[51] M. Yuksekgonul, F. Bianchi, J. Boen, S. Liu, P. Lu, Z. Huang,
+et al., “Optimizing generative AI by backpropagating lan-
+guage model feedback,” Nature, 2025.
+[52] E. Zelikman, Y. Wu, J. Mu, and N. D. Goodman, “STaR:
+Bootstrapping Reasoning With Reasoning,” in Advances in
+Neural Information Processing Systems (NeurIPS), 2022.
+[53] J. Zhang, J. Xiang, Z. Yu, F. Teng, X.-H. Chen, J. Chen,
+et al., “AFlow:
+Automating Agentic Workflow Gener-
+ation,” in International Conference on Learning Repre-
+sentations (ICLR), 2025.
+[54] W. Zhang, Z. Cheng, Y. He, M. Wang, Y. Shen, Z. Tan,
+et al., “Multimodal Self-Instruct: Synthetic Abstract Image
+and Visual Reasoning Instruction Using Language Model,”
+in Proceedings of the Conference on Empirical Methods in
+Natural Language Processing (EMNLP), 2024.
+[55] Y.-F. Zhang, H. Zhang, H. Tian, C. Fu, S. Zhang, J. Wu,
+et al., “MME-RealWorld: Could Your Multimodal LLM
+Challenge High-Resolution Real-World Scenarios that are
+Difficult for Humans?,” in International Conference on
+Learning Representations (ICLR), 2025.
+[56] A. Zhao, D. Huang, Q. Xu, M. Lin, Y.-J. Liu, and
+G. Huang, “ExpeL: LLM Agents Are Experiential Learn-
+ers,” in Proceedings of the AAAI Conference on Artifi-
+cial Intelligence (AAAI), 2024.
+10
+
+
+Appendix
+Scope.
+The appendix reports experimental settings, re-
+peated runs, relation ablations, transformation transfer, recur-
+sive schedules, harness diagnostics, and supervision audits.
+Scores are percentages unless stated otherwise; pale-red rows
+identify the complete configuration.
+A
+Experimental Details
+Tasks and students.
+We evaluate TIR-Bench, MME-
+RealWorld-Lite, and BLINK with Qwen3-VL-2B-Instruct,
+Qwen3-VL-8B-Instruct, InternVL3.5-4B, and InternVL3.5-
+8B. Qwen3-VL-8B is the reference ablation student, and
+the teacher is gpt-5.6-sol. Tables abbreviate the three
+benchmarks as TIR, MME, and BLINK.
+Source partitions. Table A.1 gives the common source-
+task split: approximately 45% training, 15% selection, and
+40% testing. The training partition supports trajectory collec-
+tion and verified supervision; the selection partition supports
+harness-candidate and checkpoint decisions. Questions and
+derived views linked to the same image or source are as-
+signed together, with task-type stratification where feasible.
+All methods and backbones share the same held-out tasks
+and four rollout seeds per source task.
+Test strata. The held-out set has two disjoint strata. Test A
+contains tasks with a verifiable reference-changing mapping,
+the capability targeted by relation supervision; Test B con-
+tains the remaining tasks. Benchmark scores weight the two
+strata equally, and each source task has equal weight within
+its stratum.
+Reported metrics. The mean correctness and task-success
+fraction of main-paper Section 4.1 are computed within each
+stratum. Benchmark-level Average@4 and Pass@4 in main-
+paper Tables 1 and 2 are the equal-weight mean of the Test A
+and Test B scores; Macro columns average the three bench-
+marks equally. Section B gives the formulas.
+Table A.1.
+Common source-task split for all methods and
+backbones.
+Test A and Test B are disjoint and weighted
+equally in reported accuracy.
+Data
+Train
+Select
+Test A
+Test B
+Test
+total
+TIR
+546
+182
+183
+304
+487
+MME
+808
+269
+270
+449
+719
+BLINK
+855
+285
+286
+475
+761
+Selection screen. Harness candidates are evaluated on a
+fixed, stratified 81-task screen drawn from the selection par-
+tition (20 TIR, 30 MME, 31 BLINK), with four rollouts per
+task. The same screen is used for candidate and incumbent
+evaluations; Table N.3 reports both event types.
+Model adaptation. Model-RSI trains LoRA adapters on
+the language-decoder attention query, key, value, and out-
+put projections with AdamW. The vision encoder, projec-
+tor, embeddings, and remaining pretrained parameters are
+frozen, and base weights are not quantized. Table A.2 lists
+training and search settings. LoRA weights carry forward
+between rounds; optimizer and scheduler states restart for
+each candidate update. Baselines retain their method-specific
+algorithms, and shared settings apply to the corresponding
+adaptations and matched-data controls.
+Table A.2.
+Evaluation, training, and search settings.
+Steps
+and batch counts refer to source tasks.
+Setting
+Value
+Evaluation rollouts
+4 per source task
+Cluster GPU
+NVIDIA A100-SXM4; 80 GB per GPU
+Distributed inference worker
+2 GPUs; tensor parallel size 2
+Core runtime
+PyTorch 2.9.0; vLLM 0.11.2
+GPU runtime libraries
+CUDA runtime 12.8.90;
+cuDNN 9.10.2.21; NCCL 2.27.5
+Trainable projections
+Attention query/key/value/output
+LoRA rank / alpha / dropout
+32 / 64 / 0.05
+Optimizer
+AdamW
+Learning rate / decay
+2×10−5 / 0.01
+Adam betas / epsilon
+(0.9, 0.999) / 10−8
+Schedule / warm-up
+Cosine / 3% of update steps
+Precision / gradient clip
+BF16 / global norm 1.0
+Global source batch
+16; microbatch 1 per device
+Round / search schedule
+3 rounds; 6 search steps/round
+Candidate limit B
+3 per search step
+Model-update schedule
+600 steps/round; 200/stage
+Curriculum stages K
+3
+Admission thresholds
+Ordinal difficulty 1, 2, 3
+λinv / λrel
+0.1 / 0.1
+ω / γ / β
+1.0 / 1.0 / 0.1
+Compute environment. Experiments run as independent
+jobs on a cluster of NVIDIA A100-SXM4 GPUs (80 GB
+each). Distributed student inference uses two GPUs per
+worker with tensor parallel size 2. The runtime uses Py-
+Torch 2.9.0 and vLLM 0.11.2, with CUDA runtime 12.8.90,
+cuDNN 9.10.2.21, and NCCL 2.27.5. Total concurrent GPU
+use depends on the active jobs; training and per-worker in-
+ference allocations are accounted for separately in measured
+GPU-hours.
+Exposure and compute. The reference schedule has 18
+harness-search steps, at most 54 proposal slots, and 1,800 op-
+timizer updates per complete run, before any model-update
+rejection. Invalid or duplicate proposals consume slots, and
+rejected updates retain their actual training cost. With g
+devices and one source per device per microbatch, accumu-
+lation is 16/g when integral; otherwise a compatible mi-
+crobatch and accumulation pair maintains the global source
+batch. Relation branches increase work within a source with-
+out changing that batch. Equal-source-step controls preserve
+1,800 updates and source exposure; equal-FLOP controls
+adjust update counts to a common measured compute ceiling.
+One-pass and different-round schedules redistribute the total
+search and update budgets across rounds. Realized teacher
+calls, training compute, and selection executions are reported
+separately.
+Views, curriculum, and source sampling. Each source
+11
+
+
+retains its original view and up to three verified augmented
+views. Cropping, resizing, contrast adjustment, and rotation
+are admitted only when the question has supported evidence
+and valid answer semantics. Difficulty 1 denotes visible evi-
+dence and direct reasoning; difficulty 2 introduces distractors
+or moderate scale or frame conversion; difficulty 3 includes
+small targets, clutter, or multi-step reasoning while retaining
+sufficient evidence. The teacher assigns these labels before
+optimization. Three cumulative stages admit levels ≤1,
+≤2, and ≤3, retaining earlier views. Active source tasks
+are sampled uniformly, followed by at most two admitted
+answer views, one verified action target, one invariant pair,
+and one reference-changing pair per source and update when
+available. Missing groups contribute zero according to the
+objective. Pair endpoints count toward realized compute.
+Answer domains and mappings. The objective uses canon-
+ical candidate strings, column-stochastic transport matrices,
+and correct-map fitting with wrong-map contrast. Scalar area
+fractions and normalized single-axis coordinates use a 0.01
+grid in [0, 1]. Candidates are scored by mean answer-token
+log probability and normalized by softmax at temperature
+1. Exact candidate matches transfer probability mass di-
+rectly; intermediate mapped values use linear interpolation
+between adjacent valid bins. Out-of-domain relations are
+rejected rather than clipped. Coordinates retain explicit units
+and reference dimensions; multidimensional answers and
+counts use task-specific candidate domains. Each reference-
+changing pair uses up to three valid distinct wrong maps,
+such as omitted offset, omitted scale, or local-as-global iden-
+tity. Alternatives agreeing with the target within the answer
+tolerance are excluded. The numerical tie tolerance is 10−6;
+geometric validity and answer tolerances are task-specific.
+Inference, prompts, and resource accounting. Table A.3
+gives decoding and execution settings. Each backbone uses
+its supported image processor and native aspect-ratio han-
+dling. Prompt versions distinguish harness refinement, ver-
+ification, difficulty labeling, and compaction. Online costs
+include failures and average the four rollout costs within each
+task rather than summing them. Section M defines logical
+unique input, cumulative full-prompt input, and the distinc-
+tion from physical cache work. Wall time, peak memory,
+and token usage are measured separately from static harness
+length.
+Table A.3. Decoding and execution settings. Output and tool
+limits apply to each rollout unless stated otherwise.
+Setting
+Value
+Teacher proposal sampling
+Temperature 0.7, top-p 0.95
+Teacher verification sampling
+Temperature 0; independent audit re-
+tained
+Teacher output limit
+8,192 tokens per response
+Student rollout sampling
+Temperature 0.7, top-p 0.95
+Student output budget
+4,096 generated tokens/rollout, accumu-
+lated across assistant turns
+Tool limit / timeout
+8 calls/rollout; 30 seconds/call
+Rollout wall-time limit
+180 seconds, including model and tools
+Selection checkpoint
+End of each 600-step model update; ac-
+cept only positive matched gain
+Harness acceptance
+Strict positive matched score gain; deter-
+ministic first-in-order tie rule
+Compaction
+One proposal after each accepted model
+update; shorter, non-degrading guidance
+only
+Scoring
+Task-native parser and numerical answer
+tolerances
+B
+Main-Experiment Multi-Run Re-
+sults
+Reference identity and repeat scope.
+The main-paper
+TeachRSI2 point estimate for each student is denoted R0;
+Qwen3-VL-8B has R0 macro Average@4 of 53.61. Ta-
+bles B.2 and B.3 summarize R0 together with R1–R3. The
+main table reports the reference evaluation, and the sup-
+plement reports four-run summaries. R1–R3 repeat har-
+ness search, generation, training, and acceptance under the
+same configuration. MetaTuner uses four reported runs for
+matched repeat counts.
+Fixed-harness controls. The fixed-harness ablations use the
+shared reference Habl defined in Section C, with a common
+verified snapshot, source partitions, and target mappings.
+Their variability is distinct from end-to-end search and data
+generation. Tables B.2 and B.3 report run dispersion; Ta-
+bles L.1 and L.2 report task-sampling intervals for the listed
+contrasts.
+Table B.1. Random-seed schedule for R0–R3. Separate names-
+paces control training, search sampling, and generation bookkeep-
+ing. Split and evaluation seeds are fixed across runs.
+Run
+Train
+Search
+Generate
+R0
+17
+1017
+2017
+R1
+11
+1011
+2011
+R2
+22
+1022
+2022
+R3
+33
+1033
+2033
+Split seed: 2026. Evaluation rollout seeds: 42, 43, 44, 45 for every run.
+R1–R3 denote the additional repeats; R0 denotes the main-paper reference
+evaluation.
+Sources of variability.
+Separate seed namespaces con-
+trol training, search sampling, generation bookkeeping, and
+evaluation. Training and search randomness, together with
+12
+
+
+hosted-teacher sampling, contribute to the observed variation
+across runs.
+Within-run metrics.
+For run r, benchmark b, and
+stratum s ∈{A, B} containing Nb,s source tasks, let
+zr,b,s,i,k ∈{0, 1} indicate correctness on rollout k. Empty or
+unparseable model answers count as incorrect and remain in
+the denominator. First compute the task-equal metrics within
+each stratum:
+Avgr,b,s@4 =
+100
+4Nb,s
+Nb,s
+X
+i=1
+4
+X
+k=1
+zr,b,s,i,k,
+(B.1)
+Passr,b,s@4 = 100
+Nb,s
+Nb,s
+X
+i=1
+1
+" 4
+X
+k=1
+zr,b,s,i,k > 0
+#
+.
+(B.2)
+For either metric m, the reported benchmark and macro
+scores are
+mr,b = 1
+2(mr,b,A + mr,b,B),
+mr,macro = 1
+3
+3
+X
+b=1
+mr,b.
+(B.3)
+Common aggregation definition. Each run’s macro score
+is the equal-weight mean of its three benchmark scores.
+Repeated-run results use the same run-first definition for
+every method: compute Average@4 and Pass@4 within each
+run, compute its benchmark macro score, and then aggregate
+the run-level scores. For a method reported over R ≥2
+recorded runs, the mean and sample standard deviation of
+either metric mr are
+¯m = 1
+R
+R
+X
+r=1
+mr,
+sm =
+sPR
+r=1(mr −¯m)2
+R −1
+,
+(B.4)
+Here R is the actual number of runs summarized by the
+reported result; Tables B.2 and B.3 use R = 4. Pass@4
+is computed within each run before aggregation, retaining
+its four-rollout definition. Single-run reference results re-
+tain their within-run scores and are labeled separately from
+repeated-run means and standard deviations.
+Reported uncertainty. Tables B.2 and B.3 report four-run
+means and sample SD. Tables L.1 and L.2 report paired dif-
+ferences and 95% task-bootstrap intervals. Section L defines
+their statistical scope and interpretation.
+Table B.2. Four-run main-experiment summary: R0 from main-
+paper Table 1 and R1–R3 from the repeat panel.
+Values are
+means ± sample SD, separately for each method. Paired method-
+difference intervals are in Table L.1.
+Student
+Method
+Macro
+Avg.@4
+Macro
+Pass@4
+Qwen3-VL-2B
+MetaTuner
+44.46 ± 0.35
+65.92 ± 0.21
+Qwen3-VL-2B
+TeachRSI2
+49.85 ± 0.12
+71.70 ± 0.50
+Qwen3-VL-8B
+MetaTuner
+48.00 ± 0.18
+62.90 ± 0.32
+Qwen3-VL-8B
+TeachRSI2
+53.75 ± 0.20
+69.53 ± 0.72
+InternVL3.5-4B
+MetaTuner
+42.73 ± 0.26
+57.60 ± 0.45
+InternVL3.5-4B
+TeachRSI2
+49.04 ± 0.29
+69.64 ± 0.41
+InternVL3.5-8B
+MetaTuner
+45.57 ± 0.15
+63.76 ± 0.51
+InternVL3.5-8B
+TeachRSI2
+49.85 ± 0.22
+69.38 ± 0.84
+Table B.3. Four-run TeachRSI2 results for all students. Cells
+show Average@4 / Pass@4 (%); final cells give each met-
+ric's mean ± sample SD. R0 is the main-table reference; R1–
+R3 are the additional repeats.
+Qwen3-VL-2B with TeachRSI2
+Data
+R0
+R1
+R2
+R3
+Mean ± SD
+TIR
+27.73 /
+56.83
+28.14 /
+56.83
+28.55 /
+57.38
+27.32 /
+57.38
+27.94 ± 0.53 /
+57.10 ± 0.32
+MME
+58.15 /
+74.07
+58.89 /
+73.33
+57.69 /
+73.70
+58.80 /
+75.19
+58.38 ± 0.57 /
+74.07 ± 0.80
+BLINK
+63.11 /
+84.27
+62.76 /
+83.57
+63.37 /
+83.22
+63.64 /
+84.62
+63.22 ± 0.37 /
+83.92 ± 0.64
+Macro
+49.66 /
+71.72
+49.93 /
+71.24
+49.87 /
+71.43
+49.92 /
+72.39
+49.85 ± 0.12 /
+71.70 ± 0.50
+Qwen3-VL-8B with TeachRSI2
+Data
+R0
+R1
+R2
+R3
+Mean ± SD
+TIR
+26.09 /
+41.53
+26.50 /
+40.44
+26.91 /
+40.44
+26.09 /
+42.08
+26.40 ± 0.39 /
+41.12 ± 0.82
+MME
+63.33 /
+79.63
+63.80 /
+79.26
+62.96 /
+78.89
+64.07 /
+80.74
+63.54 ± 0.49 /
+79.63 ± 0.80
+BLINK
+71.42 /
+87.76
+70.89 /
+88.46
+70.98 /
+86.71
+71.94 /
+88.46
+71.31 ± 0.48 /
+87.85 ± 0.83
+Macro
+53.61 /
+69.64
+53.73 /
+69.39
+53.62 /
+68.68
+54.04 /
+70.43
+53.75 ± 0.20 /
+69.53 ± 0.72
+InternVL3.5-4B with TeachRSI2
+Data
+R0
+R1
+R2
+R3
+Mean ± SD
+TIR
+21.86 /
+45.90
+21.99 /
+45.90
+21.45 /
+45.90
+22.27 /
+46.45
+21.89 ± 0.34 /
+46.04 ± 0.27
+MME
+58.98 /
+75.56
+59.44 /
+75.56
+58.43 /
+75.19
+59.44 /
+75.93
+59.07 ± 0.48 /
+75.56 ± 0.30
+BLINK
+66.08 /
+87.41
+66.35 /
+87.41
+66.08 /
+86.36
+66.08 /
+88.11
+66.15 ± 0.13 /
+87.33 ± 0.72
+Macro
+48.97 /
+69.62
+49.26 /
+69.62
+48.65 /
+69.15
+49.27 /
+70.16
+49.04 ± 0.29 /
+69.64 ± 0.41
+InternVL3.5-8B with TeachRSI2
+Data
+R0
+R1
+R2
+R3
+Mean ± SD
+TIR
+19.95 /
+39.34
+19.40 /
+40.44
+19.54 /
+38.25
+19.54 /
+39.89
+19.60 ± 0.24 /
+39.48 ± 0.93
+MME
+63.06 /
+80.37
+63.80 /
+81.11
+63.80 /
+79.26
+62.50 /
+80.37
+63.29 ± 0.63 /
+80.28 ± 0.76
+BLINK
+66.87 /
+88.46
+66.35 /
+89.51
+66.87 /
+87.41
+66.61 /
+88.11
+66.67 ± 0.25 /
+88.37 ± 0.87
+Macro
+49.96 /
+69.39
+49.85 /
+70.35
+50.07 /
+68.31
+49.55 /
+69.46
+49.85 ± 0.22 /
+69.38 ± 0.84
+Four-run comparison. The four-run macro Average@4
+advantages over MetaTuner are 5.39, 5.75, 6.31, and
+13
+
+
+4.29 percentage points for Qwen3-VL-2B, Qwen3-VL-8B,
+InternVL3.5-4B, and InternVL3.5-8B. Pass@4 differences
+are 5.78, 6.64, 12.04, and 5.62 points. All eight paired inter-
+vals in Table L.1 are above zero, supporting the improvement
+across both model families.
+C
+Disentangling Visual Relation Su-
+pervision
+Budget matching.
+For the fixed-harness studies in Ta-
+bles C.2, D.1, F.1, and F.3, Habl = H+
+1 is the round-1 ac-
+cepted, pre-compaction harness (2,917 tokens; Table M.1),
+frozen immediately after the first Harness-RSI stage and be-
+fore the first Model-RSI update. Compared variants share the
+initial student checkpoint θ0 and the verified training snap-
+shot Z collected under (θ0, H+
+1 ). The harness remains un-
+changed throughout training and evaluation; transformation-
+generalization methods share the same evaluation population
+within each condition. Equal-source-step comparisons match
+source exposure and optimizer updates, while equal-FLOP
+comparisons account for paired branches and candidate scor-
+ing. Recursive comparisons also match search opportunities,
+teacher-call limits, and training-compute ceilings. Realized
+costs include rejected proposals.
+Controlled objective decomposition. Table C.1 separates
+invariant consistency, correct-map fitting, and wrong-map
+contrast while retaining answer and action SFT. All variants
+share Habl, verified views, action targets, curriculum, initial-
+ization, and source-step budget; compute matching follows
+Section F. The fixed full-model value of γ is used wherever
+contrast is enabled; setting γ = 0 removes contrast without
+changing the correct-map term d+
+e . A0 matches the loss
+switches of the main-paper “w/o Rel.” row but is evaluated
+under the fixed-harness protocol.
+Table C.1.
+Fine-grained objective variants.
+Inv.
+is invariant
+KL, Map.
+correct-map fitting, and Ctr.
+wrong-map contrast.
+Disabled components are shown by a dash.
+ID
+SFT
+Inv.
+Map.
+Ctr.
+Switches
+A0
+✓
+–
+–
+–
+λinv = λrel = 0
+A1
+✓
+✓
+–
+–
+λrel = 0
+A2
+✓
+–
+✓
+–
+λinv = γ = 0
+A3
+✓
+–
+✓
+✓
+λinv = 0
+A4
+✓
+✓
+✓
+–
+γ = 0
+A5
+✓
+✓
+✓
+✓
+Reference
+Relation diagnostics. For an eligible reference-changing
+pair e, let Ge = {f ⋆
+e } ∪F−
+e contain the verified map and its
+predefined wrong-map alternatives. bfe = arg minf∈Ge de(f)
+is the selected map under the main-paper discrepancy
+de(f) = DJS(pg
+θ∥Mfpl
+θ). Then
+CMA = 100
+|P|
+X
+e∈P
+1[ bfe = f ⋆
+e ].
+(C.1)
+Here P contains independently verified eligible pairs. Ties
+within a fixed numerical tolerance are counted as non-
+agreement, with the tie rate reported separately. CMA is an
+offline diagnostic over predictive distributions. Wrong-frame
+answer rate (WFAR) is the percentage of evaluated rollouts
+on an eligible subset W that reuse the answer from the wrong
+reference frame. Membership in W requires distinct correct
+answers across frames and an unambiguous, predefined error
+rule. Endpoint accuracy is reported alongside CMA, since
+two mutually consistent predictions can both be incorrect.
+Candidate domains, tolerances, and pair eligibility are fixed
+before evaluating variants; denominators are shared across
+variants and reported by benchmark.
+Table C.2. Visual relation supervision under the shared ablation
+harness Habl. TIR, MME, and BLINK cells contain Average@4
+/ Pass@4 (%). CMA and WFAR are equal-benchmark macro per-
+centages over their eligible populations. Table C.3 gives pair counts;
+Table N.2 distinguishes these rates from the pooled common-subset
+WFAR in Table I.1. Paired differences appear in Table L.1.
+ID
+TIR
+MME
+BLINK
+Macro
+CMA ↑
+WFAR ↓
+A0
+23.36 /
+37.70
+59.17 /
+74.81
+68.53 /
+84.62
+50.35 /
+65.71
+59.74
+20.47
+A1
+24.18 /
+38.25
+60.28 /
+76.67
+69.06 /
+85.31
+51.17 /
+66.74
+66.95
+18.02
+A2
+24.45 /
+38.80
+60.56 /
+77.04
+69.49 /
+85.66
+51.50 /
+67.17
+74.37
+15.32
+A3
+25.27 /
+39.89
+61.57 /
+78.15
+70.37 /
+86.36
+52.40 /
+68.13
+79.57
+12.53
+A4
+25.41 /
+40.44
+61.85 /
+78.52
+70.72 /
+86.71
+52.66 /
+68.56
+82.89
+10.66
+A5
+25.82 /
+40.98
+62.69 /
+79.26
+71.15 /
+87.41
+53.22 /
+69.22
+89.06
+8.10
+Table C.3.
+Relation coverage and full-objective endpoint/tie
+diagnostics.
+Pair counts define the applicable populations
+for CMA and WFAR.
+Data
+CMA
+pairs
+WFAR
+pairs
+Endpt.
+Avg.@4
+Ties
+(%)
+TIR
+137
+119
+66.33
+2.19
+MME
+181
+163
+75.90
+1.10
+BLINK
+167
+149
+82.41
+2.40
+Observed relation effects. Across the reported A0–A5 vari-
+ants, accuracy and correct-map agreement rise monotonically,
+while wrong-frame answer rate falls (Table C.2). The full
+objective (A5) exceeds A0 by 2.87 macro Average@4 and
+3.51 Pass@4 points. This macro score balances the reference-
+changing and remaining test strata within each benchmark,
+while reference-changing fitting and contrast operate on el-
+igible view pairs. On the common relation-eligible subset,
+A5 exceeds A0 by 10.93 Average@4 points with 95% CI
+[6.71, 15.07] (Tables I.1 and L.2), resolving a positive effect
+on the targeted relation tasks. Adding wrong-map contrast
+(A5 versus A4) changes macro Average@4 by 0.56 points,
+raises CMA by 6.17 points, and lowers WFAR by 2.56 points.
+Correct-map fitting (A4 versus A1) adds 1.49 macro Aver-
+age@4 points, and invariant consistency (A5 versus A3) adds
+14
+
+
+0.81 points. Table L.1 reports the macro contrast intervals.
+Primary contrasts. A5 versus A4 compares wrong-map
+contrast, A5 versus A3 compares invariant consistency, and
+A4 versus A1 compares correct-map fitting. Table C.2 reports
+their accuracy, CMA, and WFAR point estimates; Table L.1
+reports paired accuracy-difference intervals.
+Relation behavior. The benchmark-macro evaluation mea-
+sures overall task performance, and the common relation sub-
+set measures behavior on the structure targeted by relation
+supervision. CMA tracks agreement with the verified map,
+endpoint accuracy tracks answer correctness, and WFAR
+tracks reuse of an answer from the wrong frame.
+D
+Unseen Transformation Generaliza-
+tion
+Split construction. Source identities and image hashes keep
+all derived views within one split. Parameter generaliza-
+tion uses held-out sources and nonoverlapping ranges of the
+same operations. The crop-footprint split uses [0.40, 0.80]
+for training and [0.15, 0.35] for unseen evaluation, where
+footprint is crop area divided by source-image area. These
+ranges preserve evidence and are fixed before evaluation.
+Composition tests train on single operations and evaluate
+valid crop–resize, resize–crop, rotate–crop, and crop–resize–
+rotate chains. Their mapping is fcombined = fm ◦· · · ◦f1,
+with compatible intermediate domains and independently
+verified endpoint answers. The reported conditions concern
+these held-out magnitudes and compositions of the recorded
+operations.
+Leakage controls and comparators. Held-out parameter
+ranges, operation compositions, and all derived test examples
+are excluded from teacher training-data generation and ac-
+ceptance selection. All methods share one training snapshot
+and the fixed ablation harness Habl. Aug-SFT uses verified
+augmented views in random order; Curriculum-SFT adds
+progressive admission; + Invariance adds only the invariant
+loss; and the full objective adds reference-changing fitting
+and contrast. Test answers and verified maps are available
+only to offline scoring, never to the agent. Table D.1 reports
+equally weighted benchmark macro scores.
+Table D.1.
+Generalization to held-out transformations un-
+der Habl.
+Each accuracy cell reports Average@4 / Pass@4
+(%).
+CMA on unseen conditions is reported separately for
+parameter and composition shifts.
+Training
+Seen
+↑
+Param.
+↑
+Comp.
+↑
+CMA
+param.
+CMA
+comp.
+Aug-SFT
+49.09 /
+64.14
+47.02 /
+61.19
+44.81 /
+57.55
+52.48
+40.96
+Curriculum-SFT
+50.35 /
+65.71
+48.59 /
+62.94
+46.32 /
+61.43
+58.97
+47.04
++ Invariance
+51.17 /
+66.74
+49.92 /
+65.00
+48.12 /
+62.77
+66.39
+55.71
+Full objective
+53.22 /
+69.22
+52.21 /
+67.95
+51.17 /
+66.63
+83.48
+76.02
+Observed transformation transfer. The full objective ex-
+ceeds Aug-SFT by 5.19 Average@4 points on unseen pa-
+rameter magnitudes (95% CI [1.54, 8.94]) and 6.36 points
+on unseen compositions ([2.55, 10.16]; Table L.2). On the
+composition split, CMA rises from 40.96 to 76.02. The
+seen-to-composition accuracy drop is 2.05 points for the full
+objective and 4.28 for Aug-SFT.
+E
+Recursive Alternating Optimization
+Equal-budget schedules. One-pass optimization performs
+Harness-RSI followed by Model-RSI once; the recursive
+variants repeat this sequence for two, three, or four rounds.
+Let Jtot and Utot be the configured total harness-search steps
+and optimizer updates. For r rounds, each receives approxi-
+mately Jtot/r and Utot/r, with integer remainders assigned
+by a fixed schedule. Candidate limits, total teacher-call caps,
+training compute, and selection-evaluation opportunities are
+controlled across schedules; actual consumption is reported
+rather than inferred from the number of rounds. An equal-
+update schedule is also audited for realized FLOPs because
+the active relation pairs can differ across rounds. Budget
+totals come from the actual run configuration.
+Trajectory refresh.
+The three-round fixed-data control
+reuses the first verified snapshot in later model updates. The
+frozen-refresh control collects later trajectories with the ini-
+tial model while retaining the current harness and the com-
+mon task schedule. These controls appear alongside one-pass
+and multi-round RSI in Table E.1.
+Table E.1. Alternation under matched total budget ceilings. Macro
+performance is in percent.
+FLOPs include all model-training
+branches; teacher calls include proposal and supervision generation.
+Schedule
+Macro
+Avg.
+Macro
+Pass
+FLOPs
+(1015)
+Teacher
+calls
+Search
+steps
+One-pass
+51.49
+66.99
+8.412
+1297
+18
+2-round RSI
+52.66
+68.56
+8.397
+1283
+18
+3-round RSI
+53.61
+69.64
+8.431
+1311
+18
+4-round RSI
+53.45
+69.22
+8.419
+1304
+18
+3-round, fixed data
+52.22
+67.60
+8.385
+907
+18
+3-round, frozen
+refresh
+52.62
+68.44
+8.426
+1289
+18
+Observed recursive endpoints. Three-round RSI exceeds
+one-pass optimization by 2.12 macro Average@4 and 2.65
+Pass@4 points, at training costs of 8.431 versus 8.412×1015
+FLOPs.
+Its Average@4 advantages over fixed-data and
+frozen-model-refresh controls are 1.39 and 0.99 points.
+Three rounds achieve the highest observed macro Average@4
+under these budget ceilings, with four rounds 0.17 points
+lower (Table L.2). Table L.1 gives the three-round-minus-
+one-pass interval [−1.71, 5.92]; Table L.2 gives the schedule
+and refresh contrasts. Table M.1 separately records accepted
+harness updates in all three rounds.
+15
+
+
+F
+Augmentation-Based SFT Controls
+Same-data controls. Raw SFT uses original views only.
+Aug-SFT adds verified augmented views in random order;
+Curriculum Aug-SFT adds progressive admission; Curricu-
+lum + Invariance adds the invariant loss; and Full Model-
+RSI uses the complete objective. Except for Raw SFT, all
+methods share source tasks, augmented images, verified an-
+swer and action targets, initialization, LoRA settings, and
+the fixed harness. Source-step comparisons match expo-
+sure and update totals, while measured-FLOP comparisons
+match training compute. These fixed-harness controls isolate
+model-learning choices; the end-to-end dual-loop evaluation
+additionally includes harness evolution.
+Table F.1. Same-data comparison under Habl. Each benchmark
+and macro cell reports Average@4 / Pass@4 (%). Full Model-
+RSI uses the complete model-update objective.
+Training
+TIR
+MME
+BLINK
+Macro
+Raw SFT
+20.63 /
+33.88
+55.46 /
+70.74
+65.38 /
+81.82
+47.16 /
+62.15
+Aug-SFT
+22.27 /
+35.52
+57.87 /
+73.33
+67.13 /
+83.57
+49.09 /
+64.14
+Curriculum SFT
+23.36 /
+37.70
+59.17 /
+74.81
+68.53 /
+84.62
+50.35 /
+65.71
+Curriculum + Inv.
+24.18 /
+38.25
+60.28 /
+76.67
+69.06 /
+85.31
+51.17 /
+66.74
+Full Model-RSI
+25.82 /
+40.98
+62.69 /
+79.26
+71.15 /
+87.41
+53.22 /
+69.22
+Table F.2. Verified snapshot statistics by benchmark. Acceptance
+rate is the number of accepted generated views divided by the
+number proposed; relation-pair counts are reported separately.
+Statistic
+TIR
+MME
+BLINK
+Source tasks
+366
+540
+572
+Verified augmented views
+943
+1375
+1482
+Answer-preserving pairs
+317
+421
+389
+Reference-changing pairs
+249
+367
+341
+Action-supervision examples
+528
+763
+811
+View acceptance (%)
+86.75
+86.42
+87.54
+Table F.3. Training controls under Habl. Curric. denotes cur-
+riculum and Inv. invariant KL. Augmented-view methods share
+the verified pool; Raw SFT uses original views. Both budget
+protocols count paired branches and relation scoring.
+Training
+Avg.
+@4
+Pass
+@4
+Updates
+Tokens
+(M)
+Equal source steps
+Raw SFT
+47.16
+62.15
+1800
+2.917
+Aug-SFT
+49.09
+64.14
+1800
+4.683
+Curric. SFT
+50.35
+65.71
+1800
+4.512
+Curric. + Inv.
+51.17
+66.74
+1800
+5.791
+Full Model-RSI
+53.22
+69.22
+1800
+7.238
+Equal training FLOPs
+Raw SFT
+47.70
+62.39
+4768
+7.727
+Aug-SFT
+49.32
+64.26
+3125
+8.130
+Curric. SFT
+50.61
+65.84
+3209
+8.044
+Curric. + Inv.
+51.31
+66.98
+2377
+7.647
+Full Model-RSI
+53.22
+69.22
+1800
+7.238
+Training
+Forward
+passes
+FLOPs
+(1015)
+Time
+(h)
+Peak
+GB
+Equal source steps
+Raw SFT
+35424
+3.183
+1.87
+23.74
+Aug-SFT
+55008
+4.856
+2.73
+28.91
+Curric. SFT
+53856
+4.729
+2.68
+29.08
+Curric. + Inv.
+75168
+6.384
+3.51
+37.43
+Full Model-RSI
+98784
+8.431
+4.62
+48.62
+Equal training FLOPs
+Raw SFT
+93834
+8.431
+4.92†
+23.74
+Aug-SFT
+95500
+8.431
+4.71
+28.91
+Curric. SFT
+96013
+8.431
+4.63
+29.08
+Curric. + Inv.
+99264
+8.431
+4.74
+37.43
+Full Model-RSI
+98784
+8.431
+4.62
+48.62
+†Estimated as 0.02 h setup + per-update time calibrated to the 1,800-update
+run.
+Measured training-control comparison. Full Model-RSI
+exceeds Aug-SFT by 4.13 Average@4 and 5.08 Pass@4
+points at equal source steps. At the common measured budget
+of 8.431 × 1015 training FLOPs, the differences are 3.90 and
+4.96 points. The paired Average@4 intervals are [0.31, 7.92]
+and [0.15, 7.65] points, respectively (Table L.1), supporting
+a benefit at both equal source exposure and equal training
+compute.
+G
+Harness Internalization and Effi-
+ciency
+Separating parameter gains from external guidance. Let
+θ0 and θT denote the initial and final models, H0 the initial
+harness, H+
+T the final uncompressed harness, and bHT its
+compacted version. A minimal compatible harness Hmin
+retains the same tool APIs and basic execution constraints
+while removing learned task-specific guidance. Table G.1
+crosses these components on the same held-out tasks. Dis-
+tinct from the selection objective A, a(θ, H) denotes held-out
+Average@4. We quantify parameter gains and dependence
+16
+
+
+on external guidance with
+Gint = a(θT , H0) −a(θ0, H0),
+(G.1)
+D(θ) = a(θ, H+
+T ) −a(θ, Hmin).
+(G.2)
+Table G.1. Crossed model–harness evaluation for reference R0;
+cells show Average@4 / Pass@4 (%).
+Model Harness
+TIR
+MME
+BLINK
+Macro
+θ0
+Initial H0
+18.44 /
+29.51
+53.89 /
+69.26
+62.15 /
+79.72
+44.83 /
+59.50
+θT
+Initial H0
+24.04 /
+38.25
+60.37 /
+77.04
+68.18 /
+85.31
+50.87 /
+66.87
+θT
+Full H+
+T
+26.09 /
+41.53
+63.33 /
+79.63
+71.42 /
+87.76
+53.61 /
+69.64
+θT
+Compact b
+HT
+26.09 /
+41.53
+63.33 /
+79.63
+71.42 /
+87.76
+53.61 /
+69.64
+θT
+Minimal Hmin
+23.36 /
+36.61
+59.54 /
+75.93
+67.48 /
+84.27
+50.13 /
+65.60
+θ0
+Full H+
+T
+21.58 /
+33.33
+55.28 /
+67.78
+64.51 /
+80.07
+47.12 /
+60.39
+θ0
+Minimal Hmin
+15.71 /
+25.68
+50.83 /
+65.19
+59.62 /
+77.27
+42.05 /
+56.05
+Aug-
+SFT
+Initial H0
+21.31 /
+33.88
+56.94 /
+73.33
+65.21 /
+82.52
+47.82 /
+63.24
+Aug-
+SFT
+Ablation Habl
+22.27 /
+35.52
+57.87 /
+73.33
+67.13 /
+83.57
+49.09 /
+64.14
+Aug-
+SFT
+Full H+
+T
+23.63 /
+37.70
+59.63 /
+75.56
+68.09 /
+84.97
+50.45 /
+66.08
+Aug-
+SFT
+Minimal Hmin
+20.49 /
+32.24
+55.56 /
+71.85
+64.42 /
+81.82
+46.82 /
+61.97
+Gint measures parameter-associated gains under un-
+changed external guidance. The full and minimal harnesses
+retain compatible tool interfaces for both models, allowing
+D(θ0) and D(θT ) to quantify the guidance gap before and
+after learning.
+Observed crossed-harness effects.
+The macro values
+give Gint = 6.04 percentage points, D(θ0) = 5.07, and
+D(θT ) = 3.48. The full-versus-minimal guidance gap de-
+creases by 1.59 points while minimal-harness accuracy rises
+from 42.05 to 50.13. Under H0, the final model exceeds
+same-data Aug-SFT by 3.05 points; under Hmin, the differ-
+ence is 3.31 points. Full and compact guidance yield the
+same reported accuracy, with online costs in Table G.2.
+Matched-data training control. The Aug-SFT checkpoint
+in Table G.1 is identical to the Aug-SFT checkpoint in Ta-
+ble F.1. Its macro Average@4 scores under H0, Habl, and
+H+
+T are 47.82, 49.09, and 50.45, respectively; only the evalu-
+ation harness changes. The full-objective checkpoint scores
+higher under the shared initial, full, and minimal harnesses.
+Online efficiency and compaction. Using a fixed tokenizer,
+harness compression is CR = 1 −T( bHT )/T(H+
+T ). Online
+measurements use matched hardware, image processing, de-
+coding limits, concurrency, and cache policy, including failed
+attempts. Costs average the four rollouts within each task,
+then tasks within each benchmark, and finally benchmarks
+with equal weights. They are per-rollout means, rather than
+four-rollout sums. Latency is the mean end-to-end time of
+one rollout. Input columns in Tables G.2 and G.3 count logi-
+cal unique input U: the harness prefix once per rollout and
+later appended input material when it first appears. Section M
+distinguishes U from cumulative full-prompt input I, output
+tokens, and physical cache work. Compaction proposals are
+included even when rejected.
+Table G.2. Online cost and benchmark-macro performance for refer-
+ence R0. Costs are per-rollout means: average four rollouts per task,
+then tasks and equally weighted benchmarks. Input is logical unique
+input U; full-prompt input I is reported separately in Table M.2.
+Configuration
+Avg. /
+Pass
+Harness
+tokens
+Unique input
+tokens
+Initial
+44.83 /
+59.50
+1847
+13682.40
+Final, uncompressed
+53.61 /
+69.64
+4289
+15937.80
+Compact final
+53.61 /
+69.64
+2263
+13218.60
+Configuration
+Output
+tokens
+Tool
+calls
+Latency
+(s)
+Initial
+1183.70
+3.18
+42.73
+Final, uncompressed
+1057.40
+2.91
+39.86
+Compact final
+1041.90
+2.84
+35.94
+Table G.3. Cumulative parameter transition under the final har-
+ness on the fixed 183-task TIR diagnostic subset, with termi-
+nal compaction diagnostics for R0. M0/M1 use the initial/final-
+model states under H+
+T in Table G.1. This table reports subset
+accuracy and rollout counts; the crossed table reports stratum-
+balanced accuracy. Fix/Reg. count wrong-to-correct/correct-to-
+wrong rollouts; ∆Avg. is in percentage points. The model com-
+parison covers the complete optimization sequence.
+State
+Avg.@4
+∆Avg.
+Fix
+Reg.
+Cumulative parameter change; reference M0
+M0
+21.58
+Ref.
+Ref.
+Ref.
+M1
+26.09
+4.51
+159
+126
+Compaction; reference C0
+C0
+26.09
+Ref.
+Ref.
+Ref.
+C1
+25.82
+-0.27
+5
+7
+C2
+26.09
+0.00
+4
+4
+State
+Harness
+tokens
+Calls
+M / T
+Unique input
+(k)
+Time
+(s)
+M0
+4289
+4.13 / 3.07
+16.827
+41.38
+M1
+4289
+3.87 / 2.86
+15.904
+39.27
+C0
+4289
+3.87 / 2.86
+15.904
+39.27
+C1
+2817
+3.79 / 2.81
+14.198
+37.62
+C2
+2263
+3.74 / 2.78
+13.587
+35.21
+M0: (θ0, H+
+T ); M1: (θT , H+
+T ). C0 equals M1; C1/C2 apply exact/teacher
+compaction at fixed θT . Table N.1 gives terminal-compaction flips for all
+benchmarks. M/T denote model/tool calls. Unique input excludes the
+output-token total and is averaged per rollout on TIR only. Ref. marks a
+comparison reference.
+Measured deployment and compaction effects.
+Com-
+paction reduces static harness length from 4,289 to 2,263
+tokens (CR = 47.24%), while macro accuracy remains 53.61
+/ 69.64. In Table G.2, unique input decreases from 15,937.80
+17
+
+
+to 13,218.60 tokens and mean rollout latency from 39.86 to
+35.94 seconds (9.83%). On the 183-task TIR diagnostic sub-
+set, the cumulative parameter comparison repairs 159 rollouts
+and regresses on 126, giving a net 33 out of 183 × 4 = 732,
+or 4.51 points within that subset. Exact compaction changes
+subset accuracy by −0.27 points; teacher compaction has
+zero net subset change with four fixes and four regressions.
+Table L.2 reports the paired compaction intervals.
+Offline improvement cost. Table G.4 assigns each call to
+one phase and includes failed or rejected attempts. GPU-
+hours sum device-active time; elapsed wall time is measured
+directly because phases may overlap. Full-run totals are 1,311
+teacher calls, 33,980 student rollouts, 55.37 GPU-hours, and
+23.78 wall hours. Offline phase-token totals and per-rollout
+online ledgers are separate accounting quantities.
+Table G.4.
+Offline totals include rejected and failed attempts.
+Each call belongs to one phase.
+Table O.1 separates harness-
+incumbent and compaction evaluation events. Tokens are in mil-
+lions; GPU-hours sum device-active time, and wall time is mea-
+sured directly. N/A denotes an inapplicable field.
+Phase
+Teacher
+calls
+Student
+rollouts
+Teacher
+tokens
+Student
+tokens
+Harness proposals
+54
+N/A
+0.417
+N/A
+TRAIN collection
+N/A
+4376
+N/A
+17.832
+Data generation / audit
+1254
+N/A
+6.283
+N/A
+Harness selection
+N/A
+17496
+N/A
+71.284
+LoRA training
+N/A
+N/A
+N/A
+N/A
+Model selection
+N/A
+8868
+N/A
+36.071
+Compaction
+3
+3240
+0.064
+12.947
+Total offline
+1311
+33980
+6.764
+138.134
+Phase
+GPU-hours
+Wall hours
+Harness proposals
+0.00
+0.73
+TRAIN collection
+4.81
+1.37
+Data generation / audit
+0.00
+8.42
+Harness selection
+18.93
+4.97
+LoRA training
+18.48
+4.62
+Model selection
+9.64
+2.53
+Compaction
+3.51
+1.14
+Total offline
+55.37
+23.78
+H
+Robustness and Sensitivity Diagnos-
+tics
+Category-level changes test whether aggregate gains conceal
+regressions. Harness ablations separate instruction edits, file
+edits, history search, and joint review under fixed proposal
+budgets. Sensitivity tests vary one factor at a time. Candidate
+domains and defaults are fixed before evaluation.
+Table H.1. Category-level performance changes for Qwen3-VL-
+8B reference R0. Scores are Average@4 (%); changes are in
+percentage points. Count is the number of task categories, and
+Worst ∆is the lowest category-level change.
+Benchmark / Student
+Score ↑
+Change
+Categories
+Initial
+Final
+∆score
+↑
+Count
+Worst ∆
+Task categories, Qwen3-VL-8B
+TIR
+18.44
+26.09
+7.65
+9
+-0.82
+MME
+53.89
+63.33
+9.44
+11
+-0.37
+BLINK
+62.15
+71.42
+9.27
+13
+-0.69
+Observed category regressions. Benchmark Average@4
+improves by 7.65, 9.44, and 9.27 points on TIR, MME, and
+BLINK, respectively. The worst category-level changes are
+−0.82, −0.37, and −0.69 points.
+Table H.2.
+Harness component ablation on TIR-Bench with
+the initial Qwen3-VL-8B model θ0 fixed and matched pro-
+posal budgets; the full-control evaluation is shared with the
+3-slot row in Table H.3(a).
+ID
+Harness components
+Test (%) ↑
+Instr.
+Files
+History
+Review
+Avg.@4
+Pass@4
+1
+✓
+–
+✓
+✓
+20.63
+31.69
+2
+–
+✓
+✓
+✓
+19.81
+30.60
+3
+✓
+✓
+–
+✓
+20.08
+31.15
+4
+✓
+✓
+✓
+–
+20.90
+32.24
+5
+✓
+✓
+✓
+✓
+21.58
+33.33
+Instr./Files denote instruction/file edits; History/Review denote history
+search/joint review. A dash disables a component. Disabling history search
+uses the incumbent only; disabling joint review reviews trajectories
+separately. Row 5 enables all components. Row 5 and the θ0/H+
+T row in
+Table G.1 give equal balanced TIR scores; they are distinct harnesses (3,041
+vs. 4,289 tokens).
+Table H.3. Search-budget and relation-objective sensitivity. Panel
+(a) compares separate six-batch searches with θ0 fixed and no model
+updates; its 3-slot condition reuses the 3,041-token full fixed-model
+control in Table H.2. Panel (b) varies one factor around reference
+R0 while keeping others fixed. Caps are configured limits; defaults,
+candidate domains, and bins are fixed before test evaluation.
+Setting
+Test (%) ↑
+Search accounting
+Avg.
+Pass
+Cap
+Unique Invalid
+Dup.
+(a) Harness proposal budget
+1 slot / batch
+19.54
+30.60
+6
+4
+1
+1
+2 slots / batch
+20.77
+32.24
+12
+9
+2
+1
+3 slots / batch
+21.58
+33.33
+18
+14
+3
+1
+(b) Relation objective: Avg.@4 / Pass@4 (%)
+Factor
+Lower
+Default
+Higher
+Loss weight λrel
+x0/2
+25.55 / 40.44
+x0
+26.09 / 41.53
+2x0
+25.82 / 40.98
+Relation
+temperature
+x0/2
+25.68 / 40.98
+x0
+26.09 / 41.53
+2x0
+25.27 / 40.44
+Candidates / bins
+x0/2
+25.41 / 40.44
+x0
+26.09 / 41.53
+2x0
+25.96 / 41.53
+Wrong-map count
+x0/2
+25.14 / 39.89
+x0
+26.09 / 41.53
+2x0
+25.82 / 41.53
+18
+
+
+I
+Semantic Structure and Explicit
+Conversion
+Comparison scope. Table I.1 separates two comparisons.
+Panel (a) contrasts correct relations with no relation supervi-
+sion and corrupted auxiliary relations. Panel (b) compares
+direct answers with deterministic conversion on a shared
+conversion-eligible subset. These panels concern different
+evaluation populations.
+Controls. The relation controls share a fixed harness, ver-
+ified snapshot, source tasks, answer/action targets, curricu-
+lum, initialization, and LoRA settings. The no-relation and
+correct-relation configurations correspond to A0 and A5.
+Within-type permutation changes the auxiliary pairing be-
+tween compatible reference-changing views while keeping
+individual SFT contexts and labels intact. The incorrect-
+map control retains the original view pairs and changes the
+positive reference-changing map. Invariant supervision is
+unchanged in both corruption controls. Panel (a) reports the
+resulting scores on the common relation-evaluation subset.
+Deterministic conversion. The conversion comparator ap-
+plies a deterministic program to a local prediction from the
+common-pool Aug-SFT model, using recorded operation pa-
+rameters to express the answer in the requested frame. Con-
+version is restricted to tasks for which deployment-available
+metadata defines the mapping, such as valid area and coor-
+dinate transformations. It does not use verified test answers,
+gold target locations, or answer-derived mappings. Crop
+counts are excluded because they do not generally determine
+full-image counts without evidence outside the crop. Panel
+(b) also applies the converter to the full-objective check-
+point, separating the reported direct-prediction scores from
+the added conversion step.
+Table I.1.
+Semantic-structure controls and explicit conversion.
+Avg. is endpoint-averaged held-out Average@4; JCA and WFAR
+are defined in Section K. Panel (a) pools 151 source pairs
+across benchmarks, whereas Table C.2 macro-averages benchmark-
+specific WFAR. Panel (b) uses a distinct 113-pair conversion-
+eligible subset. Coverage and WFAR denominators are in Ta-
+ble N.2; paired differences are in Table L.2.
+Training / inference
+Avg.
+JCA
+WFAR
+(a) Common relation-evaluation subset
+No relation (A0)
+62.17
+43.87
+17.22
+Permuted reference pairs
+61.51
+41.23
+19.04
+Incorrect positive maps
+60.51
+39.74
+21.36
+Correct relations (A5)
+73.10
+59.27
+8.61
+(b) Shared conversion-eligible subset
+Aug-SFT, direct answer
+64.49
+47.12
+15.27
+Aug-SFT + converter
+70.91
+55.53
+9.73
+Full objective, direct answer
+74.67
+60.84
+7.30
+Full objective + converter
+74.89
+63.27
+6.19
+Observed semantic and conversion effects. On the com-
+mon relation subset, correct relations exceed A0 by 10.93 Av-
+erage@4 points (95% CI [6.71, 15.07]), raise JCA by 15.40
+points, and lower WFAR by 8.61 points. Both corrupted-
+relation controls score below A0, connecting the gain to
+the correct relation semantics. On the conversion-eligible
+subset, adding the converter improves Aug-SFT by 6.42 ac-
+curacy points. The full objective's direct answer exceeds
+Aug-SFT with conversion by 3.76 points, and adding con-
+version to the full objective changes accuracy by 0.22 points
+(CI [−4.65, 4.87]; Table L.2).
+Relation semantics and conversion. The relation-eligible
+evaluation focuses on tasks where the recorded operation
+links answers across reference frames. Explicit conversion
+yields a larger point-estimate gain for Aug-SFT, while the
+full objective already achieves higher direct-answer accuracy.
+Table N.2 specifies the populations and weighting used for
+these comparisons.
+J
+Independent Supervision Audit
+Audit populations. Table J.1 distinguishes source tasks
+from derived records. The accepted-view checks and raw
+annotator agreement cover 281 records from 137 sources.
+Relation validity covers 227 records from 113 sources, and
+the rejected-record audit covers 127 records from 79 sources.
+The table reports evidence sufficiency, answer correctness,
+relation validity, the fraction of rejected records judged valid,
+and raw annotator agreement. Each rate is shown with its
+reported uncertainty interval. The aggregate rates summarize
+supervision quality in these audited samples, with source and
+record counts specifying their coverage.
+Table J.1. Independent audit of generated supervision. Each rate
+includes an uncertainty interval. “Sources” counts distinct source
+tasks and “Records” counts audited derived examples. The table
+summarizes aggregate audited counts, rates, and intervals.
+Audit target
+Sources
+Records
+Rate (%)
+Accepted: sufficient
+evidence
+137
+281
+96.80
+[94.3,98.9]
+Accepted: correct answer
+137
+281
+94.31
+[91.5,96.8]
+Accepted: valid relation
+113
+227
+92.07
+[88.1,95.6]
+Rejected: actually valid
+79
+127
+14.17
+[8.5,20.3]
+Raw annotator agreement
+137
+281
+91.81
+[88.5,94.9]
+K
+Free-Generation Relation Metrics
+Metric definition.
+CMA scores candidate distributions,
+whereas JCA measures joint correctness of independently
+generated answers for both endpoints. The endpoint requests
+specify their answer frames without exposing the candidate
+list or verified mapping. For eligible pair e and rollout seed
+s, correctness indicators zl
+e,s, zg
+e,s define
+JCA = 100
+4|P|
+X
+e∈P
+4
+X
+s=1
+zl
+e,szg
+e,s.
+(K.1)
+19
+
+
+The four endpoint rollouts use a fixed pairing. Table I.1 re-
+ports JCA and WFAR for its two evaluation subsets. WFAR
+identifies free-generated answers that reuse the wrong ref-
+erence frame on pairs with distinct frame-specific correct
+answers. Unparseable or invalid answers count as incor-
+rect in accuracy. High CMA alone can coexist with low
+JCA because relationally compatible predictions can both be
+wrong.
+L
+Paired Differences and Confidence
+Intervals
+Computation. Tables L.1 and L.2 report percentage-point
+differences with percentile 95% intervals from 10,000 paired
+source-task bootstrap resamples. For stratum-balanced accu-
+racy, source tasks are resampled separately within Test A and
+Test B of each benchmark, preserving the stratum sizes and
+all four rollouts per task; the same sampled indices are ap-
+plied to both methods. Each replicate computes the stratum
+metrics, averages them with equal weight, and averages the
+three benchmarks with equal weight. Four-run comparisons
+share sampled indices across runs and average the macro
+differences over the four runs. Single-checkpoint ablations
+condition on one checkpoint per configuration. Compaction
+contrasts resample the TIR diagnostic subset; semantic com-
+parisons resample source pairs with both endpoints and four
+rollouts (151 pairs for the relation subset, 113 for conver-
+sion). Differences use unrounded metrics and may differ
+from subtracting displayed cells by 0.01.
+Interpretation. Intervals are descriptive, unadjusted for mul-
+tiple comparisons, and conditional on the evaluated check-
+points. The four-run panel is fixed during resampling; sample
+SD in Tables B.2 and B.3 summarizes run-to-run dispersion
+separately.
+Table L.1.
+Primary paired comparisons for Tables B.2, C.2,
+F.3, and E.1. Values are percentage-point differences in stratum-
+balanced macro accuracy; brackets are 95% paired, stratified source-
+task bootstrap intervals, distinct from across-run SD.
+Paired comparison
+∆Avg.@4
+[95% CI]
+∆Pass@4
+[95% CI]
+(a) Table B.2: four-run macro differences
+Qwen3-VL-2B: ours −
+MetaTuner
++5.39
+[3.60, 7.17]
++5.78
+[3.42, 8.18]
+Qwen3-VL-8B: ours −
+MetaTuner
++5.75
+[3.77, 7.67]
++6.64
+[4.31, 8.96]
+InternVL3.5-4B: ours −
+MetaTuner
++6.31
+[4.55, 8.02]
++12.04
+[9.80, 14.34]
+InternVL3.5-8B: ours −
+MetaTuner
++4.29
+[2.49, 6.04]
++5.62
+[3.48, 7.70]
+(b) Table C.2: fixed-harness macro differences
+A5 −A0
++2.87
+[−1.04, 6.65]
++3.51
+[−0.99, 8.06]
+A5 −A4
++0.56
+[−3.18, 4.31]
++0.66
+[−3.57, 5.02]
+A4 −A1
++1.49
+[−2.37, 5.23]
++1.81
+[−2.69, 6.32]
+A5 −A3
++0.81
+[−3.00, 4.59]
++1.08
+[−3.36, 5.38]
+(c) Table F.3: matched-budget macro differences
+Full −Aug-SFT (source steps)
++4.13
+[0.31, 7.92]
++5.08
+[0.51, 9.50]
+Full −Aug-SFT (FLOPs)
++3.90
+[0.15, 7.65]
++4.96
+[0.54, 9.40]
+(d) Table E.1: alternation macro difference
+3-round −one-pass
++2.12
+[−1.71, 5.92]
++2.65
+[−1.85, 7.20]
+20
+
+
+Table L.2. Additional small-effect and generalization comparisons.
+Semantic-control rows use endpoint-averaged Average@4 on their
+fixed eligible pair subsets; Pass@4 is N/A. Compaction rows use the
+fixed TIR diagnostic subset only. Other rows are stratum-balanced,
+three-benchmark macro differences on their stated conditions.
+Paired comparison
+∆Avg.@4
+[95% CI]
+∆Pass@4
+[95% CI]
+Unseen parameters: Full −Aug
++5.19
+[1.54, 8.94]
++6.76
+[2.22, 11.32]
+Unseen composition: Full −
+Aug
++6.36
+[2.55, 10.16]
++9.08
+[4.61, 13.64]
+4-round −3-round
+-0.17
+[−3.93, 3.70]
+-0.42
+[−4.91, 4.20]
+3-round −frozen refresh
++0.99
+[−2.82, 4.80]
++1.20
+[−3.25, 5.66]
+Full + converter −Full
++0.22
+[−4.65, 4.87]
+N/A
+Correct relations −no relation
++10.93
+[6.71, 15.07]
+N/A
+Exact compaction C1 −C0
+-0.27
+[−1.37, 0.68]
++0.55
+[−1.64, 3.28]
+Teacher compaction C2 −C0
++0.00
+[−0.82, 0.82]
++0.00
+[0.00, 0.00]
+M
+State Identity, Round History, and
+Token Ledgers
+Cumulative parameter transition. Table G.3 compares
+(θ0, H+
+T ) with (θT , H+
+T ) on the fixed 183-task TIR diagnos-
+tic subset, using the corresponding model–harness states in
+Table G.1. The 159 −126 = 33 net fixed diagnostic rollouts
+give 100 × 33/732 = 4.51 percentage points on that subset.
+Table G.1 reports balanced accuracy across A and B; the
+fix/regression counts here decompose the fixed-subset tran-
+sition. The 4,289-token harness is the final uncompressed
+harness throughout this comparison. This is a cumulative
+initial-to-final parameter change; the per-round harness his-
+tory is reported separately below.
+Table M.1.
+Three-round harness-search history.
+Proposed
+counts include invalid and duplicate slots.
+The lower panel
+distinguishes harness length after search from length after ter-
+minal compaction within each round.
+Compacted outputs be-
+come the next round's parents.
+Round
+Proposed
+Valid
+Accepted
+Invalid /
+duplicate
+1
+18
+15
+3
+2 / 1
+2
+18
+15
+1
+1 / 2
+3
+18
+14
+2
+3 / 1
+Round
+Tokens after search
+T(H+
+t )
+Tokens after compaction
+T( b
+Ht)
+1
+2917
+2381
+2
+3671
+2953
+3
+4289
+2263
+Distinct token quantities. For rollout k of source task i,
+let Cik be the model-call count and Likc the complete input
+length of call c under the fixed tokenizer and image processor.
+Cumulative full-prompt input is
+Iik =
+Cik
+X
+c=1
+Likc.
+(M.1)
+If an h-token harness appears in every call, Iik ≥hCik. Log-
+ical unique input Uik instead counts each positional context
+occurrence once across an append-only rollout: the harness
+prefix once, then additional question, image, tool, and his-
+tory material when first supplied as input. Each occurrence
+is indexed by its position in the rollout context. Tables G.2
+and G.3 report U; the latter uses thousands of tokens and
+TIR-only means. Generated output tokens are recorded sep-
+arately. An assistant token may belong to the output ledger
+and subsequently enter the input ledger when used as history.
+Physical newly prefilled tokens measure execution work
+after cache hits. The ledgers below report logical context
+quantities U and I; physical prefill and provider billing fol-
+low the deployed cache policy and service accounting. Mean
+model calls multiplied by harness length give the repeated-
+prefix contribution to the full-prompt lower bound.
+Aggregation units. For online cost c, Table G.2 reports
+¯c = 1
+3
+3
+X
+b=1
+1
+Nb
+Nb
+X
+i=1
+1
+4
+4
+X
+k=1
+cbik.
+(M.2)
+Table G.3 uses the corresponding TIR-only mean. A task's
+four-rollout sum is four times its rollout mean. Latency is
+measured per rollout; concurrent four-rollout makespan is a
+distinct quantity. Output tokens and call counts use the same
+averaging units.
+Table M.2. Online token ledgers and model-call means. Logi-
+cal unique input U counts each positional input occurrence once
+per rollout; cumulative full-prompt input I counts each complete
+model request. Values use equal-benchmark per-rollout means.
+The two input columns use the definitions above.
+Configuration
+Model
+calls
+Unique
+input U
+Full-prompt
+input I
+Initial
+4.26
+13682.40
+40388.74
+Final uncompressed
+3.97
+15937.80
+46990.07
+Compact final
+3.88
+13218.60
+36732.57
+N
+Evaluation Populations and Selec-
+tion Accounting
+Compaction protocols. Main-paper Table 2's “w/o Comp.”
+condition removes compaction after every accepted model
+update, so subsequent rounds search and train with longer
+uncompacted guidance. Its macro Average@4 of 53.31 mea-
+sures an end-to-end change. Table G.1 instead holds the
+final model fixed and compares the final full and compact
+harnesses, both scoring 53.61. Terminal acceptance uses
+selection accuracy, and the held-out evaluations report equal
+endpoint scores here.
+21
+
+
+Table N.1. Terminal teacher-compaction rollout decomposition
+on the fixed diagnostic subsets for reference R0.
+Fixes and
+regressions cancel within each benchmark, and the number of
+solved tasks is also unchanged. Individual fixes and regressions
+are enumerated alongside their net changes.
+Data
+Rollouts
+Fix
+Reg.
+Net
+correct
+Net
+solved
+TIR
+732
+4
+4
+0
+0
+MME
+1080
+3
+3
+0
+0
+BLINK
+1144
+5
+5
+0
+0
+WFAR populations and weighting.
+Table C.2 uses
+119/163/149 eligible pairs for TIR/MME/BLINK, with four
+rollouts per pair, and averages the three benchmark rates
+equally. A0 has 83/151/124 wrong-frame responses in these
+populations. Table I.1(a) instead pools a common subset
+of 151 pairs: 37 TIR, 58 MME, and 56 BLINK, with 104
+wrong-frame responses out of 604 rollouts. Panel (b) uses a
+distinct 113-pair conversion subset.
+Table N.2.
+WFAR denominator ledger for A0.
+Rates divide
+wrong-frame responses by eligible rollouts. The relation-ablation
+macro row averages benchmark rates equally; Table I.1(a) pools
+its common subset.
+Eligible source-pair counts differ from
+task counts in the main accuracy panels.
+Population
+Pairs
+Rollouts
+Errors
+Rate
+Relation: TIR
+119
+476
+83
+17.44
+Relation: MME
+163
+652
+151
+23.16
+Relation: BLINK
+149
+596
+124
+20.81
+Relation macro
+N/A
+N/A
+N/A
+20.47
+Table I.1(a), pooled
+151
+604
+104
+17.22
+Harness-selection accounting. The search budget com-
+prises 54 proposal slots, including invalid and duplicate pro-
+posals. The 17,496 harness-selection rollouts comprise 44
+valid-candidate screens and 10 incumbent re-evaluations. In-
+cumbents are re-evaluated at the three round starts, after each
+of the six accepted harness edits, and once in the final search
+audit. These triggers yield 4/2/4 incumbent events across
+rounds; rejected and invalid proposals retain the current in-
+cumbent score. Each event uses the fixed stratified 81-source
+selection screen (20 TIR, 30 MME, 31 BLINK), with four
+rollouts per source. Table O.1 separates these events from
+fresh compaction-phase executions. Acceptance uses the
+selection screen, and held-out tasks are reserved for final
+evaluation.
+Table N.3. Harness-selection rollout accounting. Valid-candidate
+and incumbent evaluations are separate event types. Acceptance
+uses the fixed 81-task screen; the 54 scored events comprise 44
+candidate screens and 10 incumbent evaluations.
+Event type
+Events
+Rollouts
+per event
+Total
+Valid candidate screens
+44
+324
+14256
+Incumbent re-evaluations
+10
+324
+3240
+Total scored events
+54
+324
+17496
+Source eligibility. Evaluation starts from the official TIR-
+Bench, MME-RealWorld-Lite, and BLINK task sets. Input
+eligibility is determined before evaluation using task-native
+verifiable answers and supported, replayable interfaces; gen-
+erated empty or unparseable answers remain scored as fail-
+ures. All questions and derived views sharing an image or
+source remain together.
+O
+Evaluation Events
+Table O.1 separates harness-incumbent evaluations from
+fresh compaction-phase executions, with each event eval-
+uated on the fixed 81-task selection screen using four rollouts
+per task. Incumbents are refreshed at round starts, after
+accepted edits, and in the final search audit; compaction
+evaluates the updated-model full harness, exact and teacher
+candidates, and the final selected output.
+Table O.1. Event decomposition for the two 3,240-rollout entries
+in Tables G.4 and N.3. Each event evaluates 81 selection sources
+with four rollouts. Harness-incumbent and compaction evaluations
+are separate executions assigned to their respective phases.
+Event trigger
+Events
+Rollouts
+Harness-selection incumbents
+Round starts
+3
+972
+After accepted harness edits
+6
+1944
+Final search audit
+1
+324
+Incumbent subtotal
+10
+3240
+Compaction phase
+Updated-model full baselines
+3
+972
+Exact-compaction candidates
+3
+972
+Teacher-compaction candidates
+3
+972
+Final selected-compaction audit
+1
+324
+Compaction subtotal
+10
+3240
+22

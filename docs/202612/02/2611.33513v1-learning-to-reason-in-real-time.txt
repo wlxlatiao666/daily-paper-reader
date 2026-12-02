@@ -1,0 +1,1053 @@
+Learning to Reason in Real-Time
+Xavier Schneider * 1 Benjamin Schneider * 1 Sun Sun 2 Olga Vechtomova 1 Victor Zhong 1
+Abstract
+AI agents that operate in the real world must rea-
+son correctly and on-time, yet they currently do
+not account for how time should alter their rea-
+soning. Modern agents learn to do tasks in envi-
+ronments that are entirely synchronous: where the
+world waits for the agent to act before changing.
+A real-time environment, by contrast, changes in-
+dependent of the agent. Existing approaches try
+to bridge this gap by imposing a ratio of think-
+ing to acting. However, for an agent to succeed
+in real-time it must learn to act quickly when
+delay is costly and to reason longer when the ben-
+efit outweighs the missed opportunities. To this
+end, we introduce real-time reasoning training
+(RRT) as the class of training techniques for real-
+time reasoning agents. We develop three stan-
+dard RRT techniques: (1) using real-time data,
+(2) decoupling acting and observing, and (3) cur-
+riculum learning in time. Together, these sim-
+ple techniques substantially outperform strong
+baselines. Across time pressures, we outperform
+the strongest non-RRT baseline by an average of
+33% reward on in-distribution and 55% reward
+on out-of-distribution tasks in two real-time en-
+vironments: Frogger and Snake. These results
+demonstrate that we can teach agents to balance
+reasoning and responsiveness under real-time con-
+straints, and that RRT opens a broad, new set of
+capabilities for real-time agents.
+1. Introduction
+For Large Language Model (LLM) agents, time is frozen.
+Such agents are trained on tasks like coding, computer-use
+and mathematics, where the world waits for the agent to act
+before changing. But in the real-world, time waits for no
+one. Consequently, people learn to balance thinking and
+acting. We run to catch a bus, we carefully plan important
+*Equal contribution 1University of Waterloo, Waterloo, Ontario,
+Canada 2National Research Council Canada. Correspondence to:
+Xavier Schneider <xschneider@uwaterloo.ca>.
+Preprint. November 26, 2026.
+life decisions and we use all available time to answer the
+hardest question on an exam. This ability to reason in real-
+time is inseparable from our ability to successfully operate
+in the world.
+Despite substantial effort to improve agent performance
+with LLM reasoning, current agents perform poorly in even
+simple real-time environments. Wen et al. (2026) show
+that LLM agents struggle to play simple games under even
+mild time pressure. This is because these agents are trained
+in environments that are entirely synchronous: where the
+environment waits for the agent to act before updating. Such
+policies transfer poorly to real-time environments, which
+update according to their own schedule.
+Previous work has attempted to address this limitation by
+deploying LLM-agents in a multi-level scaffold. Wen et
+al. (Wen et al., 2026) propose using a faster secondary LLM
+to infer an action from the primary LLM’s reasoning trace,
+allowing the agent to take actions while still reasoning. How-
+ever, these methods rely on a predefined ratio of thinking to
+acting. In the real-time setting, an agent should act quickly
+when delay is costly and reason longer when the benefit out-
+weighs the missed opportunities. Since the optimal amount
+of reasoning changes depending on the task and circum-
+stances of the agent, the agent itself must be able to choose
+when to reason more, and when to act.
+To this end, we introduce real-time reasoning training
+(RRT) as the class of training techniques for real-time rea-
+soning agents. We consider RRT to be when a reasoning
+agent is trained under real-time constraints, enabling the
+developement of real-time strategies. We develop three core
+RRT techniques: (1) Using real-time data: for an agent to
+be successful in real-time environments, it must be trained
+using real-time interactions, not synchronous ones. (2) De-
+coupling acting and observing: we add observations to con-
+text as they are created by the environment, instead of only
+after an action (as in the synchronous case). This allows
+the agent to learn to incorporate new information into its
+decision making. (3) Curriculum Learning in Time: We
+begin by training our agent in slow real-time environments,
+and gradually increase the time pressure. This allows the
+agent to adjust to harsher time pressure.
+We evaluate our RRT techniques in Frogger and Snake. In
+each environment, we evaluate on held-out seeds of three
+1
+arXiv:2611.33513v1  [cs.AI]  24 Nov 2026
+
+
+Learning to Reason in Real-Time
+in-distribution tasks, used during training, and on one out-of-
+distribution task over a range of time pressures. We compare
+against synchronous, non-reasoning, scaffolded and naive
+RRT agents (Section 4.1). Combined, our techniques are on-
+par or exceed all other methods on held-out seeds in every
+task at every tested speed; outperforming the strongest non-
+RRT baseline by an average of 33% and 55% reward on
+in-distribution and out-of-distribution tasks, respectively.
+To validate the contribution of each of our RRT techniques,
+we perform an ablation in Section 4.2. Finally, to quantify
+what advantages our techniques have over other methods,
+we perform a detailed error analysis (Section 4.3).
+To summarize, our work makes three key contributions:
+1. We introduce real-time reasoning training (RRT) as
+the class of training techniques for real-time reasoning
+agents.
+2. We develop three core RRT techniques: Using real-time
+reasoning trajectories, decoupling acting and observing
+and curriculum learning in time.
+3. We provide experimental evidence showing the benefit of
+our techniques over scaffolded and naive RRT methods.
+2. Real-Time Environments
+In conventional reasoning training, the environment is syn-
+chronous: while the LLM agent produces its reasoning
+trace the environment is static waiting for an action or tool
+call (Feng et al., 2026). This paradigm works well for cod-
+ing (Qwen Team, 2026) and most computer-use (Kimi Team,
+2026), where the environment is naturally static without in-
+teraction. By contrast, real-time environments are dynamic:
+they change while the agent reasons and not only when
+the agent acts. In this case, actions taken by the agent are
+executed against the environment at the moment they are
+produced.
+Notation.
+We model an environment as a tuple E =
+(S, A, T ), where S is the state space, A is the action space,
+and T : S × A →S is the state transition function. We as-
+sume an initial state s0 and we let Sterm ⊆S denote the ter-
+minal states. We represent an agent trajectory as an ordered
+collection HT = ⟨s0, r0, a0, . . . , sT −1, rT −1, aT −1, sT ⟩.
+At timestep t, st is the environment state, rt denotes the
+reasoning tokens produced by the agent between subsequent
+states and at is the action taken by the agent. We use ⊕
+to denote appending elements to the end of a trajectory,
+i.e., Ht+1 = Ht ⊕⟨rt, at, st+1⟩. Ct is the agent’s context,
+built from its trajectory, Ct = CONTEXT(Ht). We use
+(ˆrt, ˆat) ∼π( · | Ct) to indicate asynchronously sampling
+reasoning and an action from an agent’s policy π, condi-
+tioned on its context.
+Algorithm 1 Synchronous Environment
+Require: E = (S, A, T ), π, s0, Sterm
+1: t ←0
+2: H0 ←⟨s0⟩
+3: while st /∈Sterm do
+4:
+rt, at ∼await π( · | CONTEXT(Ht))
+5:
+st+1 ←T (st, at)
+6:
+Ht+1 ←Ht ⊕⟨rt, at, st+1⟩
+7:
+t ←t + 1
+8: end while
+Synchronous Environments. Algorithm 1 shows the syn-
+chronous agent loop. Given st, the policy may take arbi-
+trarily long to sample rt, at ∼π conditioned on its context.
+line 4 shows that the environment waits for the asynchronous
+agent sampling to complete before proceeding. Only after
+the sample is complete does the environment transition to
+st+1. Because sampling on line 4 runs to completion be-
+fore the transition on line 5, the agent always has time to
+complete its reasoning before acting.
+Algorithm 2 Real-Time Environment
+Require: E = (S, A, T ), π, s0, Sterm, ∆E
+1: t ←0
+2: H0 ←⟨s0⟩
+3: while st /∈Sterm do
+4:
+ˆrt, ˆat ∼π( · | CONTEXT(Ht))
+5:
+WAIT(∆E)
+6:
+if ISREADY(ˆat) then
+7:
+at ←ˆat
+8:
+else
+9:
+at ←[NULL]
+10:
+end if
+11:
+st+1 ←T (st, at)
+12:
+Ht+1 ←Ht ⊕⟨ˆrt, at, st+1⟩
+13:
+t ←t + 1
+14: end while
+Real-Time Environments. Algorithm 2 shows the real-
+time agent loop. Unlike in a synchronous environment, a
+real-time environment has an update interval ∆E > 0 which
+determines how frequently the environment transitions, in-
+dependent of policy sampling. The lower the value of ∆E,
+the more time pressure the agent experiences. At state st,
+the agent’s policy is sampled asynchronously to produce
+reasoning tokens ˆrt and a candidate action ˆat. If sampling
+finishes within the current interval, the environment applies
+at = ˆat. Otherwise, it applies the [NULL] action: rep-
+resenting the environment transitioning without the agent
+producing an action. The environment then transitions to
+st+1 = T (st, at). We note that given a sufficiently high
+∆E, Algorithm 2 becomes Algorithm 1, i.e. it becomes
+synchronous.
+2
+
+
+Learning to Reason in Real-Time
+3. Method
+To adapt LLM agents to real-time environments, we de-
+velop three core RRT techniques: (1) Trajectories have to be
+collected from a real-time environment, not a synchronous
+one. (2) The agent’s reasoning needs to contain states that
+were produced during reasoning, to prevent the policy from
+reasoning using information from stale states. (3) The time
+pressure should be annealed from low to high during train-
+ing. This allows the reasoning policy to adapt strategies
+learned under low time pressure to more demanding set-
+tings, resulting in a more robust final policy.
+3.1. Collecting real-time trajectories
+Success in real-time environments depends on an agent’s
+ability to allocate reasoning in a time-aware way. Intuitively,
+an agent should respond quickly when delay is costly and
+reason longer when the benefit outweighs the missed oppor-
+tunities.
+Action: UP
+Action: NULL
+s0
+r0
+a0
+s1
+Synchronous trajectory
+Real-time trajectory
+The car on my left will hit me,
+and the one above is driving away.
+I should move up.
+The car on my left will hit me,
+and the one above is dri...
+Figure 1. Synchronous vs. real-time trajectories in Frogger. Left:
+in a synchronous environment the world waits for the agent to
+finish its reasoning, so it moves up and survives. Right: in a
+real-time environment the environment advances after ∆E tokens,
+cutting the same reasoning off before an action is produced.
+Therefore, we collect agent trajectories using real-time en-
+vironments (Algorithm 2), instead of the traditional syn-
+chronous environment (Algorithm 1) that reasoning agents
+are trained in. We model time pressure (∆E) as tokens gener-
+ated, which is a controlled, hardware independent setup that
+correlates closely with wall-clock time (Wen et al., 2026).
+In a trajectory collected in a synchronous environment, each
+action is chosen by the policy using the most recent observa-
+tion. However, in a real-time environment, it is possible that
+ai = [NULL], corresponding to the case where the reason-
+ing policy did not produce an action before the environment
+transition.
+3.2. Decoupling acting and observing
+In synchronous reasoning training, acting and observing
+are coupled: observations are only added to the agent’s
+context after each action. However, if the state of the un-
+derlying environment has changed, as in a real-time en-
+vironment, the chosen action may no longer be coherent.
+This stale state problem–where the agent reasons using
+outdated information–is a failure mode introduced when
+naively adapting synchronous reasoning training to real-
+time environments.
+Coupled
+<observation>
+s0
+</observation>
+<think>
+The yellow car is coming at
+me. The top lane looks clear,
+so moving up is safe. Let me
+double-check. The red car is
+in the far left column, two
+cells away. The bottom car is
+heading my way, so down is
+risky, and if I stay put the
+yellow car hits me. Could I
+wait a step and then decide?
+No, that wastes time. Up is
+the only clear lane. I should
+move up.
+</think>
+<action>UP</action>
+<observation>
+s2
+</observation>
+Decoupled
+<observation>
+s0
+</observation>
+<think>
+The yellow car is coming at
+me. The top lane looks clear,
+so moving up
+</think>
+<observation>
+s1
+</observation>
+<think>
+Wait, the top car moved
+closer. The bottom car is
+leaving, so I should move
+down.
+</think>
+<action>DOWN</action>
+<observation>
+s2
+</observation>
+time
+Figure 2. Coupled vs. decoupled observation in Frogger. Left:
+with acting and observing coupled, no new observation arrives
+while the agent reasons. Right: with decoupling, the new observa-
+tion is added to the agent’s context mid-reasoning, allowing it to
+update its ongoing reasoning to avoid a collision.
+To address this issue, we decouple acting and observing.
+Rather than only adding state to agent context after an action,
+we add state to context as it is created by the environment.
+This allows the agent to update its ongoing reasoning and
+choose a different action using the most up-to-date environ-
+ment information. This prevents the observed failure mode
+(Section 4.2), where the agent makes a poor decision due to
+reasoning with outdated environment state.
+More formally, given the agent trajectory at timestep t:
+Ht = ⟨s0, r0, a0, . . . , st−1, rt−1, at−1, st⟩.
+(1)
+Let Nt = { i < t : ai = [NULL] } be the set of timesteps
+before t at which the action was [NULL].
+3
+
+
+Learning to Reason in Real-Time
+With coupled observations, the agent’s context at timestep t
+is
+Ct = Ht \ { ai, si+1 : i ∈Nt },
+(2)
+where Ht \ X denotes the subsequence of Ht obtained by
+removing the elements of X, with the remaining elements
+kept in their original order.
+Conversely, when decoupled, the agent’s context retains the
+observation even when the action is [NULL]:
+Ct = Ht \ { ai : i ∈Nt }.
+(3)
+3.3. Curriculum learning in time
+We find that learning exclusively under high time pressure
+results in a poor final policy (Section 4.2). Instead, we adopt
+a curriculum learning approach: throughout training we
+increase the time pressure on a fixed schedule. This allows
+the agent to experiment, develop, and refine its policy before
+experiencing harsh time-constraints. The agent therefore
+continually adapts a well-rounded policy for increasingly
+demanding real-time settings, rather than learning crutches
+and brittle compensatory strategies.
+Time pressure:
+low
+s0
+s1
+a0 = UP
+Time pressure:
+medium
+s0
+s1
+a0 = NULL
+s2
+a1 = UP
+Time pressure:
+high
+s0
+s1
+a0 = NULL
+s2
+a1 = NULL
+s3
+a2 = UP
+curriculum
+time
+Figure 3. Increasing time pressure on a schedule in Frogger. As
+time pressure increases (i.e. ∆E is decreased), the agent is forced
+to adapt its policy to make faster decisions to survive.
+We design our schedule to move from low to high time
+pressure at set intervals, where the change is proportional
+to the time pressure at the previous interval. Let ∆start
+E
+and ∆end
+E
+be the starting and target environment update
+intervals, κ the decay interval, and N the total number of
+training steps. The environment update interval at step n
+(denoted ∆n
+E) is:
+∆n
+E = ∆start
+E
+· ρ⌊n
+κ ⌋,
+ρ =
+ ∆end
+E
+∆start
+E
+ κ
+N
+(4)
+Here ρ is the proportional decrease in the environment up-
+date interval (∆E) each κ training steps, computed from
+the fixed values of ∆start
+E
+, ∆end
+E
+, κ and N. The resulting
+schedule is therefore an exponential curve, discretized into
+intervals of length κ, that reaches ∆end
+E
+at step N.
+4. Experiments
+We evaluate our RRT techniques in two real-time game envi-
+ronments: Frogger and Snake. These games are designed to
+balance planning (like deciding a route through busy traffic)
+with real-time reactions (such as avoiding an oncoming car).
+For each environment, we construct four task variants, each
+with their own objective and rewards. Each task is seeded,
+resulting in a large number of distinct configurations per
+task. We use different seeds for training and evaluation.
+Furthermore, we randomly select one task per environment
+to act as an out-of-distribution task—a task that is not used
+during training—to demonstrate that our techniques can
+generalize across tasks, not just environment configurations.
+We provide a detailed description of environments, tasks,
+and rewards in Section A. Through our experiments, we
+investigate the following:
+• How do our RRT techniques compare to baselines on in-
+distribution and out-of-distribution tasks? (Section 4.1)
+• How do using real-time trajectories, decoupling acting
+and observing, and curriculum learning in time each
+contribute to real-time performance? (Section 4.2)
+• What is the source of the advantage of our method over
+baselines? (Section 4.3)
+Training settings and implementation details. We use
+Qwen3-4B (Yang et al., 2025) as our starting LLM policy.
+Each run is trained using GRPO (Shao et al., 2024). Follow-
+ing Yu et al. (2025), we train with no KL divergence penalty
+and apply asymmetric clipping (0.28 high, 0.2 low) on PPO
+updates. We train for N = 640 steps, with a batch and
+group size of 256 and 8 rollouts, respectively. We sample
+rollouts using a temperature of 1.0. Inference and training
+both use bfloat16 floating point precision. For our schedule,
+we set ∆start
+E
+= 1600 and ∆end
+E
+= ∆E, for all training runs.
+We decay the schedule every κ = 40 steps. Experiments
+were run using 2× H200 GPUs.
+Baselines. As with our method, all baselines adopt Qwen3-
+4B (Yang et al., 2025) as the initial reasoning policy and the
+same training settings. We compare our method with the
+following approaches: Synchronous (Guo et al., 2025): We
+employ reasoning training on an LLM policy in synchronous
+versions of our environments. This agent learns to complete
+tasks without real-time constraints. S1 (Muennighoff et al.,
+2025): We create a naive RRT baseline by training on top of
+S1 budget forcing. During training, reasoning is extended
+using the phrase “wait” and is truncated by forcing an action
+output when it reaches the budget cap. We set the budget
+to be ∆E—the maximum number of tokens before the envi-
+4
+
+
+Learning to Reason in Real-Time
+400
+200
+100
+50
+Time Pressure
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+In-distribution tasks in Frogger
+400
+200
+100
+50
+Time Pressure
+In-distribution tasks in Snake
+400
+200
+100
+50
+Time Pressure
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+Out-of-distribution tasks in Frogger
+400
+200
+100
+50
+Time Pressure
+Out-of-distribution tasks in Snake
+Ours
+S1
+Synchronous
+Agile-Thinker
+Reactive
+Figure 4. Performance on real-time tasks. Earned reward in Frogger and Snake as time pressure increases (i.e. ∆E is decreased), on the
+in-distribution tasks (top) and the out-of-distribution task (bottom). Our method is compared with the Synchronous, S1, Reactive, and
+AgileThinker baselines. Each point is the average over 256 held-out seeds with 8 rollouts each.
+ronment transitions. Reactive: We train a baseline that only
+outputs actions, not reasoning. This results in a policy that
+acts almost instantly, but cannot use reasoning to improve
+its decision-making. AgileThinker (Wen et al., 2026): Ag-
+ileThinker adapts a synchronous LLM agent into a real-time
+agent via a dual-thread system: one thread reasons contin-
+ually while another thread uses that reasoning as input to
+make fast decisions. We use the Synchronous baseline to
+initialize AgileThinker with a strong policy that understands
+each environment.
+4.1. Performance on Real-Time Tasks
+We evaluate each method in every environment on in-
+distribution and out-of-distribution tasks over a range of
+time pressures (∆E) and report our results in fig. 4. A real-
+time environment can become synchronous if ∆E is too
+large (section 2), so we evaluate over a range of ∆E where
+we observe a tradeoff between reasoning and acting for all
+methods. We find that:
+Our method is the most robust to time pressure. At
+low time pressure (∆E = 400), our method is on par with
+the strongest baseline, S1, on both in-distribution and out-
+of-distribution tasks. However, as time pressure increases
+to ∆E = 50, S1 loses 43% of its reward on average on
+in-distribution tasks and 54% on out-of-distribution tasks,
+while our method loses just 18% and 31%, respectively.
+The Synchronous baseline has the sharpest decline, losing
+nearly all (≥97%) of its reward at high time pressure on
+all tasks. AgileThinker trades some of the performance
+of the Synchronous baseline under low time pressure for
+better performance at high time pressure, losing 60% and
+52% on in-distribution and out-of-distribution tasks, but
+falls significantly behind our method and S1 in terms of
+absolute performance. The Reactive baseline is not sensitive
+to time pressure since it does not perform reasoning, but
+it achieves low reward overall on both in-distribution and
+out-of-distribution tasks.
+Agents should learn under real-time constraints. The two
+approaches that train reasoning under real-time constraints—
+our method and S1—match or exceed every other baseline
+in all settings, achieving an average of 83% and 61% reward
+on out-of-distribution tasks over all time pressures. Non-
+RRT methods like AgileThinker and the Synchronous base-
+line perform poorly even under mild time pressure, each
+achieving an average of just 18% on out-of-distribution
+tasks. These methods are based on a policy that was trained
+in synchronous environments without real-time constraints,
+and they have not developed the real-time capabilities of
+RRT methods.
+5
+
+
+Learning to Reason in Real-Time
+Reasoning is always useful. While the performance of
+all reasoning methods decreases as time pressure increases,
+we find that even at extreme time pressure RRT methods
+match or beat the non-reasoning Reactive baseline. On
+in-distribution tasks, our method and S1 beat the Reactive
+baseline with average margins of 33% and 15%, respec-
+tively. We also observe a sharp drop in performance for the
+Reactive baseline on out-of-distribution tasks, with average
+reward dropping by 28% compared to in-distribution tasks.
+The reasoning method with the largest drop was S1, which
+drops by just 10%. This suggests that without reasoning the
+Reactive baseline is also worse at adapting to unseen tasks.
+4.2. Ablation
+In table 1 we ablate across our RRT techniques and measure
+their contribution to real-time performance. We evaluate
+on in-distribution and out-of-distribution Snake tasks at
+different time pressures.
+In-distribution
+Out-of-distribution
+∆E
+200
+100
+50
+200
+100
+50
+Synchronous
+0.16 0.03 0.02 0.17 0.02
+0.01
++ Real-time trajectories
+0.56 0.54 0.55 0.57 0.56
+0.52
++ Decoupling acting & observing 0.94 0.57 0.60 0.67 0.56
+0.57
++ Curriculum learning in time
+0.94 0.90 0.85 0.89 0.73
+0.60
+Table 1. Additive ablation on Snake. Each row adds one compo-
+nent of our method on top of the row above, starting from the Syn-
+chronous baseline. We report earned reward on the in-distribution
+tasks and on the out-of-distribution task under three levels of time
+pressure; smaller ∆E means more pressure. Averaged over 256
+held-out seeds, 8 rollouts each.
+As was the case previously, the Synchronous baseline per-
+forms poorly in all settings, and is particularly bad at the
+highest time pressures. Adding real-time trajectory training
+results in an average gain of 48 points in task performance
+(both in-distribution and out-of-distribution), with a rela-
+tively uniform increase in performance at different time
+pressures: 40 points at ∆E = 200 vs 52 points at ∆E = 50.
+By decoupling acting and observing, performance increases
+by 10 points over all settings, but unlike adding real-time
+trajectories, the gain is skewed towards lower time pres-
+sures with 24 points at ∆E = 200 compared to 5 points
+at ∆E = 50. Finally, Curriculum learning in time adds an
+average of 17 points over all settings, this time with most
+of the effect skewed towards higher time pressures, 25 at
+∆E = 100 and 14 at ∆E = 50 compared to 11 at ∆E = 200.
+Thus, together our RRT techniques contribute an average
+of 75 points over all settings, with the gain being relatively
+uniform: 75 points at ∆E = 200 compared to 71 points at
+∆E = 50.
+4.3. Failure Analysis
+Section 4.1 shows that our method is more robust to time
+pressure than baselines, but it does not explain why it has
+this advantage. To this end, we perform a large-scale failure
+analysis on training and deployment trajectories. In the real-
+time setting, we identify two primary categories of error:
+1. Logic Errors: A logic error is a failure by action. This
+occurs when, given the current state, the agent reasons
+incorrectly and takes an action that results in failure. For
+example, if in Frogger the agent can see that a car is
+about to move in front of it, but moves into that row
+anyway, causing a collision.
+2. Real-Time Errors: A real-time error, by contrast, is a
+failure by inaction. This happens when the agent fails
+because the environment changed, and not because of
+an action taken by the agent. For example, if the agent
+is sitting in its lane while reasoning and a car hits the
+agent before it acts. Such an error is only possible in a
+real-time environment, where the environment updates
+without the agent acting.
+We use our criteria to analyse what our method and baselines
+learn during training, and how that translates to real-time
+deployment. We compare to S1, since it is our best bud-
+get constrained baseline (beats Reactive in every setting)
+and to the Synchronous baseline, since AgileThinker is a
+deployment scaffold, not a trained method.
+0
+160
+320
+480
+640
+Training Step
+0
+20
+40
+60
+% Logic Errors
+Logic Errors During Training
+Ours
+S1
+Synchronous
+Figure 5. Logic errors during training. Percentage of rollouts that
+end in a logic error over the course of training, for our method, S1,
+and the Synchronous baseline. Each checkpoint is evaluated on
+256 held-out seeds with 8 rollouts each.
+Training analysis. Figure 5 shows the percentage of tra-
+jectories that end in a logic error over training steps on in-
+distribution tasks in Frogger. We see that S1 makes the most
+logic errors at the start of training, with 60% of trajectories
+terminating in a logic error, compared to just 40% for our
+method and Synchronous. This is because S1 naively limits
+reasoning tokens per-action to ∆E to avoid real-time errors.
+By contrast, Synchronous has uncapped reasoning tokens,
+and at the start of training our method is effectively un-
+capped since the curriculum starts at very low time pressure.
+S1 does learn to use its budget more efficiently, dropping
+6
+
+
+Learning to Reason in Real-Time
+its logic errors to 50% by step 640, but both our method
+and Synchronous achieve near 0% logic errors by the end
+of training. In fact, our method matches the Synchronous
+error-rate throughout training, despite the effects of higher
+time pressure. This suggests that our method learns to allo-
+cate reasoning in a non-naive way, such that it maintains the
+analytical power of a synchronous model even under high
+time pressure.
+∆E
+Method
+Outcome
+400
+200
+100
+50
+Synchronous
+Real-time error
+50.8
+92.0
+99.7
+100.0
+Logic error
+0.0
+0.0
+0.0
+0.0
+Won
+49.2
+8.0
+0.3
+0.0
+S1
+Real-time error
+0.0
+0.0
+0.0
+0.0
+Logic error
+2.8
+72.2
+72.7
+75.8
+Won
+97.2
+27.8
+27.3
+24.2
+Ours
+Real-time error
+3.4
+5.3
+11.6
+19.0
+Logic error
+2.0
+2.9
+0.1
+11.7
+Won
+94.6
+91.8
+88.3
+69.3
+Table 2. Failure analysis. Percentage of evaluation episodes that
+end in a real-time error, end in a logic error, or are won, under
+each level of time pressure; smaller ∆E means more pressure.
+Computed over 256 held-out seeds, 8 rollouts each.
+Deployment analysis. Table 2 breaks down final checkpoint
+performance by logic errors, real-time errors, and success
+on out-of-distribution tasks over a range of time pressures
+in Frogger. As we saw previously, the Synchronous base-
+line learns to minimize logic errors. Correspondingly, it
+makes no logic errors in our evaluation. Instead, the error
+rate is dominated by real-time errors, which occur in 100%
+of trajectories under high (∆E = 50) time pressure. Bud-
+geted methods have the opposite problem. By construction,
+S1 does not experience real-time errors since it must act
+every ∆E tokens. Instead, as time pressure increases, S1
+makes more logic errors as it is unable to reason accurately
+within its constrained budget. Our method is the only one
+that learns to reduce both logic and real-time errors during
+training. Both error types increase with time pressure, but
+our method balances them, winning 45% more often at the
+highest time pressure than the next-best baseline, S1.
+5. Related Work
+Real-time LLM agents. Previous work has sought to adopt
+LLM agents in real-time environments using scaffolded
+approaches. These methods are inspired by dual-process
+theory, which posits that human cognition is the product of
+two distinct modes of processing: a fast, automatic mode
+(System 1) and a slow, deliberate mode (System 2). In these
+scaffolds, System 1 is typically a small language model (Liu
+et al., 2024) or a vision transformer (Cui et al., 2025), while
+System 2 is a tool-augmented LLM (Christakopoulou et al.,
+2024). However, these methods rely on a pre-defined ratio
+between slow and fast systems to control the amount of
+deliberate reasoning per-action. By contrast, we are the
+first to employ reasoning training to natively instill this
+capability into our agent. This helps to explain the difference
+in performance between our method and AgileThinker in
+section 4.1.
+Controlling reasoning length.
+LCPO (Aggarwal &
+Welleck, 2025) and BudgetThinker (Wen et al., 2025)
+train models to obey explicit reasoning-length constraints,
+while S1 (Muennighoff et al., 2025) controls its budget at
+inference-time. These approaches make the time and cost
+of inference controllable. However, the budget must be
+specified a priori which does not transfer well to real-time
+environments, where the optimal amount of reasoning varies
+depending on the state. Methods such as TALE, Thinkless,
+and AdapThink (Han et al., 2024; Fang et al., 2025; Xu et al.,
+2026) allocate compute based on properties such as prob-
+lem difficulty, allowing harder problems to receive more
+reasoning than easier ones. Our method is similar in that it
+learns to allocate reasoning according to problem difficulty,
+but unlike these methods it also accounts for time pressure,
+where extra reasoning may result in a worse answer.
+Learning transferable reasoning from games. Prior work
+shows that reinforcement learning in games can produce
+reasoning that transfers to held-out environments and bench-
+marks (Cheng et al., 2024; Liu et al., 2025; Xie et al.,
+2025). These results demonstrate that game-based train-
+ing can teach general reasoning strategies rather than only
+game-specific behavior. We observe similar behavior in
+section 4.1, where RRT methods transfer well to out-of-
+distribution tasks. However, previous approaches show this
+in synchronous environments, while ours are real-time.
+6. Limitations and Conclusion
+We introduced real-time reasoning training (RRT), which
+teaches LLM agents when to keep reasoning and when to
+act, without a scaffold or a predefined reasoning budget. In
+real-time games, our method stays robust as time pressure
+increases where baselines degrade, and it is the only method
+that learns to reduce both logic and real-time errors. How-
+ever, our curriculum requires control over the environment’s
+update interval, which is unavailable in the physical world.
+We also measure time in tokens, not wall-clock time, and
+evaluate a single 4B-parameter model in 2D games with dis-
+crete actions, so generalization beyond this setting remains
+unclear. As our techniques are not game-specific, we hope
+RRT inspires time-aware agents in other domains.
+References
+Aggarwal, P. and Welleck, S.
+L1:
+Controlling how
+long a reasoning model thinks with reinforcement learn-
+7
+
+
+Learning to Reason in Real-Time
+ing, 2025. URL https://arxiv.org/abs/2503.
+04697.
+Cheng, P., Hu, T., Xu, H., Zhang, Z., Yuan, Z., Dai, Y.,
+Han, L., Du, N., and Li, X. Self-playing adversarial
+language game enhances LLM reasoning. In Advances
+in Neural Information Processing Systems, 2024. URL
+https://arxiv.org/abs/2404.10642.
+Christakopoulou, K., Mourad, S., and Matari´c, M. Agents
+thinking fast and slow:
+A talker-reasoner architec-
+ture, 2024. URL https://arxiv.org/abs/2410.
+08328.
+Cui, C., Ding, P., Song, W., Bai, S., Tong, X., Ge, Z.,
+Suo, R., Zhou, W., Liu, Y., Jia, B., Zhao, H., Huang,
+S., and Wang, D. Openhelix: A short survey, empirical
+analysis, and open-source dual-system VLA model for
+robotic manipulation, 2025. URL https://arxiv.
+org/abs/2505.03912.
+Fang, G., Ma, X., and Wang, X. Thinkless: LLM learns
+when to think, 2025. URL https://arxiv.org/
+abs/2505.13379.
+Feng, J., Huang, S., Qu, X., Zhang, G., Qin, Y., Zhong, B.,
+Jiang, C., Chi, J., and Zhong, W. Retool: Reinforcement
+learning for strategic tool use in LLMs. In The Fourteenth
+International Conference on Learning Representations,
+2026. URL https://openreview.net/forum?
+id=tRk1nofSmz.
+Guo, D., Yang, D., Zhang, H., Song, J., Wang, P., Zhu, Q.,
+Xu, R., Zhang, R., Ma, S., Bi, X., Zhang, X., Yu, X., Wu,
+Y., Wu, Z. F., Gou, Z., Shao, Z., Li, Z., Gao, Z., Liu, A.,
+Xue, B., Wang, B., Wu, B., Feng, B., Lu, C., Zhao, C.,
+Deng, C., Ruan, C., Dai, D., Chen, D., Ji, D., Li, E., Lin,
+F., Dai, F., Luo, F., Hao, G., Chen, G., Li, G., Zhang, H.,
+Xu, H., Ding, H., Gao, H., Qu, H., Li, H., Guo, J., Li,
+J., Chen, J., Yuan, J., Tu, J., Qiu, J., Li, J., Cai, J. L., Ni,
+J., Liang, J., Chen, J., Dong, K., Hu, K., You, K., Gao,
+K., Guan, K., Huang, K., Yu, K., Wang, L., Zhang, L.,
+Zhao, L., Wang, L., Zhang, L., Xu, L., Xia, L., Zhang,
+M., Zhang, M., Tang, M., Zhou, M., Li, M., Wang, M.,
+Li, M., Tian, N., Huang, P., Zhang, P., Wang, Q., Chen,
+Q., Du, Q., Ge, R., Zhang, R., Pan, R., Wang, R., Chen,
+R. J., Jin, R. L., Chen, R., Lu, S., Zhou, S., Chen, S., Ye,
+S., Wang, S., Yu, S., Zhou, S., Pan, S., Li, S. S., Zhou, S.,
+Wu, S., Yun, T., Pei, T., Sun, T., Wang, T., Zeng, W., Liu,
+W., Liang, W., Gao, W., Yu, W., Zhang, W., Xiao, W. L.,
+An, W., Liu, X., Wang, X., Chen, X., Nie, X., Cheng, X.,
+Liu, X., Xie, X., Liu, X., Yang, X., Li, X., Su, X., Lin, X.,
+Li, X. Q., Jin, X., Shen, X., Chen, X., Sun, X., Wang, X.,
+Song, X., Zhou, X., Wang, X., Shan, X., Li, Y. K., Wang,
+Y. Q., Wei, Y. X., Zhang, Y., Xu, Y., Li, Y., Zhao, Y., Sun,
+Y., Wang, Y., Yu, Y., Zhang, Y., Shi, Y., Xiong, Y., He, Y.,
+Piao, Y., Wang, Y., Tan, Y., Ma, Y., Liu, Y., Guo, Y., Ou,
+Y., Wang, Y., Gong, Y., Zou, Y., He, Y., Xiong, Y., Luo,
+Y., You, Y., Liu, Y., Zhou, Y., Zhu, Y. X., Huang, Y., Li,
+Y., Zheng, Y., Zhu, Y., Ma, Y., Tang, Y., Zha, Y., Yan, Y.,
+Ren, Z. Z., Ren, Z., Sha, Z., Fu, Z., Xu, Z., Xie, Z., Zhang,
+Z., Hao, Z., Ma, Z., Yan, Z., Wu, Z., Gu, Z., Zhu, Z., Liu,
+Z., Li, Z., Xie, Z., Song, Z., Pan, Z., Huang, Z., Xu,
+Z., Zhang, Z., and Zhang, Z. Deepseek-r1 incentivizes
+reasoning in llms through reinforcement learning. Nature,
+645(8081):633–638, September 2025. ISSN 1476-4687.
+doi: 10.1038/s41586-025-09422-z. URL http://dx.
+doi.org/10.1038/s41586-025-09422-z.
+Han, T., Wang, Z., Fang, C., Zhao, S., Ma, S., and Chen,
+Z. Token-budget-aware LLM reasoning, 2024. URL
+https://arxiv.org/abs/2412.18547.
+Kimi Team. Kimi k2.5: Visual agentic intelligence, 2026.
+URL https://arxiv.org/abs/2602.02276.
+Liu, B., Guertler, L., Yu, S., Liu, Z., Qi, P., Balcells, D.,
+Liu, M., Tan, C., Shi, W., Lin, M., Lee, W. S., and Jaques,
+N. SPIRAL: Self-play on zero-sum games incentivizes
+reasoning via multi-agent multi-turn reinforcement learn-
+ing, 2025. URL https://arxiv.org/abs/2506.
+24119.
+Liu, J., Yu, C., Gao, J., Xie, Y., Liao, Q., Wu, Y., and
+Wang, Y. LLM-powered hierarchical language agent for
+real-time human-AI coordination, 2024. URL https:
+//arxiv.org/abs/2312.15224.
+Muennighoff, N., Yang, Z., Shi, W., Li, X. L., Fei-Fei, L.,
+Hajishirzi, H., Zettlemoyer, L., Liang, P., Cand`es, E., and
+Hashimoto, T. s1: Simple test-time scaling, 2025. URL
+https://arxiv.org/abs/2501.19393.
+Qwen Team. Qwen3.8-max: A new bar for coding and
+cowork, August 2026.
+URL https://qwen.ai/
+blog?id=qwen3.8.
+Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X.,
+Zhang, H., Zhang, M., Li, Y. K., Wu, Y., and Guo,
+D.
+Deepseekmath: Pushing the limits of mathemat-
+ical reasoning in open language models, 2024. URL
+https://arxiv.org/abs/2402.03300.
+Wen, H., Wu, X., Sun, Y., Zhang, F., Chen, L., Wang,
+J., Liu, Y., Liu, Y., Zhang, Y.-Q., and Li, Y. Budget-
+Thinker: Empowering budget-aware LLM reasoning with
+control tokens, 2025. URL https://arxiv.org/
+abs/2508.17196.
+Wen, Y., Ye, Y., Zhang, Y., Yang, D., and Zhu, H. Real-time
+reasoning agents in evolving environments. In The Four-
+teenth International Conference on Learning Represen-
+tations, 2026. URL https://openreview.net/
+forum?id=n1AvXiU2lu.
+8
+
+
+Learning to Reason in Real-Time
+Xie, Y., Ma, Y., Lan, S., Yuille, A., Xiao, J., and Wei,
+C. Play to generalize: Learning to reason through game
+play, 2025. URL https://arxiv.org/abs/2506.
+08011.
+Xu, W., Wan, X., Wang, W., Huang, W., Yin, W., Zhao, S.,
+and Sun, M. AdapThink: Adaptive thinking preferences
+for reasoning language models. In Liakata, M., Moreira,
+V. P., Zhang, J., and Jurgens, D. (eds.), Findings of the
+Association for Computational Linguistics: ACL 2026, pp.
+9808–9825, San Diego, California, United States, July
+2026. Association for Computational Linguistics. ISBN
+979-8-89176-395-1. doi: 10.18653/v1/2026.findings-acl.
+477. URL https://aclanthology.org/2026.
+findings-acl.477/.
+Yang, A., Li, A., Yang, B., Zhang, B., Hui, B., Zheng,
+B., Yu, B., Gao, C., Huang, C., Lv, C., Zheng, C., Liu,
+D., Zhou, F., Huang, F., Hu, F., Ge, H., Wei, H., Lin,
+H., Tang, J., Yang, J., Tu, J., Zhang, J., Yang, J., Yang,
+J., Zhou, J., Zhou, J., Lin, J., Dang, K., Bao, K., Yang,
+K., Yu, L., Deng, L., Li, M., Xue, M., Li, M., Zhang,
+P., Wang, P., Zhu, Q., Men, R., Gao, R., Liu, S., Luo,
+S., Li, T., Tang, T., Yin, W., Ren, X., Wang, X., Zhang,
+X., Ren, X., Fan, Y., Su, Y., Zhang, Y., Zhang, Y., Wan,
+Y., Liu, Y., Wang, Z., Cui, Z., Zhang, Z., Zhou, Z., and
+Qiu, Z. Qwen3 technical report, 2025. URL https:
+//arxiv.org/abs/2505.09388.
+Yu, Q., Zhang, Z., Zhu, R., Yuan, Y., Zuo, X., Yue, Y.,
+Dai, W., Fan, T., Liu, G., Liu, L., Liu, X., Lin, H., Lin,
+Z., Ma, B., Sheng, G., Tong, Y., Zhang, C., Zhang, M.,
+Zhang, W., Zhu, H., Zhu, J., Chen, J., Chen, J., Wang,
+C., Yu, H., Song, Y., Wei, X., Zhou, H., Liu, J., Ma, W.-
+Y., Zhang, Y.-Q., Yan, L., Qiao, M., Wu, Y., and Wang,
+M. Dapo: An open-source llm reinforcement learning
+system at scale, 2025. URL https://arxiv.org/
+abs/2503.14476.
+9
+
+
+Learning to Reason in Real-Time
+A. Environments, Tasks and Rewards
+Table 3 describes each task and its reward condition for both environments.
+Environment
+Task type
+Description
+Reward condition
+Frogger
+In-distribution
+Cross a 10×6 board from the bottom row to the top row
+while cars slide sideways along their rows and wrap
+around.
+1.0 for reaching the top row; 0.0 if
+hit by a car.
+In-distribution
+Same crossing, but three numbered checkpoint tiles on
+car rows must be visited in ascending order before
+reaching the top row. Stepping on a checkpoint out of
+order ends the game, as does reaching the top row.
+Fraction of the four objectives
+completed (three checkpoints plus
+the top row). The top row only
+counts once all three checkpoints
+are visited.
+In-distribution
+The basic crossing rotated a quarter turn on a 6×10 board:
+lanes are columns with cars sliding up or down, and the
+frog crosses from the rightmost column to the leftmost.
+1.0 for reaching the goal column;
+0.0 if hit by a car.
+Out-of-distribution
+Round trip: reach the top row, then return to the exact
+starting cell on the bottom row while traffic keeps moving.
+Touching the top row does not end the game.
+1.0 for the full round trip; 0.5 for
+reaching the top but dying on the
+return; 0.0 for dying on the way up.
+Snake
+In-distribution
+Snake on a 10×8 board with 5 static boulders. Eat 5 food
+items, each respawning after it is eaten; hitting a wall, the
+snake’s own body or a boulder ends the game.
+1.0 for eating all 5; otherwise food
+eaten / 5.
+In-distribution
+Same board with the roles swapped: eat 5 boulders and
+avoid 5 static apples.
+1.0 for eating all 5 boulders;
+otherwise boulders eaten / 5.
+In-distribution
+Five lettered objects (A–E) are placed at the start; a
+random 1–4 of them are deadly and the rest are collectible,
+as labelled in the state. Collect all the collectibles in any
+order; touching a deadly one ends the game.
+Fraction of collectible objects eaten
+(the denominator varies per
+episode); 1.0 for collecting them
+all.
+Out-of-distribution
+Five numbered food items are placed at the start and must
+be eaten in ascending order (1 to 5). Only the lowest
+remaining number is safe; touching any higher number
+ends the game.
+1.0 for eating all 5 in order;
+otherwise items eaten / 5.
+Table 3. Environments, tasks, and rewards. Each environment has three in-distribution tasks used for training and one out-of-distribution
+task held out for evaluation.
+10

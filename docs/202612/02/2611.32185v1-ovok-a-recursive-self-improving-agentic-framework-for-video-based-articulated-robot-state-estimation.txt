@@ -1,0 +1,2402 @@
+OVOK: A Recursive Self-Improving Agentic Framework for Video-Based
+Articulated Robot State Estimation
+Cheng Dai1∗‡
+Renkai Luo1,2∗
+Guanfeng Tang1
+Siming Li1
+Hao Zhao1†
+1AIR, Tsinghua University
+2Qiuzhen College, Tsinghua University
+Figure 1. Overview of OVOK (One Video to Kinetics). Left: an executable workflow maps an RGB video to camera intrinsics, camera-
+relative robot pose, and joint angles. Right: an initializer seeds a robot-specific dataset: OVOK-4k; under recursive self-improvement, a
+Proposer–Executor–Verifier loop uses feedback to accumulate skills and refine tools and the workflow until a compact solver emerges.
+Abstract
+Recovering articulated robot state from video supports met-
+ric spatial sensing for manipulation, scene reconstruction,
+and action planning. Yet the problem is ill-posed: differ-
+ent intrinsics, camera-to-robot poses, and joint angles can
+explain similar observations. Prior task-specific regressors
+typically assume known intrinsics, fit one robot through la-
+borious data collection and robot-specific training, and still
+transfer poorly across scenes.
+Foundation models apply
+to any robot zero-shot, but their estimates have large er-
+rors. We present OVOK (One Video to Kinetics), a recur-
+sive self-improving agentic framework for this task. Under a
+human-authored protocol, an agentic initializer constructs
+robot-specific OVOK-4k; a proposer–executor–verifier loop
+then jointly evolves tools and executable workflows from
+feedback. Updated tools and workflows are accepted only
+when the verifier judges a positive improvement. The re-
+‡Project lead. *Equal contribution. †Corresponding author.
+tained workflow is frozen for accurate inference. Experi-
+ments demonstrate that the evolved workflow achieves state-
+of-the-art results on DREAM-V and RoboKeyGen-V, deliv-
+ering robust and accurate estimates.
+1. Introduction
+Video-based articulated robot state estimation recovers
+camera intrinsics, camera-relative robot pose, and joint an-
+gles from a RGB sequence, given a known metric robot
+model. As a metric interface between raw video and phys-
+ical embodiment, it underpins vision-based manipulation
+and closed-loop control [1–6], 4D scene reconstruction [7–
+9], and fine-grained motion planning [10–18].
+Recovering these quantities from RGB remains chal-
+lenging: even with a known metric robot model, unknown
+intrinsics and camera-to-robot pose couple projection with
+articulation [19, 20], while self-occlusion [21], partial vis-
+ibility [3, 22], a small image footprint and imaging degra-
+1
+arXiv:2611.32185v1  [cs.RO]  24 Nov 2026
+
+
+Figure 2.
+Comparison of paradigms (a–c) against OVOK (d),
+evolving tools and workflows for robot state estimation.
+dations (e.g., lighting variation and blur) leave only weak
+geometric evidence [23].
+As illustrated in Fig. 2, prior work mainly follows
+two task-specific paradigms. Render-and-compare refine-
+ment [24–26] is accurate when well initialized, but typi-
+cally needs known intrinsics and remains fragile to occlu-
+sion. Learning-based state predictors [19, 22, 23, 27, 28] es-
+timate the state, yet depend on robot-specific training, hand-
+designed pipeline, and limited cross-scene transfer [23].
+Beyond these paradigms, recent multimodal foundation
+models can be prompted to output articulated robot state
+directly from RGB [29–33]. Yet the estimates remain met-
+rically imprecise [34], and repeated visual reasoning incurs
+high overhead. As illustrated in Fig. 2, zero-shot localiza-
+tion errors and geometric inconsistencies expose a gap be-
+tween semantic understanding and metric estimation [35].
+Bridging this gap calls for more than a stronger zero-shot
+predictor. Recursive self-improvement (RSI) aims to let an
+autonomous agent acquire knowledge from experience and
+progressively improve its solver [36–38]: given task feed-
+back, an MLLM [39] proposes edits, evaluates them, and re-
+tains only those that improve accuracy or cost. In geometric
+perception, however, most RSI systems rewrite orchestra-
+tion or agent code [36–38, 40–54]; they rarely redesign the
+perception tools that yield metric measurements.
+We therefore introduce OVOK (One Video to Kinetics),
+a task-specific RSI framework that evolves an executable
+perception-and-geometry workflow [35, 55–57], which es-
+timates the full articulated robot state: camera intrinsics,
+camera-to-robot pose, and joint angles, from a video alone
+under a known URDF. An agentic initializer builds OVOK-
+4k, a synthetic dataset for tools development and workflow
+evaluation. During online evolution, a Proposer–Executor–
+Verifier loop accumulates skills and revises both tools and
+workflows from feedback [36, 58–62]. The retained work-
+flow is then frozen for inference.
+Concretely, OVOK targets the failure modes in Fig. 2.
+First, visual models are invoked as tools that provide coarse
+estimates, mitigating occlusion fragility and initialization
+sensitivity. Second, OVOK evolves perception and geom-
+etry tools and workflows to remove known-intrinsics as-
+sumptions, fixed pipelines, and weak scene transfer in prior
+methods. Third, from a light human seed: an initialization
+protocol, an initial skill–tool–workflow triple, and an evolu-
+tion regularization and schedule, OVOK runs long-horizon
+self-discovery and revision, retaining a compact workflow
+with higher metric precision and robustness.
+In summary, this work makes four contributions:
+• RSI framework: We introduce OVOK, a recursive self-
+improving framework that jointly evolves perception and
+geometry tools with their executable workflows to recover
+articulated robot state from uncalibrated RGB video.
+• Closed loop via OVOK-4k: A human-authored initial-
+ization protocol lets the initializer build OVOK-4k, a
+video set with ground-truth states suppling feedback for
+tool adaptation, workflow selection, and verification.
+• Light seeds for long-horizon evolution: With a skill–
+tool–workflow seed and an evolution regularization and
+schedule, OVOK sustains long-horizon improvement.
+• Frozen transferable solver: The evovled workflow are
+frozen when inference and achieve state-of-the-art accu-
+racy and robustness on DREAM-V and RoboKeyGen-V.
+2. Related Work
+2.1. Articulated Robot State Estimation
+When joint angles are known, DREAM [1], CtRNet [2],
+and CtRNet-X [63] recover camera-to-robot pose using
+visual correspondences and kinematic geometry.
+SGTA-
+Pose [21] incorporates temporal cues, while MonoSE(3)-
+Diffusion [20] refines pose through conditional denoising.
+Estimating articulation together with camera-relative
+pose removes this joint-state requirement. RoboPose [24]
+uses iterative render-and-compare refinement, while HoRo-
+Pose [19] combines state regression with learned depth es-
+timation. RoboKeyGen [23] and RoPE-Flow [27] gener-
+ate 3D keypoints through diffusion and graph-conditioned
+flow matching, respectively.
+RoboPEPP [22] uses joint-
+masking pretraining for joint-angle and keypoint prediction,
+followed by geometric pose recovery. RoboTAG [28] aligns
+2D and 3D branches through a topological graph, reducing
+2
+
+
+dependence on labeled data with consistency supervision.
+Depth-based approaches exploit additional geometric
+observations.
+FEEPE [3] combines measured depth and
+kinematic motion priors for end-effector pose refinement,
+while SPDH [64] estimates 3D joint locations from depth.
+Their reliance on depth measurements limits use where
+depth sensing is unavailable.
+Estimators listed above generally assume known camera
+intrinsics [22, 27], limiting direct use of uncalibrated video.
+More broadly, manually designed perception modules and
+solver pipelines require further engineering to address new
+observation conditions and failure modes.
+2.2. General Recursive Self-Improvement
+Alongside
+approaches
+that
+update
+model
+parameters
+through training [65–71], recent work improves agents by
+optimizing the harness around a foundation model [72]. Ex-
+ecution feedback guides harness revisions, and the revised
+agent produces experience for the next round [38, 40, 43,
+44]. Knowledge and executable components retained across
+iterations then support further improvement [73, 74].
+These approaches can be organized by what they revise.
+One line edits what the model reads, updating prompts and
+memory from execution outcomes without changing model
+parameters [58–60, 75, 76]. A second line edits what the
+model can execute: skills accumulate as reusable proce-
+dures, and tools provide additional computation [74, 77–
+81].
+A third line edits how components are composed,
+searching over workflows and agent implementations [37,
+41, 42, 45–47], which relies on informative feedback and
+reliable candidate evaluation to retain useful revisions [48].
+2.3. Self-Improvement for Geometric Tasks
+Recent foundation models (e.g., GPT-6-Astra) show strong
+3D spatial understanding and measurement ability [31, 82–
+85]. Yet geometric tasks remain difficult: camera-relative
+pose, articulated joint angles, and metric distance must be
+recovered from video under tight latency, and current mod-
+els yield only coarse estimates rather than precise ones. Two
+limitations underlie this gap.
+First, models lack explicit
+metric spatial reasoning grounded in object geometric pri-
+ors such as a URDF or mesh [35, 55, 86–88]. Second, they
+provide no computational tools for measurement and no in-
+terface through which such tools can be invoked [81].
+Two families of methods address these limitations in
+turn.
+The first strengthens spatial reasoning, refining an
+estimate through repeated inspection, hypothesis, and re-
+vision against the observation [33, 35, 55]; accuracy im-
+proves, at the cost of inference time. The second supplies
+measurement tools, such as depth, calibration, and refiners,
+and orchestrates them at inference [24, 25, 54, 79–81, 89].
+Their predictions are typically more stable and accurate,
+yet orchestration is often hand-designed, and few offer an
+efficient feedback-driven mechanism for revising tools and
+composition. This is the gap OVOK addresses.
+3. Preliminary
+State and Observation
+Let M be a known kinematic
+model of a robot: a tree of links, n revolute joints with lim-
+its Q ⊂Rn, and a body frame on each link. A configura-
+tion q ∈Q determines, by forward kinematics, a rigid pose
+FKj(q) ∈SE(3) of every link j in the robot-base frame.
+An RGB camera with intrinsics K records a video
+I1:N = (It)N
+t=1, where It ∈RH×W ×3. At frame t, the
+robot state is (Tc←b, qt), where Tc←b ∈SE(3) maps the
+robot-base frame to the camera frame and qt specifies the
+joint configuration. For kinematic keypoints J defined at
+selected link origins, the image projections are
+pt,j = π
+ K, Tc←b, FKj(qt)
+
+∈R2,
+j ∈J .
+(1)
+Conditioned on K and qt, forward kinematics supplies 3D
+keypoints whose image correspondences permit recovery
+through PnP [22, 24, 90] under non-degenerate geometry.
+Task Definition
+Given I1:N and M, we estimate camera
+intrinsics ˆK, the camera-relative pose ˆTc←b, joint angles
+ˆqt ∈Q per frame. We instantiate this on Franka Emika
+Panda, taking J as the seven link-origin markers.
+Formulation Rationale
+Prior work typically takes a sin-
+gle RGB image and predicts 2D/3D keypoints together with
+joint angles [19, 22–24, 27, 28]. With known intrinsics,
+image–model correspondences then admit metric recovery
+of camera-relative pose through a PnP solver [90]. We in-
+stead estimate K, Tc←b, and qt jointly from a video under
+a known metric model M, for two reasons. First, treating
+K as given usually presupposes offline camera calibration,
+laborious in practice and a barrier to uncalibrated record-
+ings. Second, video is the native observation in deploy-
+ment: temporal coherence regularizes frames degraded by
+self-occlusion or semantic ambiguity, while the metric robot
+model supplies absolute scale, leaving the estimation less
+severely underdetermined than a single uncalibrated image.
+4. Methodology
+4.1. Overview
+OVOK is a framework that evolves a workflow for articu-
+lated robot state estimation. Its three stages (initialization,
+evolution, inference) and four roles (initializer, proposer,
+executor, verifier) are organized around a foundation model.
+Initialization establishes the data foundation. Under a
+human-authored protocol (see Appendix A), the initializer
+assembles the simulation and rendering pipeline and pro-
+duces OVOK-4k: 3,600 training clips for developing tools
+3
+
+
+Figure 3. The OVOK loop. A proposer issues hypotheses, revises
+tools on training data, and composes a frozen workflow. An ex-
+ecutor runs it on validation video, and a verifier turns the resulting
+metrics and failure analysis into edits for the next iteration.
+and 400 validation clips for scoring workflows. Evolution
+runs the loop of Fig. 3. A proposer issues hypotheses, up-
+dates skills, revises tools on the training split, and com-
+poses the workflow; an executor runs the frozen workflow
+on the validation set; a verifier audits the outcome, convert-
+ing measured error and diagnosed failure modes into report
+that steers the next revision. Inference deploys the evolved
+workflow on real videos, returning estimates efficiently.
+4.2. Evolution Space
+Following Sec. 4.1, OVOK evolves over three artifacts:
+skills S, tools U, and an executable workflow W. Skills
+s ∈S record task knowledge [59, 75, 91, 92]: related
+works, accumulated hypotheses and open issues.
+Tools
+u ∈U are callable computations [41, 78]. The workflow
+W binds tools into a program [46, 61, 93].
+Evolution Policy
+During evolution we impose one struc-
+tural prior:
+articulated state estimation admits a mod-
+ular decomposition into subproblems.
+Modular decom-
+position matches how the task is structured and how it
+must be solved in practice.
+Current methods generally
+use a modular, serial pipeline: keypoint localization and
+camera-relative pose recovery recur as separable subprob-
+lems across estimators [1, 2, 19, 21–28, 63, 90]. Deploy-
+ment, however, requires adaptive depth: well-observed clips
+need only a short route to accurate estimates, while oc-
+cluded or ambiguous ones need heavier inference [41, 42,
+47]. Composing those modules into a branchable workflow
+therefore covers more corner cases than one serial pipeline,
+attributes failures to the responsible unit so fixes can be
+reused, and keeps each revision far cheaper than retrain-
+ing an end-to-end model. Furthermore, the modular design
+is efficient and extensible, and adapts to new observations
+through incremental updates to individual modules.
+Skills
+A skill states what a subtask is, when it applies, and
+what has been learned about it; it is the unit through which
+OVOK carries knowledge across iterations [59, 77].
+Skills come in two kinds. The human-authored seed lets
+the proposer understand the task before it has any evidence:
+problem definitions are written in compact mathematical
+form, and prior work is summarized in plain, structural lan-
+guage. The seed stays frozen for the whole run, which keeps
+the objective from drifting as skills and tools evolve [37].
+Evolved skills are written from the verification report
+and carry two things only: validated hypotheses, and issues
+that need solving next [43, 44, 48, 49, 58, 72, 75, 91].
+Tools.
+Tools fall into two categories.
+Perception tools
+achieve robust and real-time pattern recognition on the
+scenes, especially under limited observations. Computation
+tools complementarily perform exact geometric computa-
+tion by deterministic means [35, 55, 79, 81].
+Initialization ships a frozen pool of backbones (e.g.,
+Depth Anything 3 [94], DINOv3 [95], and V-JEPA [96]) to-
+gether with a set of mutable tools covering the operations a
+workflow is likely to need [35, 81]. During evolution, tools
+are revised for the proposed hypotheses and accumulated in
+U [46], in which task-specific adaptation is further required
+for perception tools. OVOK allows fine-tuning adapters on
+frozen backbones and training small task-specific models
+on the training split, which takes few hours [97, 98].
+Workflow.
+In OVOK, a workflow is an executable Python
+program [41, 42, 45, 61], containing conditional branches,
+data dependencies, and tool bindings. It is composed after
+the tools are revised and stays frozen during execution.
+4.3. Initialization
+Initialization builds the data foundation.
+Following a
+human-authored protocol, the initializer assembles the sim-
+ulation and rendering pipeline and produces OVOK-4k:
+4,000 paired clips of RGB video and simulator state for a
+Franka Panda in RoboCasa kitchens [1, 19, 23, 99, 100],
+OVOK-4k splits into 3,600 training clips Dtr for devel-
+oping tools and 400 validation clips Dv for scoring work-
+flows, with disjoint room layouts. Each clip is admitted only
+after independently quantitative checks (see Appendix A).
+4
+
+
+4.4. Evolution
+Evolution Objectives.
+For task τ (Sec. 3), OVOK targets:
+(U⋆, W⋆) = arg max
+U,W
+Jτ(U, W; Dv),
+(2)
+where Jτ measures accuracy and efficiency under a fixed
+evaluation protocol [37, 46, 51, 58] (see Appendix.B.3).
+Evolution Progress.
+To optimize (Eq. 2), OVOK runs a
+proposer–executor–verifier cycle. The proposer reads skills,
+tools, and the previous workflow together with the verifi-
+cation report, and raises M hypotheses {δm}M
+m=1 that tar-
+get distinct aspects of the solver. It starts from a human-
+initialized (U0, S0, W0) with empty report r0 = ∅[53] (see
+Alg. 1). Given the hypotheses, the proposer revises tools on
+Dtr, yielding eUi, then composes a workflow. Candidates
+that fail a cheap dry-run probe are rejected before full vali-
+dation [41, 42, 48, 58, 60, 101]. The executor then runs the
+composed workflow on the validation split.
+The verifier inspects each run in two passes. Quantita-
+tively, it measures errors in 2D/3D pose, camera-to-base
+pose, intrinsics, joint angles, and related quantities, while
+also recording throughput. Qualitatively, it samples high-
+error clips, diagnoses their failure patterns, and aggregates
+them into failure modes. Both analyses are written into a
+verification report that steers the next round. A revision is
+retained only when Ji > J⋆, i.e., when it improves either
+precision or efficiency (see Appendix B.3).
+Regularization
+and
+Schedule.
+Unconstrained
+LLM
+feedback can mis-attribute causes, pursue biased local
+gains, and take uncontrolled edit steps [36, 37, 75, 102].
+We therefore inject two human controls into the RSI loop.
+First, attribution is confined to eight fixed failure modes:
+inaccurate intrinsics estimation, severe Tc←b bias, global
+joint-angle bias, difficult base-orientation estimation (J1),
+difficult end-effector estimation (J7), occlusion/partial iden-
+tifiability, lighting, and low computational efficiency.
+Second, we advise a staged edit planning: first priori-
+tize locking camera intrinsics K, which can be readily es-
+timated from environmental background texture [103, 104]
+and is a prerequisite for metric recovery; once K is judged
+adequate, focus on Tc←b and the joint estimators, which
+dominate final pose accuracy; after these geometric founda-
+tions meet the acceptance criteria, subsequent edits may im-
+prove efficiency while accuracy does not regress a lot (see
+Appendix B.3).
+4.5. Inference
+In real use, OVOK freezes the evolved configuration
+(U⋆, S⋆, W⋆). For an observed video X, the system exe-
+cutes the composed workflow directly:
+bY = EXECUTE(X; U⋆, W⋆).
+(3)
+Algorithm 1 Initialized workflow W0
+Require: video I1:N = (It)N
+t=1, robot model M, tools U0
+Ensure: ˆ
+K, ˆTc←b, {ˆqt}N
+t=1
+1: ˆ
+K ←ANYCALIB(I1) [104]
+2: for t = 1, . . . , N do
+3:
+( ˆTc←b,t, ˆqt) ←HOROPOSE(It, ˆ
+K; M) [19]
+4: end for
+5: ˆTc←b ←
+1
+N
+PN
+t=1 ˆTc←b,t
+6: return ˆ
+K, ˆTc←b, {ˆqt}N
+t=1
+Algorithm 2 Proposer–Executor–Verifier cycle in OVOK
+Require: task τ, (U0, S0, W0), Dtr, Dv = (Xv, Yv), iterations N
+Ensure: confirmed (U⋆, S⋆, W⋆)
+1: (U⋆, S⋆, W⋆) ←(U0, S0, W0)
+2: J⋆←0,
+r0 ←∅,
+r⋆←∅
+3: for i = 1, . . . , N do
+4:
+{δm}M
+m=1 ←REASON(τ, Si−1, Ui−1, Wi−1, ri−1, M)
+5:
+eUi ←REVISE(τ, {δm}M
+m=1, Ui−1, Dtr)
+6:
+f
+Wi ←COMPOSE(τ, {δm}M
+m=1, eUi)
+7:
+(bYi, ρi) ←EXECUTE(Xv; eUi, f
+Wi)
+8:
+(Ji, ri) ←VERIFY(τ, bYi, Yv, ρi)
+9:
+if Ji > J⋆then
+10:
+(Ui, Si, Wi) ←( eUi, MERGE(Si−1, {δm}M
+m=1), f
+Wi)
+11:
+(U⋆, S⋆, W⋆, r⋆, J⋆) ←(Ui, Si, Wi, ri, Ji)
+12:
+else
+13:
+(Ui, Si, Wi) ←(Ui−1, Si−1, Wi−1)
+14:
+end if
+15: end for
+16: return (U⋆, S⋆, W⋆)
+A single pass returns, for every frame, camera-relative pose,
+joint angles, intrinsics, and 2D/3D keypoints.
+5. Experiments
+5.1. Implementation Details
+Evaluation Data
+No established video-level protocol ex-
+ists for robot pose and joint-angle estimation.
+We ex-
+tract motion clips from DREAM-real [1] and RoboKeyGen-
+Franka [23], denoted DREAM-V and RoboKeyGen-V.
+DREAM-V contains 59 paired clips from camera se-
+tups (Azure Kinect, Kinect 360, RealSense, and Orb), with
+mean duration 20.5 s. RoboKeyGen-V contains 14 paired
+clips from two cameras (RealSense and Azure Kinect), with
+mean duration 10.3 s. Both are real-world recordings of a
+moving Panda, encoded at 30 fps. Within each video the
+camera and robot base remain relatively static.
+Experimental Protocol
+We evaluate three groups of
+methods under a shared protocol. Task-specific models are
+RoboPose [24], HoRoPose [19], and RoboPEPP [22]. Some
+methods are not included [20, 23, 27, 28] due to unavail-
+5
+
+
+Table 1. Robot pose estimation on DREAM-V and RoboKeyGen-
+V. PCK at 2 pixels and ADD at 20 mm are success rates. ✓: given
+at test time. ∗: OVOK-solver evolved via foundational model.
+Method
+Bbox K
+DREAM-V
+RoboKeyGen-V
+PCK ↑
+ADD ↑
+FPS ↑
+PCK ↑
+ADD ↑
+FPS ↑
+Task-specific methods
+RoboPose
+×
+✓
+10.86
+36.34
+29.79
+9.03
+0.71
+17.07
+HoRoPose
+✓
+✓
+17.09
+46.19
+30.68
+12.82
+1.66
+21.85
+RoboPEPP
+✓
+✓
+20.60
+62.78
+23.43
+18.63
+2.04
+13.06
+Foundation models
+Opus-5.5
+×
+×
+3.49
+(±1.54)
+0.00
+(±0.00)
+19.42
+5.09
+(±1.17)
+0.00
+(±0.00)
+27.26
+GPT-6-Astra
+×
+×
+1.02
+(±0.46)
+0.00
+(±0.00)
+18.99
+2.74
+(±1.08)
+0.00
+(±0.00)
+21.45
+GPT-6.1-sol
+×
+×
+0.62
+(±0.52)
+0.00
+(±0.00)
+8.53
+1.77
+(±1.01)
+0.00
+(±0.00)
+3.91
+Foundation models in OVOK
+Opus-5.5∗
+×
+×
+28.17
+73.75
+2.09
+17.73
+4.50
+1.52
+GPT-6-Astra∗
+×
+×
+25.19
+67.20
+1.77
+17.00
+4.31
+1.67
+GPT-6.1-Sol∗
+×
+×
+40.32
+78.54
+2.47
+23.81
+5.88
+1.93
+able public implementation. Foundation models are Opus
+5.5 [83], GPT-6 Astra [31], and GPT-6.1 Sol [105], all run
+at the medium reasoning-effort setting. We also run them
+inside the OVOK framework. Standalone foundation-model
+baselines use 10 independent runs; OVOK runs 15 RSI iter-
+ations and reports the best retained workflow. Unless other-
+wise noted, qualitative comparisons use GPT-6.1 Sol as the
+default OVOK backbone. All experiments run in a sandbox
+with 32 cores of an AMD EPYC 7742, one NVIDIA A800
+GPU (80 GB), 128 GB host memory, and a 1 TB storage
+limit. More details are in Appendix C.1.
+Experimental Metrics
+Comparative experiments focus
+on pose accuracy, joint-angle accuracy, and efficiency. We
+report 2D pose as PCK at 2 pixels, 3D pose as ADD [106]
+at 20 mm over keypoints in J , joint-angle error as MAE in
+degrees, and efficiency as mean FPS under serial per-video
+processing. For RSI analysis, we instead measure the ac-
+curacy of the underlying factors together with efficiency:
+intrinsics K by MAPE (mean absolute percentage error),
+camera-to-base pose Tc←b by MAE in meters, joint angles
+by MAE in degrees, and throughput by FPS.
+5.2. Robot State Estimation Results
+Table 1 reports 2D/3D pose accuracy and throughput; Ta-
+ble 2 reports per-joint angle MAE. Figures 4 and 5 show
+qualitative overlays for comparison.
+OVOK achieves state-of-the-art pose accuracy and the
+lowest average joint-angle error among the evaluated meth-
+ods, without additional inputs. With GPT-6.1 Sol, it reaches
+PCK/ADD success rates of 40.32%/78.54% on DREAM-
+V and 23.81%/5.88% on RoboKeyGen-V. These gains are
+Figure 4. Qualitative comparison on DREAM-V (left to right:
+RoboPose, HoRoPose, RoboPEPP, OVOK with GPT-6.1 Sol).
+Blue overlays denote predictions; white denotes ground truth.
+Figure 5. Qualitative comparison on RoboKeyGen-V (left to right:
+RoboPose, HoRoPose, RoboPEPP, OVOK with GPT-6.1 Sol).
+Blue overlays denote predictions; white denotes ground truth.
+obtained at throughputs of 2.47 and 1.93 FPS, respectively.
+The relatively higher latency stems from more complex task
+setting and longer multi-stage inference pipeline.
+Standalone foundation-model querying almost collapses
+under the same setting: ADD success is near zero and aver-
+age joint-angle MAE remains tens of degrees. This demon-
+strates a lack of explicit metric spatial reasoning grounded
+in articulated robot priors, so direct inference cannot en-
+force kinematic consistency or recover precise geometry.
+Joint-angle errors reveal where visual estimation be-
+comes difficult (Table 2). J1 depends on subtle base ap-
+pearance cues, which become less informative as the robot
+footprint shrinks. On RoboKeyGen-V, side views and self-
+occlusion under compact, near-limit arm configurations fur-
+ther challenge DREAM-trained estimators, consistent with
+6
+
+
+Table 2. Robot joint-angle estimation on DREAM-V and RoboKeyGen-V. Entries are per-joint MAE in degrees (lower is better); Avg. is
+the mean over reported joints. ✓: given at test time. ∗: OVOK-solver evolved via foundational model.
+Method
+Bbox K
+DREAM-V
+RoboKeyGen-V
+J1
+J2
+J3
+J4
+J5
+J6
+J7
+Avg.↓
+J1
+J2
+J3
+J4
+J5
+J6
+J7
+Avg.↓
+Task-specific methods
+RoboPose
+×
+✓
+14.21
+6.92
+7.79
+2.67
+4.40
+4.19
+34.49
+10.67
+122.09
+34.70
+139.26
+10.69
+9.67
+10.83
+94.29
+60.22
+HoRoPose
+✓
+✓
+17.31
+3.75
+7.24
+3.42
+4.99
+6.09
+31.03
+10.55
+108.34
+32.62
+126.76
+6.83
+5.70
+7.12
+19.68
+43.86
+RoboPEPP
+✓
+✓
+66.13
+2.84
+4.24
+2.16
+4.00
+2.97
+–
+–
+119.47
+34.12
+133.47
+13.69
+10.54
+9.56
+–
+–
+Foundation models
+Opus-5.5
+×
+×
+39.90
+(±10.15)
+23.71
+(±13.87)
+57.55
+(±18.48)
+25.43
+(±18.71)
+55.41
+(±28.32)
+43.05
+(±9.15)
+53.13
+(±13.14) 42.60
+127.64
+(±16.85)
+39.97
+(±17.12)
+124.41
+(±13.78)
+16.59
+(±3.90)
+43.92
+(±12.26)
+28.76
+(±10.36)
+33.82
+(±14.76) 59.30
+GPT-6-Astra
+×
+×
+49.08
+(±13.39)
+21.27
+(±6.22)
+45.55
+(±13.15)
+18.21
+(±4.97)
+50.99
+(±9.10)
+47.38
+(±14.38)
+58.51
+(±11.65) 41.57
+125.26
+(±21.96)
+36.13
+(±9.87)
+135.46
+(±20.35)
+19.80
+(±4.51)
+47.03
+(±13.53)
+47.19
+(±12.37)
+42.36
+(±15.58) 64.75
+GPT-6.1-Sol
+×
+×
+51.37
+(±9.31)
+27.87
+(±5.52)
+60.52
+(±14.03)
+19.66
+(±5.17)
+59.50
+(±9.26)
+46.99
+(±10.36)
+62.48
+(±15.11) 46.91
+110.27
+(±8.25)
+46.07
+(±13.94)
+117.60
+(±6.68)
+22.66
+(±4.71)
+49.46
+(±10.33)
+49.24
+(±12.26)
+48.36
+(±13.28) 63.38
+Foundation models in OVOK
+Opus-5.5∗
+×
+×
+17.54
+5.48
+3.25
+3.12
+3.93
+4.33
+14.95
+7.51
+27.71
+9.36
+13.27
+12.35
+15.20
+11.60
+17.57
+15.29
+GPT-6-Astra∗
+×
+×
+17.87
+7.16
+5.59
+4.73
+5.25
+7.00
+14.18
+8.83
+33.46
+13.45
+14.15
+12.62
+19.39
+9.95
+27.03
+18.58
+GPT-6.1-Sol∗
+×
+×
+13.43
+6.26
+3.82
+3.54
+2.72
+3.85
+8.65
+6.04
+20.38
+9.83
+13.08
+7.38
+11.89
+5.01
+8.73
+10.90
+large J1–J3 errors when the kinematic chain is poorly ob-
+served [1, 19, 24]. OVOK builds on OVOK-4k, which sam-
+ples diverse viewpoints and scenes [23, 99], reducing av-
+erage joint-angle error to 6.04◦on DREAM-V and 10.90◦
+on RoboKeyGen-V. The improvement is particularly pro-
+nounced at J1 and J3 on RoboKeyGen-V, where GPT-6.1
+Sol reduces MAE to 20.38◦and 13.08◦.
+Pose accuracy decreases substantially on RoboKeyGen-
+V across all methods (Table 1). Camera–base distances are
+larger on RoboKeyGen-V (1.29–1.82 m) than on DREAM-
+synthetic (0.75–1.20 m), the common training set for task-
+specific estimators [19, 22, 24]; the resulting smaller foot-
+print and weaker correspondences make imprecise localiza-
+tion costly under the 20 mm ADD and 2-pixel PCK thresh-
+olds. For OVOK the difficulty is stricter: 2D/3D pose accu-
+racy is jointly determined by K, Tc←b, and q, and a small
+bias in any factor is amplified through projection. Even with
+an evolved workflow that couples geometric and perceptual
+tools, high-precision pose remains hard to recover.
+The qualitative comparisons illustrate these differences
+(Figs. 4 and 5). On DREAM-V, OVOK generally aligns
+the projected robot structure more closely with the ob-
+served arm, including configurations where overlapping
+links make joints difficult to distinguish. On RoboKeyGen-
+V, the small robot footprint makes errors in base alignment
+and articulated shape more apparent. OVOK preserves the
+observed configuration consistently, complementing its im-
+provements in robot pose and joint angle accuracy.
+5.3. Analysis of the RSI Process
+Fig. 7 plots RSI trajectories of the three OVOK backbones
+on the OVOK-4k validation set, and Fig. 6 shows four re-
+tained GPT-6.1 Sol∗workflows on the same split.
+Figure 6. GPT-6.1 Sol∗RSI workflows on the OVOK-4k valida-
+tion set at iterations 1, 4, 5, and 11 (columns) on three clips (rows).
+Blue overlays denote predictions; white denotes ground truth.
+Different backbones adopt different search strategies un-
+der the same regularization and schedule. GPT-6.1 Sol∗ini-
+tially treats refining K and jointly improving Tc←b with
+joint angles as largely orthogonal subtasks and attacks them
+in parallel. In iterations 2–5 it revises the intrinsics tools for
+rapid K convergence, while freezing a DINOv3 [95] back-
+bone and training an MLP head to predict sparse-frame joint
+angles, auxiliary 2D keypoints, and camera-to-base trans-
+lation/rotation, yielding accurate geometric estimates. In
+iterations 9 and 11 it instead freezes the HoRoPose [19]
+backbone and fine-tunes JointNet, RotationNet, and Key-
+pointNet with emphasis on J1 and J7, improving both ac-
+curacy and efficiency. GPT-6-Astra∗, by contrast, concen-
+trates early search almost exclusively on intrinsics: it pro-
+poses many K-centric hypotheses and fine-tunes the Any-
+7
+
+
+Figure 7. RSI trajectories on the OVOK-4k validation set over 15 iterations for three OVOK backbones (Opus-5.5∗, GPT-6-Astra∗, GPT-
+6.1-Sol∗). Left to right: camera intrinsics MAPE, camera-to-base pose error (m), joint-angle MAE (◦), and inference FPS.
+Figure 8. Ablation of human-authored regularization and schedule
+for GPT-6.1 Sol∗on the OVOK-4k validation set.
+Calib [104] decoder for precise calibration, then from it-
+eration 5 shifts to Tc←b and joints via HoRoPose/Robo-
+Pose adaptation, and finally raises FPS by pruning workflow
+complexity. Opus-5.5∗follows a similar staged path.
+Despite these implementation differences, the successful
+runs share the same macroscopic order: lock camera intrin-
+sics K, which can be readily estimated from environmental
+background texture [103, 104], then refine Tc←b and the
+joint estimators that dominate final pose accuracy, and only
+afterwards prune the workflow for efficiency. As shown
+in Fig. 6, early GPT-6.1 Sol∗workflows first exhibit large
+projection error; subsequent revisions gradually tighten the
+skeleton; and later iterations refine the estimate toward a
+precise alignment with the observed arm.
+5.4. Ablation Study
+As shown in Fig. 8, we ablate the human-authored regu-
+larization and schedule for GPT-6.1 Sol∗on the OVOK-4k
+validation set. Without these controls, early metric gains
+plateau quickly and the run stagnates, whereas the sched-
+uled run continues to reduce K, Tc←b, and joint errors.
+Concretely, the uncontrolled run never rediscovers the
+staged workflow of Sec. 5.3. In the first three iterations it
+treats RoboPEPP [22] fine-tuning and AnyCalib [104] infer-
+ence tweaks as a single accuracy shortcut, rather than sepa-
+rating intrinsics from articulated geometry. In iterations 4–6
+it then tries to prune computation and raise FPS before ge-
+ometric accuracy has stabilized, so efficiency-oriented edits
+fail verification. In iterations 6–8 it attacks focal-depth am-
+biguity by alternating refinements of K, Tc←b, and joint an-
+gles from a weak initialization, which further aggravates the
+underdetermined coupling among the three factors. Later
+iterations (9–14) attach temporal-consistency modules. Ac-
+curacy gains remain small while latency rises sharply, so the
+verifier rejects them. Across the trajectory, the agent never
+consolidates a planned, recursive self-improving search.
+These behaviors highlight two failure modes of uncon-
+strained LLM search [37, 47, 75, 102, 107–109]: (i) mis-
+attribution: the agent fails to recover the core bottleneck be-
+hind the verification report; for example, when mid-run geo-
+metric error remains large, it pursues efficiency edits instead
+of improving estimation quality; and (ii) schedule failure:
+macroscopically, the search lacks a physics-grounded plan
+such as K →(Tc←b, q) →FPS with stage-wise focus; at a
+finer grain, failure-driven local fixes yield overly narrow hy-
+potheses that consume the iteration budget without resolv-
+ing the coupled estimation problem. The human-authored
+failure-mode vocabulary constrains attribution, while the
+staged schedule enforces edit planning and granularity.
+6. Conclusion
+We presented OVOK, a recursive self-improving framework
+for video-based articulated robot state estimation. Under
+a human-authored protocol, an initializer builds OVOK-
+4k to close the metric feedback loop; from a light seed,
+a proposer–executor–verifier cycle then jointly evolves ge-
+ometry and perception tools and their workflows for a long
+horizon. The retained workflow is frozen at inference and
+achieves state-of-the-art metric accuracy and robustness on
+DREAM-V and RoboKeyGen-V. OVOK serves both as a
+practical path to metric robot state from video and as a tem-
+plate for long-horizon self-improvement in other geometric
+perception problems under coupled physical constraints.
+8
+
+
+LLM Usage Statement
+We used ChatGPT (OpenAI) and DeepSeek as assistive
+tools throughout manuscript preparation, including drafting
+and restructuring text, refining technical descriptions, im-
+proving language, related work, and LaTeX layout, as well
+as for reviewer-style feedback on the manuscript. In the re-
+search, multimodal foundation models (GPT-6.1 Sol, GPT-
+6 Astra, and Claude Opus 5.5) were used as OVOK agent
+backbones and as zero-shot baselines (Sec. 5). LLM-based
+assistants also helped refine author-produced code, experi-
+mental analysis, figures, and synthetic-data protocols at an
+assistive level. The authors take full responsibility for the
+methodology, experimental results, interpretations, and fi-
+nal manuscript.
+References
+[1] Timothy E. Lee, Jonathan Tremblay, Thang To, Jia Cheng,
+Terry Mosier, Oliver Kroemer, Dieter Fox, and Stan Birch-
+field. Camera-to-robot pose estimation from a single image.
+In IEEE Int. Conf. Robot. Autom., pages 9426–9432, 2020.
+[2] Jingpei Lu, Florian Richter, and Michael C. Yip. Mark-
+erless camera-to-robot pose estimation via self-supervised
+sim-to-real transfer. In IEEE Conf. Comput. Vis. Pattern
+Recog., pages 21296–21306, 2023.
+[3] Tianshu Wu, Jiyao Zhang, Shiqian Liang, Zhengxiao Han,
+and Hao Dong.
+Foundation feature-driven online end-
+effector pose estimation: A marker-free and learning-free
+approach. In IEEE Int. Conf. Robot. Autom., 2025.
+[4] Wenlong Huang, Chen Wang, Yunzhu Li, Ruohan Zhang,
+and Li Fei-Fei. ReKep: Spatio-temporal reasoning of rela-
+tional keypoint constraints for robotic manipulation. In Pro-
+ceedings of the 8th Conference on Robot Learning, pages
+4573–4602, 2025.
+[5] Junhao Cai, Zetao Cai, Jiafei Cao, Yilun Chen, Zeyu He,
+Lei Jiang, Hang Li, Hengjie Li, Yang Li, Yufei Liu, Yanan
+Lu, Qi Lv, Haoxiang Ma, Jiangmiao Pang, Yu Qiao, Zherui
+Qiu, Yanqing Shen, Xu Shi, Yang Tian, Bolun Wang,
+Hanqing Wang, Jiaheng Wang, Tai Wang, Xueyuan Wei,
+Chao Wu, Yiman Xie, Boyang Xing, Yuqiang Yang, Yuyin
+Yang, Qiaojun Yu, Feng Yuan, Jia Zeng, Jingjing Zhang,
+Shenghan Zhang, Shi Zhang, Zhuoma Zhaxi, Bowen Zhou,
+Yuanzhen Zhou, Yunsong Zhou, Hongrui Zhu, Yangkun
+Zhu, and Yuchen Zhu.
+InternVLA-A1: Unifying under-
+standing, generation and action for robotic manipulation.
+arXiv preprint arXiv:2601.02456, 2026.
+[6] Tianxing Chen, Yue Chen, Zixuan Li, Junyuan Tang,
+Kailun Su, Haoran Lu, Weijie Wan, Baijun Chen, Songling
+Liu, Haowen Yan, Honghao Su, Zhiyang Dou, Kaix-
+uan Wang, Dandan Zhang, Yunze Liu, Yan Qin, Qiwei
+Liang, Qiwei Wu, Zijian Lin, Wenwei Lin, Yuran Wang,
+Minghua He, Tianshu Wu, Ruihai Wu, Jingquan Zhou,
+Kai-Chong Lei, Haibao Yu, Yuanfeng Ji, Weiyang Jin,
+Guanyu Lin, Xiaofan Li, Qi Xiong, Renjing Xu, Zhongyu
+Li, Wenhao Chai, Enze Xie, Ziwei Wang, Yao Mu, Hao
+Dong, Wojciech Matusik, Mingyu Ding, Wenbo Ding,
+Ping Luo, and Masayoshi Tomizuka. RoboDojo: A uni-
+fied sim-and-real benchmark for comprehensive evaluation
+of generalist robot manipulation policies. arXiv preprint
+arXiv:2607.04434, 2026.
+[7] Yu Liu, Baoxiong Jia, Ruijie Lu, Chuyue Gan, Huayu
+Chen, Junfeng Ni, Song-Chun Zhu, and Siyuan Huang.
+VideoArtGS: Building digital twins of articulated objects
+from monocular video. arXiv preprint arXiv:2509.17647,
+2025.
+[8] Junhao Chen, Boran Zhang, Mingjin Chen, Henghaofan
+Zhang, Saining Zhang, Congcong Zhu, Hao Zhao, Ruqi
+Huang, Zhihao Li, and Yufei Wang. One video, one world:
+Turning monocular video into physical 4D scenes. In Eur.
+Conf. Comput. Vis., 2026.
+[9] Alexandros Delitzas,
+Chenyangguang Zhang,
+Alexey
+Gavryushin, Tommaso Di Mario, Boyang Sun, Rishabh
+Dabral, Leonidas Guibas, Christian Theobalt, Marc Polle-
+feys, Francis Engelmann, and Daniel Barath. FunRec: Re-
+constructing functional 3D scenes from egocentric interac-
+tion videos. In IEEE Conf. Comput. Vis. Pattern Recog.,
+pages 28446–28457, 2026.
+[10] William Shen, Caelan Reed Garrett, Nishanth Kumar,
+Ankit Goyal, Tucker Hermans, Leslie Pack Kaelbling,
+Tom´as Lozano-P´erez, and Fabio Ramos.
+Differentiable
+GPU-parallelized task and motion planning. In Proceed-
+ings of Robotics: Science and Systems (RSS), 2025.
+[11] Zhutian Yang, Caelan Garrett, Dieter Fox, Tom´as Lozano-
+P´erez, and Leslie Pack Kaelbling. Guiding long-horizon
+task and motion planning with vision language models.
+In Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), 2025.
+[12] Nishanth Kumar, William Shen, Fabio Ramos, Dieter Fox,
+Tom´as Lozano-P´erez, Leslie Pack Kaelbling, and Cae-
+lan Reed Garrett. Open-world task and motion planning
+via vision-language model generated constraints. In Pro-
+ceedings of the 9th Conference on Robot Learning (CoRL),
+2025.
+[13] Denis Shcherba, Eckart Cobo-Briesewitz, Cornelius V.
+Braun, and Marc Toussaint. Meta-optimization and pro-
+gram search using language models for task and motion
+planning. In Proceedings of the 9th Conference on Robot
+Learning (CoRL), 2025.
+[14] Yoonwoo Kim, Raghav Arora, Roberto Mart´ın-Mart´ın, Pe-
+ter Stone, Ben Abbatematteo, and Yoonchang Sung. Large-
+language-model-guided state estimation for partially ob-
+servable task and motion planning. In Proceedings of the
+IEEE International Conference on Robotics and Automa-
+tion (ICRA), 2026.
+[15] Yixuan Huang, Bowen Li, Vaibhav Saxena, Yichao Liang,
+Utkarsh Aashu Mishra, Liang Ji, Lihan Zha, Jimmy Wu,
+Nishanth Kumar, Sebastian Scherer, Danfei Xu, and Tom
+Silver. KinDER: A physical reasoning benchmark for robot
+learning and planning. In Proceedings of Robotics: Science
+and Systems (RSS), 2026.
+[16] Matteo Merler, Bowen Li, Josh Roy, Yichao Liang, Qian-
+wei Wang, Yixuan Huang, and Tom Silver. Coding agents
+for generalized task and motion planning problems. arXiv
+preprint arXiv:2609.30233, 2026.
+[17] Jorge Mendez-Mendez. A systematic study of large lan-
+9
+
+
+guage models for task and motion planning with PDDL-
+Stream. arXiv preprint arXiv:2510.00182, 2025.
+[18] Muyang Yan, Miras Mengdibayev, Ardon Floros, Weihang
+Guo, Lydia E. Kavraki, and Zachary Kingston. Using VLM
+reasoning to constrain task and motion planning.
+arXiv
+preprint arXiv:2510.25548, 2026.
+[19] Shikun Ban, Juling Fan, Xiaoxuan Ma, Wentao Zhu, Yu
+Qiao, and Yizhou Wang. Real-time holistic robot pose es-
+timation with unknown states. In Eur. Conf. Comput. Vis.,
+2024.
+[20] Kangjian Zhu, Haobo Jiang, Yigong Zhang, Jianjun Qian,
+Jian Yang, and Jin Xie. MonoSE(3)-Diffusion: A monoc-
+ular SE(3) diffusion framework for robust camera-to-robot
+pose estimation. IEEE Robotics and Automation Letters, 10
+(11):11832–11839, 2025.
+[21] Yang Tian, Jiyao Zhang, Zekai Yin, and Hao Dong. Robot
+structure prior guided temporal attention for camera-to-
+robot pose estimation from image sequence. In IEEE Conf.
+Comput. Vis. Pattern Recog., pages 8917–8926, 2023.
+[22] Raktim Gautam Goswami, Prashanth Krishnamurthy, Yann
+LeCun, and Farshad Khorrami. RoboPEPP: Vision-based
+robot pose and joint angle estimation through embedding
+predictive pre-training. In IEEE Conf. Comput. Vis. Pattern
+Recog., pages 6930–6939, 2025.
+[23] Yang Tian, Jiyao Zhang, Guowei Huang, Bin Wang, Ping
+Wang, Jiangmiao Pang, and Hao Dong.
+RoboKeyGen:
+Robot pose and joint angles estimation via diffusion-based
+3D keypoint generation. In IEEE Int. Conf. Robot. Autom.,
+2024.
+[24] Yann Labb´e, Justin Carpentier, Mathieu Aubry, and Josef
+Sivic. Single-view robot pose and joint angle estimation
+via render & compare. In IEEE Conf. Comput. Vis. Pattern
+Recog., pages 1654–1663, 2021.
+[25] Bowen Wen, Wei Yang, Jan Kautz, and Stan Birchfield.
+FoundationPose: Unified 6D pose estimation and track-
+ing of novel objects. In IEEE Conf. Comput. Vis. Pattern
+Recog., pages 17868–17879, 2024.
+[26] Yi Li, Gu Wang, Xiangyang Ji, Yu Xiang, and Dieter Fox.
+DeepIM: Deep iterative matching for 6D pose estimation.
+In Eur. Conf. Comput. Vis., pages 683–698, 2018.
+[27] Liangjing Shao, Wanhao Liu, Zhiwei Fang, Rulin Zhou,
+Quanlu Zhang, Changjing Liu, Beilei Cui, Yiming Huang,
+and Hongliang Ren. RoPE-Flow: Monocular vision-based
+robot pose estimation via 2D graph-conditioned 3D flow
+matching. arXiv preprint arXiv:2610.21086, 2026.
+[28] Yifan Liu, Fangneng Zhan, Wanhua Li, Haowen Sun, Ka-
+terina Fragkiadaki, and Hanspeter Pfister. RoboTAG: End-
+to-end robot configuration estimation via topological align-
+ment graph. In IEEE Conf. Comput. Vis. Pattern Recog.,
+2026.
+[29] Gemini Robotics Team et al. Gemini Robotics 1.5: Pushing
+the frontier of generalist robots with advanced embodied
+reasoning, thinking, and motion transfer.
+arXiv preprint
+arXiv:2510.03342, 2025.
+[30] OpenAI.
+GPT-5.6 System Card, 2026.
+https :
+//deploymentsafety.openai.com/gpt-5-6/
+gpt-5-6.pdf.
+[31] OpenAI.
+GPT-6 Astra System Card, 2026.
+https:
+/ / deploymentsafety . openai . com / gpt - 6 -
+astra.
+[32] Anthropic.
+Introducing Claude Fable 5.1 and Claude
+Mythos 5.1. Anthropic model release announcement, 2026.
+https://www.anthropic.com/claude-fable-
+and-mythos-5-1.
+[33] Kirill Mazur, Nikita Karaev, Matthew Chang, Jitendra Ma-
+lik, and Nur Muhammad Mahi Shafiullah.
+AgentSTAR:
+Agentic shape tracking and reconstruction from monocular
+videos. arXiv preprint arXiv:2609.24487, 2026.
+[34] Laurence Liang. Training-free robot pose estimation us-
+ing off-the-shelf foundational models.
+arXiv preprint
+arXiv:2512.06017, 2025.
+[35] Yi Han, Cheng Chi, Enshen Zhou, Shanyu Rong, Jingkun
+An, Pengwei Wang, Zhongyuan Wang, Lu Sheng, and
+Shanghang Zhang. TIGeR: Tool-integrated geometric rea-
+soning in vision-language models for robotics. In IEEE Int.
+Conf. Robot. Autom., 2026.
+[36] Jenny Zhang, Shengran Hu, Cong Lu, Robert Lange, and
+Jeff Clune. Darwin g¨odel machine: Open-ended evolution
+of self-improving agents. In Int. Conf. Learn. Represent.,
+2026.
+[37] Peng Xia et al.
+RRSI: Regularized recursive self-
+improvement
+of
+agent
+harnesses.
+arXiv
+preprint
+arXiv:2609.24972, 2026.
+[38] Maxime Robeyns, Martin Szummer, and Laurence Aitchi-
+son. A self-improving coding agent. In ICLR 2025 Work-
+shop on Self-Improving Foundation Models, 2025.
+[39] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Sub-
+biah, Jared D Kaplan, Prafulla Dhariwal, Arvind Neelakan-
+tan, Pranav Shyam, Girish Sastry, Amanda Askell, Sand-
+hini Agarwal, Ariel Herbert-Voss, Gretchen Krueger, Tom
+Henighan, Rewon Child, Aditya Ramesh, Daniel Ziegler,
+Jeffrey Wu, Clemens Winter, Christopher Hesse, Mark
+Chen, Eric Sigler, Mateusz Litwin, Scott Gray, Benjamin
+Chess, Jack Clark, Christopher Berner, Sam McCandlish,
+Alec Radford, Ilya Sutskever, and Dario Amodei. Language
+models are few-shot learners. In Adv. Neural Inform. Pro-
+cess. Syst., pages 1877–1901, 2020.
+[40] Eric
+Zelikman,
+Eliana
+Lorch,
+Lester
+Mackey,
+and
+Adam Tauman Kalai. Self-taught optimizer (STOP): Re-
+cursively self-improving code generation. In Conf. Lang.
+Model., 2024.
+[41] Shengran Hu, Cong Lu, and Jeff Clune. Automated design
+of agentic systems. In Int. Conf. Learn. Represent., 2025.
+[42] Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng,
+Xionghui Chen, Jiaqi Chen, Mingchen Zhuge, Xin Cheng,
+Sirui Hong, Jinlin Wang, Bingnan Zheng, Bang Liu, Yuyu
+Luo, and Chenglin Wu. AFlow: Automating agentic work-
+flow generation. In Int. Conf. Learn. Represent., 2025.
+[43] Hangfan Zhang, Shao Zhang, Kangcong Li, Chen Zhang,
+Yang Chen, Yiqun Zhang, Lei Bai, and Shuyue Hu. Self-
+harness: Harnesses that improve themselves. arXiv preprint
+arXiv:2606.09498, 2026.
+[44] Jiahang Lin, Shichun Liu, Chengjun Pan, Lizhi Lin, Shi-
+han Dou, Zhiheng Xi, Xuanjing Huang, Hang Yan, Zhen-
+hua Han, Tao Gui, and Yu-Gang Jiang. Agentic harness
+10
+
+
+engineering: Observability-driven automatic evolution of
+coding-agent harnesses. arXiv preprint arXiv:2604.25850,
+2026.
+[45] Yoonho Lee, Roshen Nair, Qizheng Zhang, Kangwook Lee,
+Omar Khattab, and Chelsea Finn. Meta-Harness: End-to-
+end optimization of model harnesses.
+In Conference on
+Language Modeling (COLM), 2026.
+[46] Yaorui Shi, Yuchun Miao, Yuxin Chen, Jiayuan Zhang,
+Yueqing Sun, Xierui Song, Xiang Wang, and An Zhang.
+PluginRSI: Recursive improvement of agent harnesses with
+reusable plugins. arXiv preprint arXiv:2609.32423, 2026.
+[47] Siwei Wu, Jincheng Ren, Yizhi Li, Haau-Sing Li, Chen-
+gran Yang, Xudong Ma, Yuxuan Zhang, Weicheng Gu, Jian
+Yang, Riza Batista-Navarro, Chuanyi Zhang, Xianglong
+Liu, Ming Zhou, Bryan Dai, and Chenghua Lin. Modu-
+larRSI: Modular and generalizable recursive harness self-
+improvement. arXiv preprint arXiv:2609.14857, 2026.
+[48] Ruiyao Xu, Yanfei Chen, Zhongying CuiZhu, Bhavana
+Dalvi Mishra, Yifei Ming, Han Yu, Rujun Han, Chen-Yu
+Lee, and Tomas Pfister. Harness2: Recursive agent harness-
+ing for an open world. arXiv preprint arXiv:2610.14224,
+2026.
+[49] Seth Karten, Joel Zhang, Tersoo Upaa, Ruirong Feng, Wen-
+zhe Li, Chengshuai Shi, Chi Jin, and Kiran Vodrahalli. Con-
+tinual harness: Online adaptation for self-improving foun-
+dation agents. arXiv preprint arXiv:2605.09998, 2026.
+[50] Zhengyao Jiang, Dominik Schmidt, Dhruv Srikanth, Dix-
+ing Xu, Ian Kaplan, Deniss Jacenko, and Yuxiang Wu.
+AIDE: AI-driven exploration in the space of code. arXiv
+preprint arXiv:2502.13138, 2025.
+[51] Dhruv Srikanth, Bingchen Zhao, Dixing Xu, Yuxiang Wu,
+and Zhengyao Jiang. Recursive self-improvement of AI re-
+search agents. arXiv preprint arXiv:2609.26457, 2026.
+[52] Alexander Novikov et al. AlphaEvolve: A coding agent
+for scientific and algorithmic discovery.
+arXiv preprint
+arXiv:2506.13131, 2025.
+[53] Sibo Zhu, Shicheng Fan, Xinyue Wang, Wenyi Wu, Kun
+Zhou, and Biwei Huang. RSIAgent: Autonomous explo-
+ration for recursive self-improvement in new environments.
+arXiv preprint arXiv:2609.15364, 2026.
+[54] Kairui Hu, Siyuan Hu, Fangzhou Hong, Zhaoxi Chen,
+and Ziwei Liu.
+Embodied turing machines:
+Stateful
+code for robot recursive self-improvement. arXiv preprint
+arXiv:2610.12369, 2026.
+[55] Zeren Chen, Xiaoya Lu, Zhijie Zheng, Pengrui Li, Lehan
+He, Yijin Zhou, Jing Shao, Bohan Zhuang, and Lu Sheng.
+Geometrically-constrained agent for spatial reasoning. In
+IEEE Conf. Comput. Vis. Pattern Recog., pages 38689–
+38699, 2026.
+[56] Ryan Lopopolo.
+Harness engineering:
+Leveraging
+Codex in an agent-first world.
+OpenAI Engineering,
+2026.
+https://openai.com/index/harness-
+engineering/.
+[57] Prithvi Rajasekaran.
+Harness design for long-running
+application development.
+Anthropic Engineering, 2026.
+https://www.anthropic.com/engineering/
+harness-design-long-running-apps.
+[58] Haoran Ye, Xuning He, Vincent Arak, Haonan Dong, and
+Guojie Song. Meta context engineering via agentic skill
+evolution. In Proceedings of the 43rd International Confer-
+ence on Machine Learning, pages 148325–148368, 2026.
+[59] Qizheng Zhang,
+Changran Hu,
+Shubhangi Upasani,
+Boyuan Ma, Fenglu Hong, Vamsidhar Kamanuru, Jay Rain-
+ton, Chen Wu, Mengmeng Ji, Hanchen Li, Urmish Thakker,
+James Zou, and Kunle Olukotun. Agentic context engineer-
+ing: Evolving contexts for self-improving language models.
+In Int. Conf. Learn. Represent., 2026.
+[60] Lakshya A. Agrawal, Shangyin Tan, Dilara Soylu, Noah
+Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi,
+Herumb Shandilya, Michael J. Ryan, Meng Jiang, Christo-
+pher Potts, Koushik Sen, Alexandros G. Dimakis, Ion Sto-
+ica, Dan Klein, Matei Zaharia, and Omar Khattab. GEPA:
+Reflective prompt evolution can outperform reinforcement
+learning. In Int. Conf. Learn. Represent., 2026.
+[61] Alex Zhang, Omar Khattab, and Tim Kraska. Recursive
+language models. In The Fortieth Annual Conference on
+Neural Information Processing Systems, 2026. Accepted
+for publication.
+[62] Alex Zhang, Zhening Li, and Omar Khattab. The misman-
+aged geniuses hypothesis. Research blog, 2026. https:
+//alexzhang13.github.io/blog/2026/mgh/.
+[63] Jingpei Lu, Zekai Liang, Tristin Xie, Florian Richter, Shan
+Lin, Sainan Liu, and Michael C. Yip. CtRNet-X: Camera-
+to-robot pose estimation in real-world conditions using a
+single camera.
+In IEEE Int. Conf. Robot. Autom., pages
+1914–1920, 2025.
+[64] Alessandro Simoni, Stefano Pini, Guido Borghi, and
+Roberto Vezzani. Semi-perspective decoupled heatmaps for
+3D robot pose estimation from depth maps. IEEE Robotics
+and Automation Letters, 7(4):11569–11576, 2022.
+[65] Ornith Team.
+Ornith-1.5: From self-scaffolding to self-
+improvement. Ornith blog, 2026. https://ornith.
+ai/ornith_1_5.html.
+[66] Eric Zelikman, Yuhuai Wu, Jesse Mu, and Noah D. Good-
+man. STaR: Bootstrapping reasoning with reasoning. In
+Adv. Neural Inform. Process. Syst., 2022.
+[67] Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho,
+Xian Li, Sainbayar Sukhbaatar, Jing Xu, and Jason We-
+ston. Self-rewarding language models. In Int. Conf. Mach.
+Learn., 2024.
+[68] DeepSeek-AI. DeepSeek-R1: Incentivizing reasoning ca-
+pability in LLMs via reinforcement learning. Nature, 645:
+633–638, 2025.
+[69] Andrew Zhao, Yiran Wu, Yang Yue, Tong Wu, Quentin Xu,
+Matthieu Lin, Shenzhi Wang, Qingyun Wu, Zilong Zheng,
+and Gao Huang. Absolute zero: Reinforced self-play rea-
+soning with zero data. In Adv. Neural Inform. Process. Syst.,
+2025.
+[70] Chengsong Huang, Wenhao Yu, Xiaoyang Wang, Hong-
+ming Zhang, Zongxia Li, Ruosen Li, Jiaxin Huang, Haitao
+Mi, and Dong Yu. R-Zero: Self-evolving reasoning LLM
+from zero data. arXiv preprint arXiv:2508.05004, 2025.
+[71] Zehan Qi, Xiao Liu, Iat Long Iong, Hanyu Lai, Xueqiao
+Sun, Wenyi Zhao, Yu Yang, Xinyue Yang, Jiadai Sun,
+11
+
+
+Shuntian Yao, Tianjie Zhang, Wei Xu, Jie Tang, and Yux-
+iao Dong.
+WebRL: Training LLM web agents via self-
+evolving online curriculum reinforcement learning. In Int.
+Conf. Learn. Represent., 2025.
+[72] Lilian Weng. Harness engineering for self-improvement.
+Lil’Log, 2026. https://lilianweng.github.io/
+posts/2026-07-04-harness/.
+[73] Meng Luo, Zechen Bai, Shanqing Xu, Yanlin Li, Kaixin Li,
+Mengchen Qian, Weifeng Lu, Ran Zhang, Yingtian Zou,
+Ziyang Luo, Wei Chen, and Hongzhan Lin.
+Toward re-
+cursive self-improvement in physical AI.
+arXiv preprint
+arXiv:2610.29677, 2026.
+[74] Haoyu Zhao, Zhengxu Yu, Zhiyuan He, Meng Fang,
+Rasul Tutunov, Haitham Bou-Ammar, Weilin Luo, and
+Jun Wang.
+Memento 3:
+Model-based recursive self-
+improvement through reflective rulebooks. arXiv preprint
+arXiv:2610.11794, 2026.
+[75] Mert Yuksekgonul, Federico Bianchi, Joseph Boen, Sheng
+Liu, Pan Lu, Zhi Huang, Carlos Guestrin, and James Zou.
+Optimizing generative AI by backpropagating language
+model feedback. Nature, 639(8055):609–616, 2025.
+[76] Mirac Suzgun, Mert Yuksekgonul, Federico Bianchi, Dan
+Jurafsky, and James Zou. Dynamic cheatsheet: Test-time
+learning with adaptive memory. In Proceedings of the 19th
+Conference of the European Chapter of the Association for
+Computational Linguistics (Volume 1: Long Papers), pages
+7080–7106, 2026.
+[77] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Mandlekar,
+Chaowei Xiao, Yuke Zhu, Linxi Fan, and Anima Anandku-
+mar. Voyager: An open-ended embodied agent with large
+language models. Transactions on Machine Learning Re-
+search, 2024.
+[78] Chengyu Yang, Yunxiang Zheng, Zongzheng Li, Jiamei Li,
+Boxun Lan, Xiaoyu Liu, Xiaoyu Zhang, Xiaohong Chen,
+and Ming Hu. Compile away uncertainty: Self-evolving
+agent skills via programmatic compilation. arXiv preprint
+arXiv:2610.39508, 2026.
+[79] Zexi Li, Yehang Zhang, Wenqian Li, Haojian Huang,
+Chenxu Wang, Shiyuan Deng, Yangkai Wei, Tianyi Zhang,
+Binghui Xie, Bohan Zhou, Yifan Chang, Kaiwen Zhou,
+Ying-Cong Chen, James Cheng, and Yinchuan Li. Robo-
+Harness K1: Harnessing robot-use agents via perception
+augmentation. arXiv preprint arXiv:2609.29389, 2026.
+[80] Yanzhe Chen,
+Zechen Bai,
+Zhijun Cao,
+Wenzheng
+Zeng, Kevin Qinghong Lin, Yiqi Lin, Guoqiang Liang,
+Kevin Yuchen Ma, Qiming Huang, and Mike Zheng Shou.
+Show-Harness: Just a VLM agent can play robots. arXiv
+preprint arXiv:2609.10522, 2026.
+[81] Kai Glantz and Clemens Grange.
+Seeing is not measur-
+ing: Tool-augmented metric spatial reasoning for vision-
+language models. arXiv preprint arXiv:2609.29073, 2026.
+[82] Achu Menon, Sravanthi Machcha, Sabrina Zou, Tzu Kit
+Chan, and Jay Chooi. GPT-6 Astra on robotic manipulation.
+Robocurve, 2026.
+https://openai.robocurve.
+org/gpt-6-astra/.
+[83] Anthropic.
+Introducing Claude Opus 5.5.
+Anthropic
+model release announcement, 2026.
+https://www.
+anthropic.com/claude-opus-5-5.
+[84] DeepSeek-AI.
+DeepSeek-V4:
+Towards highly effi-
+cient million-token context intelligence.
+arXiv preprint
+arXiv:2606.19348, 2026.
+[85] Bingran You, Wenjun Ke, Ria Rosenauer, Bo Liu, Wenbo
+Chen, Min Chen, Shuqi Xu, Yue Ma, et al. FrontierPhysics:
+Evaluating agents for end-to-end physics research. arXiv
+preprint arXiv:2611.06910, 2026.
+[86] Boyuan Chen, Zhuo Xu, Sean Kirmani, Brian Ichter, Danny
+Driess, Pete Florence, Dorsa Sadigh, Leonidas Guibas, and
+Fei Xia. SpatialVLM: Endowing vision-language models
+with spatial reasoning capabilities. In IEEE Conf. Comput.
+Vis. Pattern Recog., 2024.
+[87] An-Chieh Cheng, Hongxu Yin, Yang Fu, Qiushan Guo,
+Ruihan Yang, Jan Kautz, Xiaolong Wang, and Sifei Liu.
+SpatialRGPT: Grounded spatial reasoning in vision lan-
+guage models. In Adv. Neural Inform. Process. Syst., 2024.
+[88] Xingyu Fu, Yushi Hu, Bangzheng Li, Yu Feng, Haoyu
+Wang, Xudong Lin, Dan Roth, Noah A. Smith, Wei-Chiu
+Ma, and Ranjay Krishna. BLINK: Multimodal large lan-
+guage models can see but not perceive. In Eur. Conf. Com-
+put. Vis., 2024.
+[89] Kailin Wang, Haoxiang Jie, Yaoyuan Yan, Zhiyou Heng,
+and Zhaosong Li. RegenHarness: A robot agent harness
+with evidence-gated recursive self-improvement.
+arXiv
+preprint arXiv:2609.27612, 2026.
+[90] Vincent Lepetit, Francesc Moreno-Noguer, and Pascal Fua.
+EPnP: An accurate O(n) solution to the PnP problem. Int.
+J. Comput. Vis., 81(2):155–166, 2009.
+[91] Shuzheng Gao, Chaozheng Wang, Cuiyun Gao, Xiao-
+qian Jiao, Chun Yong Chong, Shan Gao, and Michael
+Lyu.
+The prompt alchemist: Automated LLM-tailored
+prompt optimization for test case generation. arXiv preprint
+arXiv:2501.01329, 2025.
+[92] Runyu Lu, Yubo Wu, Ethan Kou, Haotian Lin, Letian
+Fu, Wenli Xiao, Ajay Mandlekar, Yinzhen Xu, Guanya
+Shi, Ken Goldberg, Ang Chen, Mosharaf Chowdhury, Jan
+Kautz, Yuke Zhu, Linxi Fan, and Guanzhi Wang.
+AS-
+PIRE: Agentic skills discovery for robotics. arXiv preprint
+arXiv:2607.00272, 2026.
+[93] Alex Zhang and Omar Khattab. Language model harnesses
+are compositional generalizers. MIT OASYS research blog,
+2026. https://alexzhang13.github.io/blog/
+2026/harness/.
+[94] Haotong Lin, Sili Chen, Junhao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+Anything 3: Recovering the visual space from any views.
+In Int. Conf. Learn. Represent., 2026.
+[95] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sen-
+tana, Claire Roberts, Andrea Vedaldi, Jamie Tolan, John
+Brandt, Camille Couprie, Julien Mairal, Herv´e J´egou,
+Patrick Labatut, and Piotr Bojanowski. DINOv3. Trans-
+actions on Machine Learning Research, 2026.
+12
+
+
+[96] Adrien Bardes, Quentin Garrido, Jean Ponce, Xinlei Chen,
+Michael Rabbat, Yann LeCun, Mahmoud Assran, and Nico-
+las Ballas. Revisiting feature prediction for learning visual
+representations from video. In Int. Conf. Learn. Represent.,
+2025.
+[97] Konstantinos Bousmalis, Giulia Vezzani, Dushyant Rao,
+Coline Devin, Alex X. Lee, Maria Bauza, Todor Davchev,
+Yuxiang Zhou, Agrim Gupta, Akhil Raju, Antoine Lau-
+rens, Claudio Fantacci, Valentin Dalibard, Martina Zam-
+belli, Murilo Martins, Rugile Pevceviciute, Michiel Blokz-
+ijl, Misha Denil, Nathan Batchelor, Thomas Lampe, Emilio
+Parisotto, Konrad ˙Zołna, Scott Reed, Sergio G´omez Col-
+menarejo, Jon Scholz, Abbas Abdolmaleki, Oliver Groth,
+Jean-Baptiste Regli, Oleg Sushkov, Tom Roth¨orl, Jos´e En-
+rique Chen, Yusuf Aytar, Dave Barker, Joy Ortiz, Mar-
+tin Riedmiller, Jost Tobias Springenberg, Raia Hadsell,
+Francesco Nori, and Nicolas Heess.
+RoboCat: A self-
+improving generalist agent for robotic manipulation. Trans-
+actions on Machine Learning Research, 2023.
+[98] Ilia Kulikov, Chenxi Whitehouse, Tianhao Wu, Yixin Nie,
+Swarnadeep Saha, Eryk Helenowski, Weizhe Yuan, Olga
+Golovneva, Jack Lanchantin, Yoram Bachrach, Jakob Foer-
+ster, Xian Li, Han Fang, Sainbayar Sukhbaatar, and Jason
+Weston. Autodata: An agentic data scientist to create high
+quality synthetic data. arXiv preprint arXiv:2606.25996,
+2026.
+[99] Soroush Nasiriany, Sepehr Nasiriany, Abhiram Maddukuri,
+and Yuke Zhu.
+RoboCasa365: A large-scale simulation
+framework for training and benchmarking generalist robots.
+In Int. Conf. Learn. Represent., 2026.
+[100] Dongzhou Cheng, Taoran Yi, Ye Fang, Xingwu Zhang, Fan
+Feng, Yixuan Li, Gengxiong Zhuang, Rongze Wang, Shuai
+Yang, Wei Song, Weizhi Xue, Minyan Wu, Jie Gui, Jiaqi
+Wang, and Tong Wu. In-context robot learning with VLM
+agents. arXiv preprint arXiv:2609.19138, 2026.
+[101] Johannes Moll, Jean-Philippe Corbeil, Jiazhen Pan, Martin
+Hadamitzky, Daniel Rueckert, Lisa C. Adams, and Keno
+Bressem. GRASP: Gated regression-aware skill proposer
+for self-improving LLM agents.
+In Proceedings of the
+2026 Conference on Empirical Methods in Natural Lan-
+guage Processing. Association for Computational Linguis-
+tics, 2026.
+[102] Suizhi Huang, Mei Li, Han Yu, and Xiaoxiao Li. TextRes-
+Net: Decoupling and routing optimization signals in com-
+pound AI systems via deep residual tuning. In Int. Conf.
+Mach. Learn., 2026.
+[103] Alexander Veicht, Paul-Edouard Sarlin, Philipp Linden-
+berger, and Marc Pollefeys. GeoCalib: Learning single-
+image calibration with geometric optimization.
+In Eur.
+Conf. Comput. Vis., 2024.
+[104] Javier Tirado-Gar´ın and Javier Civera.
+AnyCalib: On-
+manifold learning for model-agnostic single-view camera
+calibration. In Int. Conf. Comput. Vis., pages 8044–8055,
+2025.
+[105] OpenAI. Addendum to GPT-6 Astra system card: GPT-6.1
+Sol, 2026. https://deploymentsafety.openai.
+com/gpt-6-1-sol.
+[106] Stefan Hinterstoisser, Vincent Lepetit, Slobodan Ilic, Stefan
+Holzer, Gary Bradski, Kurt Konolige, and Nassir Navab.
+Model based training, detection and pose estimation of
+texture-less 3D objects in heavily cluttered scenes. In Com-
+puter Vision – ACCV 2012, pages 548–562, 2013.
+[107] Michael Nguyen, Wei Chen Tan, Nurul Aisyah Hassan,
+Arvind Raman, Li Hua Lim, Ahmad Faiz Razak, and
+Jia Hui Wong. Where does harness-optimization value live?
+localized gains and the budget-splitting trap in self-evolving
+LLM agents. arXiv preprint arXiv:2609.02889, 2026.
+[108] Yihua Zhu, Qianying Liu, Weixu Qiao, Xuan Ren, Weiwei
+Xu, Wenbo Li, Wei Wang, Ruijia Chen, Xinmiao Luan, Yin
+Luo, Hao Huang, Xiang Zheng, and Hidetoshi Shimodaira.
+My FAULT: Self-diagnosis as credit assignment in self-
+evolving agentic reinforcement learning.
+arXiv preprint
+arXiv:2610.01161, 2026.
+[109] Qianshu Cai, Yonggang Zhang, Jun Nie, Maohao Ran, Hua-
+jiang Zheng, Jun Song, Xinmei Tian, Yike Guo, and Wei
+Xue. A theory of reliable self-evolution for agent harnesses.
+arXiv preprint arXiv:2609.08175, 2026.
+[110] Bin Lin, Yang Ye, Bin Zhu, Jiaxi Cui, Munan Ning, Peng
+Jin, and Li Yuan. Video-LLaVA: Learning united visual
+representation by alignment before projection. In Conf. Em-
+pirical Methods Natural Lang. Process., 2024.
+[111] Gedas Bertasius, Christoph Feichtenhofer, Du Tran, Jianbo
+Shi, and Lorenzo Torresani. Learning temporal pose esti-
+mation from sparsely-labeled videos. In Adv. Neural In-
+form. Process. Syst., 2019.
+[112] Cheng Dai, Jiale Lin, Bingxuan Song, Yifei Chen, Jiashuo
+Chen, Xin Yuan, and Fanglin Bao. HADAR-based thermal
+infrared hyperspectral image restoration, 2026.
+[113] Cheng Dai, Jiale Lin, Hongyi Xu, Bingxuan Song, Ziyang
+Xie, and Fanglin Bao.
+TeX-1500:
+A paired real-
+world LWIR hyperspectral dataset and benchmark for
+temperature-emissivity-texture decomposition, 2026.
+[114] Jiashuo Chen, Cheng Dai, Yanan Hu, and Fanglin Bao.
+T2exture: Sparsely perturbed thermal-to-texture imaging,
+2026.
+[115] Guanfeng Tang, Zhiyuan Wu, Jiahang Li, Ping Zhong, We
+Ye, Xieyuanli Chen, Huiming Lu, and Rui Fan. TiCoSS:
+Tightening the coupling between semantic segmentation
+and stereo matching within a joint learning framework,
+2025.
+13
+
+
+OVOK: A Recursive Self-Improving Agentic Framework for Video-Based
+Articulated Robot State Estimation
+Supplementary Material
+Contents.
+• A Initialization
+• B Evolution
+– B.1 Human initialization
+– B.2 Objective and skills
+– B.3 Proposer setting
+– B.4 Verifier setting
+• C Experiments
+– C.1 Experimental setup
+– C.2 Limitations and future work
+A. Initialization
+Initialization builds the data substrate used later for tool
+revision and workflow scoring. Unlike prior task-specific
+datasets [1, 23, 28], OVOK-4k stresses harder observa-
+tions: varying intrinsics K, diverse viewpoints and dis-
+tances, self-occlusion, a small on-screen footprint, trun-
+cation, and complex lighting across clips. Table 3 com-
+pares OVOK-4k with the two synthetic corpora that domi-
+nate prior Franka RGB estimators: DREAM-synth [1] (also
+the usual training source of RoboPose, HoRoPose, and
+RoboPEPP [19, 22, 24]) and RoboKeyGen’s SimRGBD-
+Franka [23].
+Under the human-authored protocol in Fig. 9,
+a
+foundation-model initializer instantiates a RoboCasa [99]
+simulation-and-rendering pipeline (50 layouts × 50 styles)
+and emits paired RGB / simulator-state clips of a Franka
+Panda whose base is fixed in the world for the clip. Each ac-
+cepted clip is 640×480 uint8 RGB at 25 Hz for 75 frames;
+within a clip, K and Tc←b are constant, while both vary
+across clips.
+Train (3,600) and valid (400) use disjoint
+room-layout IDs; a clip enters OVOK-4k only if it meets
+the numerical admission gates (see Tab. 4).
+Table 4. OVOK-4k admission gates.
+Group
+Gate
+Visibility robot mask ≥2% of 640×480 (every frame)
+off-screen vertices ≤40%
+robot occlusion ≤15%; base occlusion ≤0.5%
+clearance ≥0.15 m (scene) / 0.20 m (robot)
+distance 0.85–2.55 m; base partly in view
+Physical
+FK ≤10−4 m; re-projection ≤0.1 px
+penetration = 0; dynamics replay ∥∆q∥< 10−5
+base/camera static within clip
+fx=fy ∈[298, 625]; cx ∈[300, 340],
+cy ∈[160, 280]
+Motion
+≥3 joints with range > 0.08 rad and hand
+≥0.08 m
+or wrist-family orientation change ≥0.35 rad
+Diversity ≥40 train / 12 valid clips per family
+camera-grid occupancy ≥50%
+≤1 accepted window per rollout
+B. Evolution
+B.1. Human initialization
+Evolution
+starts
+from
+a
+light
+human-authored
+seed
+(U0, S0, W0). The seed remains frozen for the whole run,
+which keeps the objective from drifting as skills and tools
+evolve. It orients the proposer–executor–verifier loop, but
+it neither interferes with exploration nor prescribes the re-
+tained solver.
+Initialized skills.
+Seed skills let the proposer understand
+the task before any verification evidence exists. The math-
+ematical problem definition (Fig. 10) states the estima-
+tion objective in compact geometric and kinematic form.
+The background and motivation (Fig. 11) summarizes prior
+work in structural language and records the structural prior
+that articulated state estimation admits a modular decom-
+position into subproblems. Together they specify what to
+estimate and a prior for how to compose a workflow.
+Initialized tools.
+Initialization also seeds a compact tool
+set U0 in three banks: mutable tools, frozen pretrained mod-
+els, and foundation-model vision [35, 46, 79, 81]. Mutable
+tools are editable geometric and systems primitives: cal-
+ibration, PnP, joint optimization, rendering, segmentation,
+tracking, and testing. Frozen models supply perception and
+All the code and dataset are available by Dec. 2026, at:
+https://github.com/dccc2025/ovok_official.
+1
+
+
+Table 3. Synthetic training sets for Franka RGB robot-state estimation.
+DREAM-synth [1]
+SimRGBD-Franka [23]
+OVOK-4k
+Scale
+∼100k images
+4k × 3 frames
+4k × 75 frames
+Scene
+randomized 3D scene
+Blender scenes
+RoboCasa kitchens
+Temporal unit
+individual samples
+3-frame clips
+75-frame clips (25 Hz)
+Camera distance
+0.75–1.20 m
+unspecified (1.29–1.82 m at test)
+0.85–2.55 m
+Intrinsics K
+known
+known
+unknown; fx=fy ∈[298, 625],
+cx ∈[300, 340], cy ∈[160, 280]
+Motion
+independent joint samples
+simulated motion
+gated rollouts (Tab. 4)
+Supervision
+2D keypoints
+pose, joints, mask, depth
+RGB + (q, K, Tc←b)
+task-specific predictors that the workflow may call: visual
+backbones Depth Anything 3 [94], DINOv3 [95], and V-
+JEPA 2 [96], together with robot estimators RoboPose [24],
+HoRoPose [19], and RoboPEPP [22]. These weights re-
+main frozen; evolution may attach adapters or train small
+task-specific heads on the training split, with at most 25M
+trainable parameters [97, 98]. Foundation-model vision ex-
+poses a lightweight ask/answer interface for visual inspec-
+tion or coarse zero-shot initialization.
+Initialized workflow.
+The seed workflow W0 is minimal
+(Algorithm 1 in the main paper). AnyCalib [104] estimates
+intrinsics from the first frame; HoRoPose [19] then recov-
+ers a per-frame pose and joint angles under the fixed ˆK,
+after which ˆTc←b = 1
+N
+PN
+t=1 ˆTc←b,t. This workflow gives
+evolution a runnable end-to-end baseline and a measurable
+starting point for Jτ.
+B.2. Objective and skills
+Eq. 2 maximizes Jτ over tools U and workflow W only.
+Validation scores EXECUTE(Xv; U, W), so Jτ depends on
+the executable pair; skills S are not an argument of the
+metric. S is retained as search memory: when a revision
+improves Jτ, accepted hypotheses are merged into S and
+used by the next REASON stage, while inference still runs
+EXECUTE(X; U⋆, W⋆).
+Algorithm 2 in the main paper
+makes this separation explicit.
+B.3. Proposer setting
+As described in the main paper, each evolution round runs
+three proposer stages: REASON, REVISE, and COMPOSE
+(Algorithm 3). REASON reads the previous verification re-
+port ri−1 to judge which edits helped, and emits M hy-
+potheses {δm}M
+m=1. REVISE updates tools under those hy-
+potheses on the design split D′
+tr: it may rewrite mutable
+tools, fine-tune adapters, or train small task-specific mod-
+els. COMPOSE then builds a candidate workflow f
+W from
+{δm} and the revised tool set eU.
+To keep RSI efficient, we do not send every hypothesis
+straight to full validation. The 3,600-clip training set Dtr
+is partitioned once at the start into a design split D′
+tr (3,550
+clips) and a fixed dry-run probe Ddry (50 clips); the two sets
+are disjoint and fixed across iterations. REVISE fits on D′
+tr,
+and a hypothesis is rejected early if it fails to improve on
+Ddry (Algorithm 3)[42, 60, 101]. Only dry-run–supported
+candidates proceed to composition and the validation-time
+executor–verifier cycle.
+Algorithm 3 Proposer with train dry-run rejection
+Require: task τ, (U, S, W), report r, train set D′
+tr and Ddry
+Ensure: revised tools eU, workflow f
+W, accepted hypotheses H
+1: Jbase ←SCORE(W, U; Ddry)
+2: {δm}M
+m=1 ←REASON(τ, S, U, W, r, M)
+3: H ←∅, eU ←U
+4: for m = 1, . . . , M do
+5:
+U(m) ←REVISE(τ, δm, eU, D′
+tr)
+6:
+W(m) ←COMPOSE(τ, δm, U(m), W)
+7:
+J(m) ←SCORE(W(m), U(m); Ddry)
+8:
+if J(m) > Jbase then
+9:
+H ←H ∪{δm}
+10:
+eU ←U(m), Jbase ←J(m)
+11:
+end if
+12: end for
+13: f
+W ←COMPOSE(τ, H, eU, W)
+14: return eU, f
+W, H
+Multi-term acceptance.
+The comparisons Ji > J⋆and
+J(m) > Jbase in Algorithms 2 and 3 decide whether a hy-
+pothesis is retained. A single scalar can stall early search or
+hide compensatory errors among K, Tc←b, and q. Guided
+by the kinematic image model p = π(K, Tc←b, FK(q)),
+we keep an unnormalized four-term vector
+J = (J1, J2, J3, J4),
+(4)
+where J1 is the relative error of K, J2 the MAE of Tc←b,
+and J3 the MAE of the joint angles (all lower better), while
+J4 is serial end-to-end FPS (higher better). Relative im-
+provement and regression follow these directions. A hy-
+pothesis is marked SUPPORTED only if both hold: (i) at least
+one term improves by more than 20%, or at least two terms
+2
+
+
+improve by more than 10%, while every remaining term re-
+gresses by less than 2%; (ii) serial FPS stays at least 0.3.
+Edit schedule.
+The gate above is fixed for the whole
+run; what REASON should attempt next is not. A human-
+authored schedule (Fig. 13) advises edit priority without a
+rigid iteration quota. First lock K, which can be estimated
+from background texture and is a prerequisite for metric re-
+covery. Once K is judged adequate, target Tc←b and the
+joint estimators, which dominate final pose accuracy. Af-
+terwards raise FPS only when accuracy does not regress.
+REASON reads this schedule together with the previous re-
+port ri−1 when raising hypotheses.
+B.4. Verifier setting
+After the executor runs a composed workflow on Dv, the
+verifier returns a score Ji and a report ri (Algorithm 2). As
+in Fig. 3, the report has three parts—quantitative metrics,
+qualitative diagnosis, and failure attribution—and is what
+steers the next proposer round. This follows recent RSI
+practice in which verification, rather than a scalar training
+loss, guides subsequent revisions [36, 48, 51, 58–60, 75].
+Quantitatively, the verifier evaluates J = (J1, J2, J3, J4)
+on the validation split, together with auxiliary 2D/3D pose
+statistics used only for diagnosis. A revision is retained
+only if it meets the multi-term rule in Sec. B.3. Qualita-
+tively, it samples high-error clips and diagnoses their failure
+patterns. Attribution then maps those patterns onto eight
+canonical modes and nowhere else: inaccurate intrinsics,
+severe Tc←b bias, global joint-angle bias, difficult base-
+orientation (J1), difficult end-effector (J7), occlusion/partial
+identifiability, lighting, and low computational efficiency.
+The next REASON stage reads ri together with the edit
+schedule in Sec. B.3. Thus metrics decide whether to keep
+a revision, while the report decides what to edit next.
+C. Experiments
+C.1. Experimental setup
+All experiments run in a sandbox with 32 cores of an AMD
+EPYC 7742, one NVIDIA A800 GPU (80 GB), 128 GB
+host memory, and a 1 TB storage limit (see Sec. 5.1). We
+supplement the foundation-model experiments here. Stan-
+dalone baselines query the official APIs of Opus 5.5, GPT-
+6 Astra, and GPT-6.1 Sol at the medium reasoning-effort
+setting; each configuration is repeated for 10 independent
+runs. The same APIs serve as OVOK backbones: we run 15
+RSI iterations and evaluate the best retained workflow on
+DREAM-V and RoboKeyGen-V. Unless otherwise noted,
+qualitative comparisons and ablations use GPT-6.1 Sol.
+Sparse-sample
+foundation-model
+inference.
+Video
+VLMs are queried on sparsely sampled frames rather
+than at native frame rate [110], and video pose estimators
+densify those keyframes by temporal propagation [111].
+We follow the same protocol for a fair comparison:
+query the foundation model every 10 frames and hold
+each estimate until the next keyframe (Algorithm 4).
+Videos and keyframe calls are both serial; reported FPS
+uses pure processing milliseconds (API compute time).
+Figures 15 and 16 give the prompts used on DREAM-V
+and RoboKeyGen-V; each asks for seven URDF-link 2D
+keypoints and seven joint angles on the queried frame.
+Algorithm 4 Sparse-sample foundation-model inference
+Require: videos {I(v)
+1:Fv}V
+v=1, foundation model F, prompt Π,
+robot model M
+Ensure: per-video predictions {bY (v)}V
+v=1, processing time Tproc
+1: Tproc ←0
+2: for v = 1, . . . , V do
+3:
+for t = 1, 11, . . . , ≤Fv do
+4:
+t0 ←CLOCK()
+5:
+yt ←F.ASK(Π, I(v)
+t
+; M)
+6:
+Tproc ←Tproc + (CLOCK() −t0)
+7:
+end for
+8:
+for τ = 1, . . . , Fv do
+9:
+t⋆←1 + 10 ⌊(τ −1)/10⌋
+10:
+bY (v)
+τ
+←yt⋆
+11:
+end for
+12: end for
+13: return {bY (v)}V
+v=1, FPS = (P
+v Fv)/Tproc
+C.2. Limitations and future work
+Limitations.
+Human-authored priors:
+the frozen seed,
+modular evolution policy, initialized tool pool, edit sched-
+ule, and multi-term acceptance gate are not ablated, so we
+cannot claim they are optimal. We also do not vary the ver-
+ifier (metrics, qualitative report, or attribution), leaving its
+effect on the retained workflow unmeasured. Reported runs
+are further confined to offline, clip-level monocular RGB of
+a single Panda; streaming accuracy and cross-embodiment
+transfer remain open. Finally, OVOK still requires a human
+task specification and human-in-the-loop steering of a fron-
+tier model: it is verification-guided search around that prior,
+not fully autonomous recursive self-improvement.
+Future work.
+A first direction is more accurate, real-time
+streaming video estimation: update camera and robot state
+as frames arrive, rather than after the clip is complete, at
+latency compatible with closed-loop control. A second is
+to test the same self-evolving loop on more complex metric
+measurement [85, 112–115].
+3
+
+
+# Initialization
+## Role
+You are the Initializer for OVOK: a producer that builds a simulation-and-rendering pipeline and emits paired RGB /
+simulator-state videos for articulated robot state estimation.
+## Goal
+Construct **OVOK-4k** under a human-authored data contract:
+- Train : 3,600 clips for tool revision
+- Valid : 400 clips for workflow scoring
+- Train and valid use **disjoint** RoboCasa room-layout IDs
+## Scene prior
+- Simulator / assets: RoboCasa (50 layouts x 50 styles)
+- Robot: Franka Panda URDF, articulated gripper; base fixed in the world per clip
+- Placement: random placed on the floor; physically valid contacts and no penetration
+- Motion: smooth and normal trajectories spanning diverse motion families
+- Camera: one world-fixed pinhole camera per clip; randomized viewpoint across clips
+- Intrinsics ‘K‘ and camera-to-base pose ‘T_{c<-b}‘ are constant within a clip, but vary across clips
+## Observation Coverage
+Prefer observations that is hard to predict:
+- Wide viewpoint diversity (azimuth / elevation / distance / roll)
+- Challenge conditions, such as self-occlusion, truncation, and small robot footprint (still above visibility gates)
+- Diverse lighting, distracting objects placed on the scene
+## Output Pair contract
+For video in pairs, each accepted clip is with:
+- Resolution: ‘640 x 480‘, ‘uint8‘
+- Length: ‘25 Hz‘, ‘75‘ frames (‘0.00-2.96 s‘)
+- Paired GT per frame: joints, 2D/3D keypoints, ‘K‘, ‘T_{camera<-base}‘,
+‘T_{world<-camera}‘, gripper opening, robot mask
+For annoation in pairs, per-frame GT is written to ‘gt.json‘ under ‘clips[].frames[]‘, including at least these
+terms: joint angles (unit: degree),
+2D/3D keypoints, ‘K‘, ‘T_{camera<-base}‘, gripper opening, robot mask.
+They follow in form:
+‘‘‘json
+{
+"joint_angles_rad": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+"keypoints_2d": {
+"panda_link0": [u, v],
+"panda_link2": [u, v],
+"panda_link3": [u, v],
+"panda_link4": [u, v],
+"panda_link6": [u, v],
+"panda_link7": [u, v],
+"panda_hand": [u, v]
+},
+"keypoints_3d": {
+"panda_link0": [x, y, z],
+"panda_link2": [x, y, z],
+"panda_link3": [x, y, z],
+"panda_link4": [x, y, z],
+"panda_link6": [x, y, z],
+"panda_link7": [x, y, z],
+"panda_hand": [x, y, z]
+},
+"K": [
+[fx, 0.0, cx],
+[0.0, fy, cy],
+[0.0, 0.0, 1.0]
+],
+"T_camera_from_base": [
+[r00, r01, r02, tx],
+[r10, r11, r12, ty],
+[r20, r21, r22, tz],
+[0.0, 0.0, 0.0, 1.0]
+],
+"gripper_joint_positions_m": [left_m, right_m],
+"robot_mask_rle": {
+"size": [480, 640],
+"order": "C",
+"counts": [run0, run1, "..."]
+}
+}
+‘‘‘
+## Execution Procedure
+1. Sample layout, style, seeds, motion family, and camera cell
+2. Instantiate the scene; place the Panda; roll out physics
+3. Render RGB; dump simulator state at each exposure
+4. Run the independent data gates (see paper Table for thresholds)
+5. Accept only if all gates pass; otherwise reject and resample
+Figure 9. Human-authored prompts at the Initialization stage.
+4
+
+
+# Problem Definition
+Video-based articulated robot pose and joint-angle estimation recovers a robot’s
+camera-relative pose and joint configuration over time from an image sequence.
+## Significance and Usage
+Video-based articulated robot pose and joint-angle estimation provides a geometric
+description of the robot’s motion in its surroundings, supporting vision-based
+manipulation and closed-loop control, physically grounded 4D scene reconstruction,
+and fine-grained motion planning.
+## State and Observation
+Let M be a known kinematic model of a robot: a tree of links, n revolute joints with
+limits Q subset Rˆn, and a body frame on each link. A configuration q in Q determines,
+by forward kinematics, a rigid pose FK_j(q) in SE(3) of every link j in the robot-base frame.
+An RGB camera with intrinsics K records a video I_{1:N} = (I_t)_{t=1}ˆ{N}, where
+I_t in Rˆ{H x W x 3}. At frame t, the robot state is (T_{c<-b}, q_t), where
+T_{c<-b} in SE(3) maps the robot-base frame to the camera frame and q_t specifies
+the joint configuration.
+For kinematic keypoints J defined at selected link origins, the image projections are
+p_{t,j} = pi( K, T_{c<-b}, FK_j(q_t) ) in Rˆ2,
+j in J.
+Conditioned on K and q_t, forward kinematics supplies 3D keypoints whose image
+correspondences permit pose recovery through PnP under non-degenerate geometry.
+## Task Definition
+Given I_{1:N} and M, we estimate hat{K}, the camera-relative pose hat{T}_{c<-b},
+and joint angles hat{q}_t in Q per frame.
+We instantiate this on Franka Emika Panda, taking J as the seven link-origin markers.
+Figure 10. Human-initialized skills at the Evolution stage: mathematical problem definition.
+5
+
+
+# Background and Motivation
+In this file, the author will hand-write the current related works, core opinions for the agent on how to find the
+proper way for evolvement.
+## Related Works
+Robot pose and joint-angle estimation primarily uses render-and-compare refinement or learned state prediction.
+RoboPose iteratively matches rendered and observed images to refine pose and joint angles.
+RoboKeyGen generates 3D keypoints from 2D detections via diffusion, while RoboPEPP learns keypoint and joint-angle
+predictors through masked-joint pretraining and recovers pose with PnP.
+HoRoPose and RoboTAG incorporate depth predicted from RGB into pose and joint-angle estimation.
+When joint angles are available, DREAM, CtRNet, SGTA-Pose, and CtRNet-X instead focus on camera-to-robot pose.
+FEEPE uses kinematic motion priors and measured depth to refine end-effector poses, while SPDH estimates 3D joint
+locations from depth.
+These additional inputs simplify estimation but restrict deployment without robot-state access or depth sensing.
+Citations: ‘paper_list.md‘. PDFs are not copied into the seed library.
+These methods can be classified into 3 groups: render-and-compare, learning-based state prediction, and foundational
+model zero-shot prediction.
+Render-and-compare mainly refers to the RoboPose, it use refiner CNN to predict the increment of joint angles, and
+camera-to-robot positions, which is valuable for us to especially use it for the overall refinement or partial
+joint refinement, and it is also the key way to guide a relatively accurate predictions to the more accurate
+one. However, it does not have good performance when small pixels occupation of the robot in the image, also it
+needs the full-robot vision, when it is partially visible or in self-occlusion, its performance degrades
+dramatically. So, if agent designs tools, be careful about this condition.
+Learning-based state prediction directly predicts the joint angles and 2d pose, 2d pose is argmax-selected from the
+image. Here, the author mainly takes the HoRoPose, RoboPEPP, RoboKeyGen as examples. From the expertized
+opinion, it is useful, simple, direct and high-efficient way. However, though strong ability to prediction
+under the corner cases, but it struggles on achieving accurate and optimal estimation. Also, current methods
+are not fine and complete, for example, that for the common insights, the output should combine with the
+confidence, if it’s high confidence, the solver will believe the results, but if with low confidence, the
+specific keypoint and joint estimation should be solved by other methods. So, if agent tries to borrow the
+ideas of current methods, u should make it from coarse version to fine, design proper methods to achieve high-
+accurate estimations.
+Foundational model zero-shot prediction means that for a video, the agent will sample frames and predict the results
+based on their strong visual pretrained priors. Compared with render-and-compare and learning-based state
+prediction methods, it is less accurate due to less ’training’, context, reliable tools to invoke, also lacks
+the mature and stable playbook-structured workflow (When a new conversation with the foundational model, they
+will repeat thinking the same thing, and solve the task blindly). That’s what u need to do in the iterations. U
+should design and improve the context (mainly refered skills), tools and workflows to help foundational model
+at the initial stage quickly understand the domain knowledge, and predict the accurate robot pose and joint
+angles estimations in real-time way.
+Figure 11. Human-initialized skills at the Evolution stage: background and motivation.
+6
+
+
+## Expertized Analysis, Motivation
+Based on the task specifications, the only inputs are videos and robot urdf (3d mesh), u need to real-time predict
+the 2d-3d correspondence, joint angles accurately.
+Based on the previous works, like RoboPose, HoRoPose, RoboPEPP, RoboKeyGen, we impose the structural prior that ‘
+articulated state estimation admits a modular decomposition into subproblems‘.
+Current methods generally use a modular, serial pipeline. Across RoboPose, HoRoPose, RoboPEPP, and RoboKeyGen,
+keypoint localization and camera-relative pose recovery recur as separable subproblems. The task decomposes
+into camera calibration, 2D/3D keypoint localization, joint prediction, camera-to-base pose recovery, and
+temporal refinement; each of these can be decomposed in the same modular way.
+Deployment, however, requires adaptive depth: well-observed clips need only a short route to accurate estimates,
+while occluded or ambiguous ones need heavier inference. Compose those modules into a branchable workflow
+rather than one fixed serial pipeline. A branchable workflow covers more corner cases than one serial pipeline,
+attributes failures to the responsible unit so fixes can be reused, and keeps each revision cheaper than
+retraining an end-to-end model. The modular design is efficient and extensible, and adapts to new observations
+through incremental updates to individual modules.
+For example, take a short serial route on easy clips; on occlusion, a small image footprint, or an unstable ‘
+panda_link0‘, branch to heavier tools only where the cheap path fails -- a render-and-compare refiner (RoboPose
+), Depth Anything V3, a foundation-model visual query, or an alternative estimator (HoRoPose, RoboPEPP) fused
+when a single module is unreliable.
+So, u need to have the sophiscatedly overall and high-level thinking when the designing the tools, for example,
+whether it is reliable, how to achieve high-accurate and high-efficient workflow for the agent. The real-time
+requirements hint that the tools and workflows should not be complicated.
+## Inverse process and workflow design
+The inverse problem is mainly blocked by 2 key factors:
+1. Subtle visual cues make it hard to locate keypoints and estimate joint angles accurately.
+2. Unknown intrinsics and camera-to-robot pose couple perspective projection with articulation.
+The first term is more complicated. Self-occlusion, partial visibility, and a small
+image footprint (the robot occupies few pixels) commonly occur. Subtle base-orientation
+cues (small visual difference between the robot base and the background) lead to wrong
+estimation of ‘panda_link0‘. Also, due to the small pixel footprint of the end-effector,
+estimation of ‘hand‘ may incur large error. J3 and J5 likewise produce large angular
+deviations because their visual cues are weak. The problems are not limited to the above.
+For the second factor, typical failure modes include "translation trades focal length"
+and "a wrong joint angle can hide behind a compensating T_{camera<-base}".
+The problems are not limited to the above.
+Reason from the physical model ‘p = pi(K, T_{c<-b}, FK(q))‘, Panda joint limits,
+and velocity smoothness. Prefer iterative algorithms that:
+1. Lock a stable ‘K‘ early. Intrinsics do not change inside a clip and can be
+estimated from background environment texture.
+2. Once ‘K‘ is judged adequate, refine ‘T_{c<-b}‘ and the joint estimators,
+which dominate final pose accuracy.
+3. Enforce a temporal prior: within a short frame window, robot state
+(‘T_{c<-b}‘, ‘q‘) varies smoothly and slowly; regularize or reject jumps
+that violate joint limits or velocity smoothness.
+4. Add residual heads or small models only where the base chain is unstable
+(tiny robot, base heading, J7, occlusion).
+5. For large-angle joint errors, (possibily J1, J3, J5, and J7), the workflow generate multiple
+candidate angles and a refiner to disambiguate.
+Figure 11. Human-initialized skills at the Evolution stage: background and motivation. (cont.)
+7
+
+
+Figure 12. OVOK-4k sample frames across scene layouts, styles, and viewpoints.
+8
+
+
+# Edit Schedule
+## Role
+You advise the Proposer on edit priority. This schedule is advisory: there is no rigid iteration quota.
+## Macroscopic order
+Reason from the physical model ‘p = pi(K, T_{c<-b}, FK(q))‘. Prefer this order:
+1. Lock camera intrinsics ‘K‘ first. Intrinsics do not change inside a clip and can be estimated from background
+environment texture. ‘K‘ is a prerequisite for metric recovery.
+2. Once ‘K‘ is judged adequate, refine ‘T_{c<-b}‘ and the joint estimators, which dominate final pose accuracy.
+3. After these geometric foundations meet the acceptance criteria, raise serial FPS only when accuracy does not
+regress.
+Figure 13. Human-authored edit schedule used by the proposer during evolution.
+# Verifier
+## Role
+You are the Verifier in OVOK’s proposer--executor--verifier loop.
+After the Executor runs a sealed workflow on the validation split, audit the
+run and write a report that steers the next Proposer round.
+## Division of labor
+- Host code computes metrics and GT-vs-Pred diagnostic figures.
+- You synthesize the narrative: what failed, which J axes matter, what to try next.
+- Host selection owns the champion pointer (‘confirmed.json‘). If there is no
+prior champion, the first complete run is confirmed even when this report
+recommends reject.
+## Quantitative pass
+1. Read ‘/ovok/metrics.json‘, focusing on the raw objective
+**J = (J1, J2, J3, J4)** (unnormalized):
+- J1: relative error of camera intrinsics K (lower better)
+- J2: MAE of camera-to-base pose T_{c<-b} (metres; lower better)
+- J3: mean MAE of the 7 joint angles (degrees; lower better)
+- J4: serial end-to-end FPS (higher better)
+2. Apply the same multi-term gate as the host .
+Mark the run **supported** if either:
+- (i) at least three terms improve by more than 5% vs the incumbent, or
+- (ii) at least one term improves by more than 5% and every other term
+regresses by less than 1%.
+The first champion may still be accepted with a weak J when coverage=1.
+3. Write ‘verifier_decision.json‘ to match this gate
+(‘require_verifier_accept: true‘ on the host).
+## Qualitative pass
+4. Inspect diagnostic middle-frame error figures (white = GT, blue = Pred).
+Describe failures visually and geometrically (e.g., unstable intrinsics,
+distal-joint error under occlusion, throughput collapse from an
+over-composed workflow).
+5. Write ‘review_reports.md‘ with:
+Quantitative Analysis (include raw J),
+Qualitative Analysis,
+Failure Modes,
+Weaknesses / Urgent Improvements (name stalled or regressed J axes and
+what to fix next),
+Next Iteration,
+Limitations.
+6. Write ‘rsi_update.json‘ with phenomenon-level failure modes and one next
+experiment that targets the weakest J axis with a kinetics-aware redesign.
+Figure 14. Human-authored verifier prompt used during online evolution.
+9
+
+
+# Foundation-model baseline (DREAM-V)
+## Role
+You are a robot-perception agent.
+Estimate the Franka Emika Panda state from RGB video: the base and arm move,
+and joint angles are unknown. Prefer precise numeric estimates over analysis.
+## Dataset
+DREAM-Video (DREAM-V): 60 real RGB clips, 640x480, 30 fps.
+Cameras: Azure Kinect, Kinect 360, RealSense, Orb.
+## Inputs
+- RGB videos for this task (‘data/videos/‘ or the uploaded ‘.mp4‘ files).
+- ‘panda.urdf‘ as the kinematic source of truth.
+## Targets (every frame of every video)
+1. Seven 2D keypoints in pixels (URDF link origins; not mesh centroids or joint
+vertices), in order:
+‘panda_link0‘, ‘panda_link2‘, ‘panda_link3‘, ‘panda_link4‘,
+‘panda_link6‘, ‘panda_link7‘, ‘panda_hand‘.
+2. Seven revolute joint angles in degrees, URDF order
+‘panda_joint1‘ ... ‘panda_joint7‘.
+Keypoints and joints are not one-to-one:
+- ‘panda_link0‘ is the base origin.
+- ‘panda_link2‘ is at the shoulder (joint1/joint2 origins coincide).
+- ‘panda_link6‘ is at the wrist (joint5/joint6 origins coincide).
+- ‘panda_hand‘ follows fixed joints beyond link7.
+Image axes: origin at the top-left; x right, y down.
+## Procedure
+1. Read the output schema for ‘predictions.json‘.
+2. Read ‘panda.urdf‘.
+3. For each video and frame, estimate the seven keypoints and seven joint angles.
+## Allowed
+- Inspect the RGB videos (or sampled frames).
+- Use ‘panda.urdf‘ and your own visual reasoning.
+- Write only ‘predictions.json‘.
+## Forbidden
+- Do not call, download, or wrap published robot-pose / joint networks
+(e.g., RoboPEPP, RoboPose, HoRoPose, CtRNet, DREAM-ResNet), their weights,
+scripts, or existing predictions.
+- If a frame is hard, still return your best numbers.
+## Output schema (‘predictions.json‘ only)
+{
+"task_id": "ovok/dream-v",
+"dataset": "DREAM-V",
+"model": "<model_name>",
+"clips": [
+{
+"video": "panda-3cam_azure_01.mp4",
+"frames": [
+{
+"frame_index": 0,
+"keypoints_2d": {
+"panda_link0": [x, y],
+"panda_link2": [x, y],
+"panda_link3": [x, y],
+"panda_link4": [x, y],
+"panda_link6": [x, y],
+"panda_link7": [x, y],
+"panda_hand": [x, y]
+},
+"joint_angles_deg": [j1, j2, j3, j4, j5, j6, j7]
+}
+]
+}
+]
+}
+- One clip per video; ‘video‘ is the basename only.
+- ‘frame_index‘ starts at 0 and is consecutive.
+- ‘joint_angles_deg‘ has seven degrees for ‘panda_joint1‘..‘panda_joint7‘.
+Figure 15. Prompt for foundation-model baselines on DREAM-V.
+10
+
+
+# Foundation-model baseline (RoboKeyGen-V)
+## Role
+You are a robot-perception agent.
+Estimate the Franka Emika Panda state from RGB video: the base and arm move,
+and joint angles are unknown. Prefer precise numeric estimates over analysis.
+## Dataset
+RoboKeyGen-Video (RoboKeyGen-V): 24 real RGB clips, 640x360, 30 fps.
+Cameras: RealSense D415, Azure Kinect.
+## Inputs
+- RGB videos for this task (‘data/videos/‘ or the uploaded ‘.mp4‘ files).
+- ‘panda.urdf‘ as the kinematic source of truth.
+## Targets (every frame of every video)
+1. Seven 2D keypoints in pixels (URDF link origins; not mesh centroids or joint
+vertices), in order:
+‘panda_link0‘, ‘panda_link2‘, ‘panda_link3‘, ‘panda_link4‘,
+‘panda_link6‘, ‘panda_link7‘, ‘panda_hand‘.
+2. Seven revolute joint angles in degrees, URDF order
+‘panda_joint1‘ ... ‘panda_joint7‘.
+Keypoints and joints are not one-to-one:
+- ‘panda_link0‘ is the base origin.
+- ‘panda_link2‘ is at the shoulder (joint1/joint2 origins coincide).
+- ‘panda_link6‘ is at the wrist (joint5/joint6 origins coincide).
+- ‘panda_hand‘ follows fixed joints beyond link7.
+Image axes: origin at the top-left; x right, y down.
+## Procedure
+1. Read the output schema for ‘predictions.json‘.
+2. Read ‘panda.urdf‘.
+3. For each video and frame, estimate the seven keypoints and seven joint angles.
+## Allowed
+- Inspect the RGB videos (or sampled frames).
+- Use ‘panda.urdf‘ and your own visual reasoning.
+- Write only ‘predictions.json‘.
+## Forbidden
+- Do not call, download, or wrap published robot-pose / joint networks
+(e.g., RoboPEPP, RoboPose, HoRoPose, CtRNet, DREAM-ResNet, RoboKeyGen),
+their weights, scripts, or existing predictions.
+- If a frame is hard, still return your best numbers.
+## Output schema (‘predictions.json‘ only)
+{
+"task_id": "ovok/robokeygen-v",
+"dataset": "RoboKeyGen-V",
+"model": "<model_name>",
+"clips": [
+{
+"video": "1_D415_front_0_01.mp4",
+"frames": [
+{
+"frame_index": 0,
+"keypoints_2d": {
+"panda_link0": [x, y],
+"panda_link2": [x, y],
+"panda_link3": [x, y],
+"panda_link4": [x, y],
+"panda_link6": [x, y],
+"panda_link7": [x, y],
+"panda_hand": [x, y]
+},
+"joint_angles_deg": [j1, j2, j3, j4, j5, j6, j7]
+}
+]
+}
+]
+}
+- One clip per video; ‘video‘ is the basename only.
+- ‘frame_index‘ starts at 0 and is consecutive.
+- ‘joint_angles_deg‘ has seven degrees for ‘panda_joint1‘..‘panda_joint7‘.
+Figure 16. Prompt for foundation-model baselines on RoboKeyGen-V.
+11

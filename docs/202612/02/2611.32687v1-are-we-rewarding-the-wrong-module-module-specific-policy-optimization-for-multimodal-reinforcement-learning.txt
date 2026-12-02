@@ -1,0 +1,3060 @@
+Are We Rewarding the Wrong Module?
+Module-Specific Policy Optimization for Multimodal Reinforcement Learning
+HuiSeong Cho*
+Jun Yeong Park*
+Yu Rang Park†
+Yonsei University, Seoul, Korea
+2026311565@yonsei.ac.kr pjk000011@naver.com yurangpark@yuhs.ac
+Abstract
+Reinforcement learning with verifiable rewards (RLVR)
+based on Group Relative Policy Optimization (GRPO)
+has been widely adopted to enhance the multimodal rea-
+soning of multimodal large language models (MLLMs).
+However, existing methods share a common limitation of
+Module-Level Credit Entanglement, in which the vision en-
+coder, projector, and LLM modules are jointly optimized
+using the same advantage signals even when perceptual
+correctness and final-answer correctness differ.
+To ad-
+dress this limitation, we propose Module-Specific Policy
+Optimization (MSPO), a framework that separates per-
+ceptual and outcome-based learning signals across model
+modules.
+Specifically, MSPO uses responses to percep-
+tion checklists comprising auxiliary questions about visual
+information to derive an advantage for training the vi-
+sion encoder. From these responses, MSPO computes the
+Confidence-aware Perception Reward (CaPR), using a per-
+ception sign obtained by thresholding checklist accuracy to
+determine reward direction and posterior confidence from a
+Beta distribution over latent perception accuracy to scale
+reward magnitude.
+We then derive the vision advantage
+through group-relative normalization of CaPR and scale it
+using main-task success rates. This advantage guides up-
+dates to the vision encoder, while the projector and LLM
+retain outcome-based GRPO updates.
+Extensive experi-
+ments on seven mathematical and general reasoning bench-
+marks demonstrate that MSPO outperforms existing RL-
+tuned models on average at both the 3B and 7B scales.
+1. Introduction
+Multimodal reasoning is a fundamental capability of mul-
+timodal large language models (MLLMs) for addressing
+complex vision-language tasks, such as geometric problem
+solving and chart interpretation [9, 13, 30, 35, 38]. Re-
+cently, to enhance the multimodal reasoning capabilities
+*Equal contribution. Author ordering determined by coin flip.
+†Corresponding author.
+Figure 1. Top: Module-Level Credit Entanglement in GRPO can
+penalize correct perception or reinforce faulty perception through
+shared outcome-based advantages. Our MSPO assigns perception-
+based advantages to the vision encoder while retaining outcome-
+based advantages for the projector and LLM. Bottom: Rollout dis-
+tributions on the Geo3K validation set (perception/answer; O: cor-
+rect, X: incorrect). Compared with GRPO, MSPO reduces overall
+conflicts (X/O and O/X) and X/X cases while increasing O/O.
+of MLLMs, reinforcement learning with verifiable rewards
+(RLVR) [43] methods based on Group Relative Policy Op-
+timization (GRPO) [28] have been widely adopted.
+However, conventional RLVR frameworks [17, 18, 28,
+39] derive advantages from final-answer correctness, with-
+out identifying whether errors originate in visual percep-
+tion or logical reasoning.
+To overcome this limitation,
+PEARL [41] introduces a perception checklist to evaluate
+perceptual correctness and uses the resulting perceptual re-
+wards to optimize an auxiliary perception objective and
+guide reasoning updates. MoCA [31] evaluates visual de-
+scriptions with a text-only reasoner to distinguish percep-
+1
+arXiv:2611.32687v1  [cs.CV]  24 Nov 2026
+
+
+tual from reasoning errors and assign differentiated advan-
+tages to perception and reasoning tokens.
+Despite these advances in response- or token-level credit
+assignment, existing RLVR frameworks do not explicitly
+separate learning signals for the vision encoder, projector,
+and LLM modules. Even when perception and reasoning
+tokens receive different advantages, the associated gradi-
+ents can still update the same model modules. When these
+modules are jointly optimized, applying the same advantage
+across modules entangles their credit assignment without
+explicitly accounting for their respective contributions to
+the outcome, a phenomenon we term Module-Level Credit
+Entanglement. As shown in Fig. 1 (Top), the vision encoder
+may provide sufficient visual information, yet still receive
+negative credit when the LLM produces an incorrect answer
+due to a reasoning error. Conversely, faulty perception can
+receive positive credit when the final answer is correct.
+To address this limitation, we propose Module-Specific
+Policy Optimization (MSPO), which assigns learning sig-
+nals according to each module’s role. MSPO first uses sepa-
+rately generated checklist responses to assess visual percep-
+tion without relying on final-answer correctness. To capture
+perceptual correctness and uncertainty in checklist assess-
+ments, we introduce the Confidence-aware Perception Re-
+ward (CaPR), whose direction is determined by a perception
+sign obtained by thresholding checklist accuracy. Posterior
+confidence scales CaPR’s magnitude based on how strongly
+a Beta posterior over latent perception accuracy supports
+either side of the threshold. We then derive the Vision Ad-
+vantage through group-relative normalization of CaPR and
+apply it exclusively to the vision encoder, so that perceptual
+correctness guides its learning. Meanwhile, the projector
+and LLM retain outcome-based GRPO updates. As shown
+in Fig. 1 (Bottom), MSPO reduces perception–answer con-
+flicts and responses with both incorrect perception and in-
+correct answers while increasing responses with both cor-
+rect perception and correct answers compared with GRPO.
+By aligning optimization with each module’s role, MSPO
+alleviates Module-Level Credit Entanglement and outper-
+forms existing RL-tuned models on average across seven
+mathematical and general reasoning benchmarks at both the
+3B and 7B scales.
+Our key contributions are summarized as follows:
+1. Defining Module-Level Credit Entanglement. We are
+the first to define Module-Level Credit Entanglement, a
+limitation in multimodal RL arising from shared advan-
+tage signals across distinct modules.
+2. Introducing
+Module-Specific
+Policy
+Optimization
+(MSPO). We propose MSPO, a novel framework ad-
+dressing Module-Level Credit Entanglement by guiding
+the vision encoder module with advantages from the
+CaPR while retaining outcome-based GRPO updates for
+the projector and LLM modules.
+3. Superior Performance across Benchmarks and Model
+Scales. MSPO outperforms existing RL-tuned models
+on average across seven mathematical and general rea-
+soning benchmarks at both the 3B and 7B scales.
+2. Related work
+2.1. Multimodal large language models
+Multimodal large language models (MLLMs) have made
+remarkable progress in various vision-language tasks, in-
+cluding visual question answering (VQA) and complex rea-
+soning [2, 6, 12, 15, 29, 34]. MLLMs commonly connect
+a pretrained vision encoder to an LLM through a learn-
+able projector, using alignment training and instruction tun-
+ing [3, 14, 15, 45]. The vision encoder extracts visual fea-
+tures, the projector maps them into the LLM’s input space,
+and the LLM uses these representations for reasoning and
+response generation. Building on this architecture, LLaVA-
+1.5 [16], LLaVA-OneVision [12], Qwen-VL [1–3, 33], and
+InternVL [4, 34, 46] further advance multimodal capabili-
+ties by scaling up training data and increasing its diversity.
+2.2. Multimodal large language model reasoning
+With the advancement of MLLMs, recent studies have
+drawn inspiration from progress in LLM reasoning and
+adopted GRPO-based reinforcement learning to enhance
+multimodal reasoning capabilities.
+MM-Eureka [22] ap-
+plies rule-based reinforcement learning to multimodal
+mathematical reasoning, while R1-VL [42] introduces
+dense step-wise reasoning rewards.
+PAPO [36] and
+VPPO [10] compare model predictions under original and
+perturbed visual inputs to shape learning signals, and AT-
+RL [11] uses cross-modal connectivity to concentrate credit
+on tokens associated with visual evidence.
+To explic-
+itly assess perceptual correctness, Perception-R1 [37] in-
+troduces rewards based on consistency with visual anno-
+tations, while PEARL [41] evaluates task-relevant percep-
+tion through checklists. MoCA [31] distinguishes percep-
+tual failures from reasoning failures and assigns differen-
+tiated credit to the corresponding stages. However, these
+approaches do not explicitly decouple credit assignment
+across modules. MSPO addresses this module-level credit
+entanglement by assigning module-specific advantages.
+3. Preliminary
+3.1. Group Relative Policy Optimization (GRPO)
+Group Relative Policy Optimization (GRPO) [28] is widely
+used in RLVR. Building on Proximal Policy Optimization
+(PPO) [26], it estimates advantages through within-group
+reward comparisons without learning a separate value func-
+tion. Given a query q, a group of G responses {oi}G
+i=1 is
+sampled from the old policy πθold. The i-th response oi
+2
+
+
+(1) Response groups
+(2) Module-specific advantages
+(3) Optimization
+Image + question
+Find x.
+60°
+x°
+Model-generated responses
+Checklist responses
+Checklist
+Right angle?
+Yes
+Angle label?
+60°
+Language responses
+Think
+Answer
+ 
+Checklist accuracy
+Group comparison
+Sign gate
++
++
+Maintain
++
++
+Maintain
+Blocked
+−
+−
+Maintain
+0
+A nh
+A
+=
+ 
+nh
+=
+u(1 −u)
+Main-task responses
+o 
+1
+Think ...
+30°
+o 
+2
+Think ...
+60°
+o 
+3
+Think ...
+30°
+Outcome rewards
+1
+-1
+1
+Outcome-based GRPO
++0.68
+−1.35
++0.68
+A 
+Vision
+encoder
+Projector
+LLM
+J
+=
+J
++
+J
+ 
+MSPO
+M
+V
+Policy Update
+A 
+V
+A i
+⋮
+⋮
++
+−
+
+h =1
+100%
++0.76
+80%
++0.16
+60%
+h 
+=H
+40%
+-0.86
+S = PQ
+ 
+V
+-0.49
+CaPR
+R 
+1
+x = 30°
+
+
+Group normalization
+)
+(
+λ
+°
+Final Vision Advantage
+V,gate
+Anh
+V,gate
+V
+p
+= Pr(φ > τ),
+Q = |2p
+−1| 
+*
+*
+0.58
+R 
+2
+R 
+3
+Perception sign
+V
+Posterior Confidence: h=2
+h=2
+h=3
+Sign
+Reversing
+M
+−
+−
+Normalized sign
+=
+=
+=
+−
+ 
+AM
+0
+Sign gate:
+Better Visual Feature
+Responses
+φn2 s  =4, K =5~Beta(5,2)  
+n2
+n
+Backprop
+Backprop
+⋮
+⋮
+⋮
+⋮
+⋮
+S nh
+V
+⋮
+⋮
+Positive Sign P=1
+Negative Sign P=-1
+Q   = 0.16
+n2
+p*
+Figure 2. The framework of MSPO. (1) The model separately generates checklist and main-task responses. (2) The Confidence-aware
+Perception Reward (CaPR) combines the Perception Sign with posterior confidence. Group normalization, sign gating, and main-task
+success-rate modulation produce the vision advantage, while final-answer rewards yield the outcome-based GRPO advantage. (3) These
+advantages guide updates to the vision encoder and the projector and LLM, respectively, in a single optimization step.
+receives an outcome-level reward Ri, which is normalized
+within the group to obtain the advantage:
+ˆAi = Ri −mean
+ {Rk}G
+k=1
+
+std ({Rk}G
+k=1)
+.
+(1)
+The policy is updated by maximizing the following clipped
+objective:
+JGRPO(θ) = Eq∼D,{oi}G
+i=1∼πθold (·|q)
+"
+1
+G
+G
+X
+i=1
+1
+|oi|
+|oi|
+X
+t=1
+
+min
+
+ρi,t ˆAi, clip(ρi,t, 1 −ϵclip, 1 + ϵclip) ˆAi
+
+−βDKL(πθ∥πref)
+#
+(2)
+where ρi,t(θ) =
+πθ(oi,t|q,oi,<t)
+πθold(oi,t|q,oi,<t) denotes the probability
+ratio, and β controls the strength of the KL penalty.
+4. Method
+4.1. Overview
+Fig. 2 illustrates the overall framework of Module-Specific
+Policy Optimization (MSPO), which addresses Module-
+Level Credit Entanglement through module-specific advan-
+tage signals. We first construct perception checklists cov-
+ering task-relevant facts directly observable in each im-
+age. During training, the model separately generates re-
+sponses to the original task questions and each checklist
+question. We derive the Confidence-aware Perception Re-
+ward (CaPR) from checklist correctness and posterior con-
+fidence and use it to construct the Vision Advantage. We
+then adjust the magnitude of the vision advantage accord-
+ing to the success rate of the corresponding main-task roll-
+out group. The outcome-based advantage is computed from
+final-answer correctness using standard GRPO. Finally, we
+update the vision encoder module with the vision advan-
+tage and the projector and LLM modules with the outcome-
+based advantage in a single optimization step.
+4.2. Perception checklist construction
+We use perception checklists [41] consisting of auxiliary
+question–answer pairs about visual information in the orig-
+inal problem, such as “What length is marked on AB?”
+paired with “10”. For problem n, we denote its checklist as
+Cn = {(cnj, bnj)}Kn
+j=1, where cnj is a checklist question,
+bnj is its ground-truth answer, and Kn is the number of
+questions. However, existing checklists contain questions
+that ask about information unrelated to solving the origi-
+nal problem, are answerable from the textual input alone
+without inspecting the image [7, 44], or require additional
+calculations. To prevent such questions from confounding
+the assessment of visual perception, we instruct GPT-5.6
+Luna [23] to exclude them during checklist construction.
+More details are provided in supplementary Sec. B.3.
+4.3. Confidence-aware Perception Reward (CaPR)
+In this section, we introduce Confidence-aware Perception
+Reward (CaPR), a module-specific reward for the vision en-
+coder module. CaPR combines perception sign and pos-
+terior confidence.
+The perception sign is determined by
+checklist correctness, while posterior confidence calibrates
+the reward magnitude to attenuate signals from uncertain
+perceptual assessments without changing the sign.
+Perception sign. We determine the perception sign from
+checklist correctness, independently of the main-task out-
+3
+
+
+come. For problem n, the model generates H responses
+to each question in the checklist Cn defined in Sec. 4.2.
+The h-th responses to the Kn questions collectively form
+a checklist trial. We compare each predicted answer in this
+trial with the corresponding ground-truth answer bnj and set
+cok
+nhj = 1 if the answer is correct and 0 otherwise. The total
+number of correct answers is snh = PKn
+j=1 cok
+nhj. We then
+compute the checklist accuracy ˆpnh and the perception sign
+Pnh as:
+ˆpnh = snh
+Kn
+,
+Pnh =
+(
++1,
+ˆpnh > τ,
+−1,
+otherwise,
+(3)
+where τ is the perception threshold.
+Posterior confidence. Although the perception sign dis-
+tinguishes checklist success from failure, it does not reflect
+how strongly the observed answers support either side of the
+threshold. Using empirical checklist accuracy directly as
+the reward magnitude may overlook differences in the num-
+ber of checklist questions and weaken negative rewards as
+checklist accuracy decreases. We therefore introduce pos-
+terior confidence to quantify the strength of the available
+evidence. Let ϕnh denote the latent probability of correctly
+answering a checklist question. Assuming conditionally in-
+dependent Bernoulli outcomes with a shared success proba-
+bility ϕnh and a uniform Beta(1, 1) prior, the posterior dis-
+tribution and confidence score are formulated as follows:
+ϕnh | snh, Kn ∼Beta(snh + 1, Kn −snh + 1) ,
+p∗
+nh = Pr(ϕnh > τ | snh, Kn) ,
+Qnh = |2p∗
+nh −1| ,
+(4)
+where p∗
+nh denotes the posterior probability that the latent
+perception accuracy exceeds τ, and Qnh ∈[0, 1] measures
+how strongly the posterior favors one side of the threshold.
+We combine the perception sign Pnh and posterior confi-
+dence Qnh to construct a signed perception reward:
+SV
+nh = PnhQnh.
+(5)
+A detailed theoretical analysis of posterior confidence is
+provided in supplementary Sec. D.
+4.4. Module-specific advantages
+We construct two advantage signals to align optimization
+with each module’s role. For the vision encoder module, we
+derive the Vision Advantage, AV , from the CaPR rewards
+in Sec. 4.3. The projector and LLM modules share the orig-
+inal outcome-based GRPO advantage, AM, computed from
+final-answer rewards.
+Vision advantage.
+We derive the vision advantage from
+CaPR SV
+nh in Eq. (5) across the H checklist trials for each
+problem n.
+For visual reward normalization, we apply
+the group-relative normalization in Eq. (1) using the group
+mean µV
+n and sample standard deviation σV
+n . This normal-
+ization can assign a negative advantage to a trial with a pos-
+itive perception sign, or a positive advantage to a trial with
+a negative perception sign. To ensure that nonzero advan-
+tages agree with the perception sign, we apply a sign gate
+that sets conflicting advantages to zero:
+eAV
+nh = SV
+nh −µV
+n
+σVn + ϵ ,
+AV,gate
+nh
+=
+( eAV
+nh,
+Pnh eAV
+nh ≥0,
+0,
+otherwise.
+(6)
+where ϵ > 0 is a small constant for numerical stability.
+We further apply outcome weighting to modulate AV,gate
+nh
+according to main-task performance.
+We assign larger
+weights to problems whose main-task rollout groups con-
+tain more balanced proportions of correct and incorrect re-
+sponses, where correct answers are attainable but inconsis-
+tent. For each problem n, let un ∈[0, 1] denote the fraction
+of correct final answers among its G main-task responses.
+We use the nonnegative weight
+p
+un(1 −un), which at-
+tains its maximum of 0.5 at un = 0.5 and vanishes when all
+responses are correct or incorrect. The final vision advan-
+tage is computed as:
+AV
+nh = AV,gate
+nh
+· λV
+p
+un(1 −un),
+(7)
+where λV ≥0 controls the overall scale of the vision advan-
+tage. This outcome weighting scales vision updates across
+problems without reversing the sign of AV,gate
+nh
+.
+Outcome-based advantage. Meanwhile, the projector and
+LLM modules retain the original outcome-based GRPO ad-
+vantage. For each problem n, the model generates G main-
+task responses, whose final answers are evaluated against
+the ground truth to obtain verifiable outcome rewards. We
+normalize these rewards within each problem group follow-
+ing Eq. (1) to compute the advantage AM.
+4.5. MSPO objective
+Let θ = (θV , θP , θL) denote the trainable parameters of the
+vision encoder, projector, and LLM modules, respectively.
+We construct a main-task objective JM and a vision objec-
+tive JV following Eq. (2). These objectives are evaluated
+on main-task responses and separately generated checklist
+responses, respectively. For the vision objective, the same
+advantage AV
+nh is assigned to all tokens in each of the Kn
+checklist responses comprising trial h.
+We maximize the following module-specific objective:
+JMSPO(θ) = JM
+ sg(θV ), θP , θL; AM
++ JV
+ θV , sg(θP ), sg(θL); AV 
+,
+(8)
+where sg(·) stops gradients to the indicated parameters. The
+vision objective therefore updates only the vision encoder,
+while the main-task objective updates only the projector
+and LLM modules. The module-specific gradients are com-
+bined and applied in a single optimization step.
+4
+
+
+Table 1. Main results on mathematical and general reasoning benchmarks (Avg: mean over all seven benchmarks). We compare
+MSPO with existing RL-tuned baselines and report accuracy (%). The best performance is in bold and the second-best is underlined.
+Mathematical Reasoning
+General Reasoning
+Model
+Geo3K
+WeMath
+MathVista
+MathVerse
+MathVision
+MMMU-Pro
+EMMA
+Avg
+Backbone: Qwen2.5-VL-3B-Instruct
+Base model
+27.12
+51.84
+55.80
+29.44
+18.98
+28.38
+23.74
+33.61
+GRPO [28] arXiv 2024
+30.78
+54.83
+56.60
+32.18
+20.69
+27.28
+24.03
+35.20
+DAPO [39] NeurIPS 2025
+28.62
+53.97
+58.90
+31.52
+19.57
+28.93
+25.04
+35.22
+MM-Eureka [22] arXiv 2025
+27.79
+53.74
+57.70
+30.30
+18.62
+28.50
+23.71
+34.34
+VPPO [10] ICLR 2026
+29.78
+55.06
+57.40
+32.74
+20.16
+28.96
+23.57
+35.38
+PAPO [36] ICLR 2026
+30.45
+55.00
+58.10
+31.90
+19.93
+29.08
+24.03
+35.50
+Perception-R1 [37] ICLR 2026
+29.78
+53.56
+57.00
+31.32
+19.47
+28.61
+23.64
+34.77
+MSPO (Ours)
+31.11
+57.30
+60.80
+33.55
+21.78
+30.40
+25.50
+37.21
+Backbone: Qwen2.5-VL-7B-Instruct
+Base model
+38.94
+60.80
+63.60
+39.01
+23.72
+35.84
+24.57
+40.93
+GRPO [28] arXiv 2024
+41.10
+60.06
+67.00
+41.12
+23.65
+36.42
+24.53
+41.98
+DAPO [39] NeurIPS 2025
+39.93
+60.57
+67.30
+40.25
+24.08
+36.27
+25.32
+41.96
+MM-Eureka [22] arXiv 2025
+38.77
+59.25
+63.20
+40.30
+22.96
+37.17
+24.89
+40.93
+VPPO [10] ICLR 2026
+40.77
+60.86
+66.50
+41.40
+23.78
+36.13
+24.61
+42.01
+PAPO [36] ICLR 2026
+37.60
+64.14
+63.50
+38.35
+22.93
+35.90
+25.00
+41.06
+Perception-R1 [37] ICLR 2026
+39.77
+60.92
+63.60
+39.80
+23.06
+37.20
+24.53
+41.27
+MSPO (Ours)
+42.26
+62.76
+68.80
+42.97
+26.45
+38.87
+26.11
+44.03
+5. Experiments
+5.1. Experimental setup
+Datasets: We train our model on the official training split
+of Geometry3K (Geo3K) [20]. For evaluation, we use five
+mathematical reasoning benchmarks, including the Geo3K
+test set, WeMath [24], MathVista [21], MathVerse [44], and
+MathVision [32]. We further evaluate general reasoning on
+the Vision split of MMMU-Pro [40] and on EMMA [7],
+which assess multidisciplinary and cross-modal reasoning,
+respectively. Additionally, we assess general Visual Ques-
+tion Answering (VQA) performance on A-OKVQAMC [27]
+validation and SimpleVQA-EN [5].
+Implementation details:
+We use Qwen2.5-VL-3B/7B-
+Instruct [3] as our backbones. We fine-tune the vision en-
+coder, projector, and LLM using LoRA [8] (rank 64, alpha
+256) and AdamW [19] with a learning rate of 5 × 10−6,
+while keeping all pretrained parameters frozen. We train
+for one epoch with a batch size of 128 problems. During
+training, we sample G = 12 main-task responses per prob-
+lem, each capped at 2,048 tokens, and H = 12 responses
+per checklist question. For MSPO, we set the perception
+threshold τ = 0.7 and vision advantage scale λV = 0.9.
+More details are provided in supplementary Sec. B.2.
+Comparison baselines:
+We compare MSPO against six
+RL-tuned baselines, including GRPO [28], DAPO [39],
+MM-Eureka [22], VPPO [10], PAPO [36], and Perception-
+R1 [37].
+We train all baselines on Geo3K using the
+same backbones and settings as MSPO. PEARL [41] and
+MoCA [31] are omitted as training code is unavailable.
+5.2. Main results
+Tab. 1 presents the main experimental results on the
+Qwen2.5-VL-3B and Qwen2.5-VL-7B backbones. On the
+3B model, MSPO achieves the highest average accuracy of
+37.21%, improving over GRPO by 2.01 percentage points.
+It also outperforms the second-best model, PAPO, by 1.71
+percentage points. When the backbone is scaled from 3B
+to 7B, MSPO maintains its lead with an average accuracy
+of 44.03%. It outperforms the second-best model, VPPO,
+and PAPO by 2.02 and 2.97 percentage points, respectively.
+While baseline rankings vary across benchmarks, MSPO
+ranks first on all seven benchmarks at 3B and six of seven
+at 7B, placing second to PAPO only on WeMath at 7B. Be-
+yond mathematical reasoning, MSPO achieves the highest
+accuracy on MMMU-Pro and EMMA at both scales despite
+being trained exclusively on Geo3K, suggesting its bene-
+fits extend to general reasoning. Overall, these comparisons
+5
+
+
+Table 2. Ablation study of MSPO configurations on seven mathematical and general reasoning benchmarks. We examine objective
+assignment across modules, compare confidence estimates and vision advantage formulations, and ablate individual components.
+Configuration
+Geo3K
+WeMath
+MathVista
+MathVerse MathVision MMMU-Pro
+EMMA
+Avg
+Objective assignment across modules
+Same objectives for all modules
+28.12
+51.49
+54.20
+32.06
+18.65
+29.31
+24.18
+34.00
+Confidence estimation
+Checklist correct-answer rate
+29.12
+56.95
+58.90
+32.23
+21.38
+30.14
+25.11
+36.26
+Vision advantage formulation
+Perception-R1-reward based AV
+30.95
+56.49
+58.50
+33.53
+21.05
+29.08
+24.07
+36.24
+Component ablations
+w/o Posterior Confidence
+29.78
+55.69
+58.40
+33.35
+21.12
+29.34
+24.64
+36.05
+w/o Visual reward normalization
+30.12
+56.21
+59.60
+32.82
+21.25
+29.68
+24.10
+36.25
+w/o Outcome weighting
+29.78
+57.13
+58.90
+32.49
+21.74
+28.96
+25.14
+36.31
+w/o Sign gate
+30.78
+56.90
+59.60
+33.12
+20.95
+29.48
+24.25
+36.44
+MSPO (Ours)
+31.11
+57.30
+60.80
+33.55
+21.78
+30.40
+25.50
+37.21
+Table 3. Ablation study of assigning AV or AM to the projector
+module.
+Vision
+Projector
+LLM
+Avg
+encoder
+AV
+AV
+AM
+35.36
+AV
+AM
+AM
+37.21
+support the effectiveness of guiding the vision encoder with
+perceptual feedback while retaining outcome-based updates
+for the projector and LLM.
+5.3. Ablation study
+All ablation studies of MSPO are conducted using the
+Qwen2.5-VL-3B backbone, with accuracy averaged across
+seven mathematical and general reasoning benchmarks.
+Ablation of MSPO Configurations: Tab. 2 presents abla-
+tion results for MSPO configurations. Applying both the
+checklist and main-task objectives to all modules in a sin-
+gle optimizer step per batch lowers average accuracy. This
+supports assigning the checklist objective to the vision en-
+coder and the main-task objective to the projector and LLM.
+Replacing posterior confidence with the checklist correct-
+answer rate while retaining perception signs reduces perfor-
+mance. Constructing AV from Perception-R1 [37] rewards
+instead of CaPR degrades performance, supporting CaPR’s
+formulation. Details of this comparison are provided in sup-
+plementary Sec. B.4. Removing posterior confidence re-
+tains only the perception sign as the reward, lowering av-
+Table 4. Sensitivity study of MSPO’s perception threshold τ
+and vision advantage scale λV .
+τ
+λV
+Avg
+0.9
+1.0
+36.71
+0.9
+0.9
+36.67
+0.8
+1.0
+36.83
+0.8
+0.9
+36.76
+0.7
+1.0
+37.12
+0.7
+0.9
+37.21
+erage accuracy and highlighting the benefit of confidence-
+based reward scaling. Removing visual reward normaliza-
+tion uses each checklist trial’s CaPR without comparison to
+other trials, reducing average accuracy and highlighting the
+benefit of group-relative comparison. Removing outcome
+weighting degrades performance, supporting modulation of
+vision updates by main-task performance. Removing the
+sign gate lowers average accuracy, supporting alignment of
+advantage signs with perceptual correctness.
+Advantage assignment to the projector module: To de-
+termine which advantage better guides projector optimiza-
+tion, we compare AV and AM with other module assign-
+ments fixed.
+As shown in Tab. 3, assigning AM rather
+than AV improves overall average accuracy from 35.36%
+to 37.21%. This supports sharing the outcome-based advan-
+tage between the projector and LLM, consistent with their
+shared response-generation objective in LLaVA’s visual in-
+struction tuning [15].
+6
+
+
+Table 5. Compatibility with policy optimization methods.
+Method
+Avg
+Native
++ Ours (AV )
+DAPO
+35.22
+36.92
+VPPO
+35.38
+35.93
+PAPO
+35.50
+35.95
+Table 6. Generalization to out-of-domain VQA tasks.
+Model
+A-OKVQAMC SimpleVQA-EN
+Avg
+GRPO
+83.84
+37.91
+60.88
+DAPO
+84.02
+38.10
+61.06
+MSPO (Ours)
+84.37
+38.40
+61.39
+Hyperparameter sensitivity: Tab. 4 presents MSPO’s sen-
+sitivity to the perception threshold τ and vision advan-
+tage scale λV . Among these configurations, τ = 0.7 and
+λV = 0.9 yield the highest average accuracy. Increasing
+τ from 0.7 to 0.8 or 0.9 lowers accuracy, possibly because
+stricter thresholds can assign negative perception signs even
+to trials with mostly correct checklist responses. Further
+sensitivity analysis is provided in supplementary Sec. C.1.
+5.4. Compatibility & generalization
+We examine MSPO’s compatibility with different policy
+optimization methods and evaluate its generalization to out-
+of-domain visual question answering tasks. All experiments
+in this section use the Qwen2.5-VL-3B backbone.
+Compatibility with policy optimization methods: Tab. 5
+evaluates the compatibility of MSPO with DAPO, VPPO,
+and PAPO by comparing their original performance with
+the results obtained using MSPO. We integrate MSPO with
+each method in a plug-and-play manner by updating the
+vision encoder with AV while preserving each method’s
+original optimization objectives for the projector and LLM.
+MSPO improves average accuracy across the seven bench-
+marks for all three methods. These results demonstrate that
+module-specific credit assignment can complement existing
+policy optimization strategies.
+Generalization to VQA (out-of-domain):
+To assess
+MSPO’s generalization beyond mathematical and general
+reasoning benchmarks, we evaluate its performance on
+out-of-domain VQA tasks.
+As shown in Tab. 6, MSPO
+achieves 84.37% accuracy on A-OKVQAMC and 38.40% on
+SimpleVQA-EN, outperforming GRPO and DAPO. These
+results demonstrate that MSPO is also effective on general
+VQA tasks despite being trained exclusively on Geo3K.
+This generalization is consistent with MSPO’s module-
+0
+4
+8
+12
+16
+Training Steps
+6800
+6900
+7000
+7100
+Number of correct checklist responses
+6,867
+7,084
+GRPO
+MSPO
+VPPO
+PAPO
+6,887
+6,909
+Figure 3. Perception correctness during training. Curves show
+the total number of correct checklist responses on the Geo3K val-
+idation set, with 12 responses sampled per question.
+specific design, which uses perceptual feedback to guide
+vision learning toward representations useful across tasks.
+5.5. Perception improvement during training
+To assess whether MSPO improves visual perception along-
+side main-task performance, we evaluate Qwen2.5-VL-3B-
+Instruct models trained with GRPO, PAPO, VPPO, and
+MSPO at successive checkpoints using the same percep-
+tion checklists on the Geo3K validation set. At each check-
+point, we sample 12 responses per checklist question and
+count correct responses independently of final-answer cor-
+rectness. As shown in Fig. 3, MSPO yields more correct
+responses than the baselines from step 8 onward, reaching
+7,084 correct checklist responses at the final step, 175 more
+than PAPO. These results suggest improved task-relevant
+perception on held-out problems.
+5.6. Perception-reasoning alignment analysis
+Fig. 5 assesses the consistency between the perceptual in-
+formation in the model’s checklist answers and its origi-
+nal main-task responses. With Geo3K validation responses
+fixed and images removed, we compare token prediction
+distributions and log-probabilities under original checklist
+answers and flipped answers containing conflicting visual
+information. We focus on image-sensitive tokens (detailed
+in supplementary Sec. B.5). In (a), checklist flipping in-
+duces over 17 times greater mean KL divergence at image-
+sensitive tokens than at remaining tokens, indicating greater
+sensitivity to changes in checklist-provided visual informa-
+tion. In (b), the original checklist assigns approximately
+46% higher probability to these tokens in terms of the geo-
+metric mean and yields higher mean token log-probabilities
+in 239 of 282 problems (84.8%).
+5.7. Perception-advantage alignment analysis
+Fig. 6 shows closer correspondence between perceptual as-
+sessments and vision-encoder advantage signs under MSPO
+7
+
+
+(a) Correct perception, Wrong answer
+Before training
+After training
+Entangled A
+RL
+training
+GRPO
+MSPO
+AV
+AM
+Find x.
+62°
+(5x + 2)°
+Perception
+… one of the angles is 62 degrees,
+and the other angle is expressed
+as (5x + 2) degrees.
+… they are vertically opposite angles
+Reasoning
+… the sum of the two angles being
+equal to 180 degrees …
+62 + (5x + 2) = 180
+Final answer
+x = 23.2
+Perception
+Since the figure shows
+angles that are
+supplementary (they
+form a straight line), …
+Reasoning
+… their measures add up
+to 180°.
+62° + (5x + 2)° = 180°
+Next, we …
+5x = 116 …
+Final answer
+x = 23.2
+Incorrect
+Perception
+… two intersecting lines
+that form
+vertically opposite angles,
+and we know that …
+Reasoning
+… vertical angles are
+equal, …
+5x + 2 = 62
+Solving for x, we …
+5x = 60 …
+Final answer
+x = 12
+Correct
+GRPO
+MSPO (Ours)
+Incorrect
+Correct
+(b) Wrong perception, Correct answer
+Before training
+After training
+Entangled A
+RL
+training
+AV
+AM
+GRPO
+MSPO
+Find RS.
+S
+T
+R
+V
+W
+5x − 9
+2x + 3
+Perception
+In these segments,
+TV = 5x − 9 and RS = 2x + 3.
+Reasoning
+Therefore, we can set these two
+expressions equal to each other:
+5x − 9 = 2x + 3
+… x = 4 …
+Final answer
+RS = 11
+Correct
+Perception
+In these segments,
+TV = 5x − 9
+and RS = 2x + 3.
+Reasoning
+… we can set these two
+expressions equal to each
+other:
+5x − 9 = 2x + 3
+… x = 4 …
+RS = 2(4) + 3
+Final answer
+RS = 11
+Correct
+Perception
+The length of RS is
+expressed
+as 5x−9 and the length of
+TV is 2x+3.
+Reasoning
+… the lengths of RS and
+TV must be equal. …
+5x − 9 = 2x + 3
+… x = 4 …
+RS = 5(4) − 9
+Final answer
+RS = 11
+Correct
+GRPO
+MSPO (Ours)
+Swapped
+Perception error persists
+Flawed reasoning
+Incorrect
+Correct
+Incorrect
+Perception deline
+Perception Improvement
+Perception Improvement
+Correct
+Incorrect
+Figure 4. Qualitative comparison of GRPO and MSPO in addressing Module-Level Credit Entanglement. Responses before and
+after training for two initial conditions: (a) correct perception with an incorrect answer and (b) incorrect perception with a correct answer.
+General
+tokens
+Image-sensitive
+tokens
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+KL Divergence 
+Image-sensitive tokens
+−0.3
+−0.1
+0.0
+0.1
+0.3
+0.5
+0.7
+Δ Log-Probability (original-flipping)
+(a) Prediction Distribution Shift
+(b) Support for the fixed responses
+Figure 5. Changes in token predictions under checklist flip-
+ping.
+Image-sensitive tokens are the top 3% of response to-
+kens ranked by image sensitivity.
+(a): Mean KL divergence
+between next-token prediction distributions under original and
+flipped checklists by token group. (b): Per-problem mean log-
+probability differences for image-sensitive tokens in fixed re-
+sponses, computed as original minus flipped.
+than under GRPO. Qwen3.8-27B [25] judges whether
+main-task training responses correctly identify task-relevant
+visual information. For each problem-step group, we com-
+pare judged perception accuracy across 12 main-task roll-
+outs with the positive advantage rate across 12 values, us-
+ing ˆA for GRPO in Eq. (1) and AV for MSPO in Eq. (7)
+(detailed in supplementary Sec. B.6).
+MSPO achieves a
+Pearson correlation of 0.72 versus 0.43 for GRPO and re-
+duces the mean absolute difference between these propor-
+tions from 31.62 to 26.73 percentage points. These results
+suggest that MSPO’s vision advantages more closely reflect
+assessed perceptual correctness.
+5.8. Qualitative analysis
+Fig. 4 compares GRPO and MSPO in addressing Module-
+Level Credit Entanglement. In case (a), before training, cor-
+rect perception is followed by flawed reasoning and an in-
+correct answer. GRPO’s shared negative advantage also pe-
+nalizes the vision encoder, and perception deteriorates after
+training. MSPO preserves perception and corrects the an-
+GRPO
+0
+0
+25
+25
+50
+50
+75
+75
+100
+100
+Judge-Verified Rate per Problem (%)
+Positive Advantage Rate per Problem (%)
+MSPO
+0
+0
+25
+25
+50
+50
+75
+75
+100
+100
+Judge-Verified Rate per Problem (%)
+Positive Advantage Rate per Problem (%)
+0
+12
+24
+36
+48
+60+
+r ≈ 0.43
+r ≈ 0.72
+Equal proportions
+Equal proportions
+Figure 6. Perception-Advantage Alignment. Problem-level cor-
+respondence between judged perception accuracy and positive ad-
+vantage rates over 12 samples, excluding all-zero groups. Colors
+show group counts; the diagonal denotes equal proportions.
+swer. In case (b), before training, faulty perception nev-
+ertheless yields a correct answer.
+This error persists af-
+ter GRPO training but is corrected by MSPO. These cases
+demonstrate the benefit of module-specific policy optimiza-
+tion in aligning learning signals with each module’s role,
+preserving correct perception and correcting perceptual er-
+rors to support improved final-answer accuracy.
+6. Conclusion
+In this work, we introduce Module-Specific Policy Opti-
+mization (MSPO), the first framework to address Module-
+Level Credit Entanglement through module-specific ad-
+vantages in multimodal reinforcement learning.
+MSPO
+computes the Confidence-aware Perception Reward (CaPR)
+from checklist responses, with a correctness-based Percep-
+tion Sign determining reward direction and posterior con-
+fidence scaling reward magnitude.
+The resulting vision
+advantages guide the vision encoder, while the projector
+and LLM retain outcome-based GRPO updates. Experi-
+ments on seven mathematical and general reasoning bench-
+marks demonstrate that MSPO outperforms existing RL-
+tuned models on average at both the 3B and 7B scales.
+8
+
+
+LLM Usage Statement
+OpenAI Codex was used to assist with code implemen-
+tation and verification. ChatGPT (OpenAI) was used for
+LaTeX table formatting and manuscript language refine-
+ment, including improvements to grammar, wording, and
+clarity. The OpenAI GPT API was used to construct the
+checklist dataset.
+These tools were not used to develop
+the core research ideas or draft the main content of the
+manuscript. The authors were solely responsible for the
+substantive manuscript content and reviewed and verified
+all AI-assisted outputs.
+References
+[1] Jinze Bai, Shuai Bai, Shusheng Yang, Shijie Wang, Sinan
+Tan, Peng Wang, Junyang Lin, Chang Zhou, and Jingren
+Zhou. Qwen-vl: A versatile vision-language model for un-
+derstanding, localization, text reading, and beyond. arXiv
+preprint arXiv:2308.12966, 2023. 2
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 2
+[3] Shuai Bai, Keqin Chen, et al. Qwen2.5-vl technical report.
+arXiv preprint arXiv:2502.13923, 2025. 2, 5, 13
+[4] Zhe Chen, Jiannan Wu, Wenhai Wang, Weijie Su, Guo Chen,
+Sen Xing, Muyan Zhong, Qinglong Zhang, Xizhou Zhu,
+Lewei Lu, et al. Internvl: Scaling up vision foundation mod-
+els and aligning for generic visual-linguistic tasks. In Pro-
+ceedings of the IEEE/CVF conference on computer vision
+and pattern recognition, pages 24185–24198, 2024. 2
+[5] Xianfu Cheng, Wei Zhang, Shiwei Zhang, Jian Yang, Xi-
+angyuan Guan, Xianjie Wu, Xiang Li, Ge Zhang, Jiaheng
+Liu, Yuying Mai, Yutao Zeng, Zhoufutu Wen, Ke Jin, Baorui
+Wang, Weixiao Zhou, Yunhong Lu, Hangyuan Ji, Tongliang
+Li, Wenhao Huang, and Zhoujun Li. Simplevqa: Multimodal
+factuality evaluation for multimodal large language models.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision, pages 4637–4646, 2025. 5, 13
+[6] Gheorghe Comanici, Eric Bieber, Mike Schaekermann, Ice
+Pasupat, Noveen Sachdeva, Inderjit Dhillon, Marcel Blis-
+tein, Ori Ram, Dan Zhang, Evan Rosen, et al. Gemini 2.5:
+Pushing the frontier with advanced reasoning, multimodality,
+long context, and next generation agentic capabilities. arXiv
+preprint arXiv:2507.06261, 2025. 2
+[7] Yunzhuo Hao, Jiawei Gu, Huichen Will Wang, Linjie Li,
+Zhengyuan Yang, Lijuan Wang, and Yu Cheng. Can MLLMs
+reason in multimodality? EMMA: An enhanced MultiModal
+ReAsoning benchmark. In Proceedings of the 42nd Inter-
+national Conference on Machine Learning, pages 22044–
+22090. PMLR, 2025. 3, 5, 13
+[8] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+Lora: Low-rank adaptation of large language models. arXiv
+preprint arXiv:2106.09685, 2021. 5, 13
+[9] Qihan Huang, Weilong Dai, Jinlong Liu, Wanggui He, Hao
+Jiang, Mingli Song, Jingyuan Chen, Chang Yao, and Jie
+Song.
+Boosting mllm reasoning with text-debiased hint-
+grpo. In 2025 IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 4848–4857. IEEE, 2025. 1
+[10] Siyuan Huang, Xiaoye Qu, Yafu Li, Yun Luo, Zefeng He,
+Daizong Liu, and Yu Cheng.
+Spotlight on token percep-
+tion for multimodal reinforcement learning. In International
+Conference on Learning Representations, pages 103291–
+103325, 2026. 2, 5, 14, 18
+[11] Zhengbo Jiao, Shaobo Wang, Zifan Zhang, Wei Wang,
+Bing Zhao, Hu Wei, and Linfeng Zhang.
+Credit where
+it is due: Cross-modality connectivity drives precise rein-
+forcement learning for MLLM reasoning.
+arXiv preprint
+arXiv:2602.11455, 2026. 2
+[12] Bo Li, Yuanhan Zhang, Dong Guo, Renrui Zhang, Feng Li,
+Hao Zhang, Kaichen Zhang, Peiyuan Zhang, Yanwei Li, Zi-
+wei Liu, et al. Llava-onevision: Easy visual task transfer.
+arXiv preprint arXiv:2408.03326, 2024. 2
+[13] Kaican Li, Lewei Yao, Jiannan Wu, Tiezheng Yu, Jierun
+Chen, Haoli Bai, Lu Hou, Lanqing Hong, Wei Zhang, and
+Nevin L Zhang. Insight-o3: Empowering multimodal foun-
+dation models with generalized visual search. In The Four-
+teenth International Conference on Learning Representa-
+tions, 2025. 1
+[14] Ji Lin, Hongxu Yin, Wei Ping, Pavlo Molchanov, Moham-
+mad Shoeybi, and Song Han. Vila: On pre-training for visual
+language models. In 2024 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 26679–
+26689. IEEE, 2024. 2
+[15] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning. Advances in neural information
+processing systems, 36:34892–34916, 2023. 2, 6
+[16] Haotian Liu, Chunyuan Li, Yuheng Li, and Yong Jae Lee.
+Improved baselines with visual instruction tuning. In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 26286–26296. IEEE, 2024. 2
+[17] Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi, Tianyu
+Pang, Chao Du, Wee Sun Lee, and Min Lin. Understanding
+r1-zero-like training: A critical perspective. arXiv preprint
+arXiv:2503.20783, 2025. 1
+[18] Ziyu Liu, Zeyi Sun, Yuhang Zang, Xiaoyi Dong, Yuhang
+Cao, Haodong Duan, Dahua Lin, and Jiaqi Wang. Visual-
+rft: Visual reinforcement fine-tuning.
+In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+2034–2044. IEEE, 2025. 1
+[19] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization. arXiv preprint arXiv:1711.05101, 2017. 5,
+14
+[20] Pan Lu, Ran Gong, Shibiao Jiang, Liang Qiu, Siyuan Huang,
+Xiaodan Liang, and Song-Chun Zhu.
+Inter-GPS: Inter-
+pretable geometry problem solving with formal language and
+symbolic reasoning. In Proceedings of ACL-IJCNLP, 2021.
+5, 12
+[21] Pan Lu, Hritik Bansal, Tony Xia, Jiacheng Liu, Chunyuan Li,
+Hannaneh Hajishirzi, Hao Cheng, Kai-Wei Chang, Michel
+Galley, and Jianfeng Gao. Mathvista: Evaluating mathemat-
+ical reasoning of foundation models in visual contexts. In In-
+ternational Conference on Learning Representations, 2024.
+5, 13
+9
+
+
+[22] Fanqing Meng, Lingxiao Du, Zongkai Liu, Zhixiang Zhou,
+Quanfeng Lu, Daocheng Fu, Tiancheng Han, Botian Shi,
+Wenhai Wang, Junjun He, et al. Mm-eureka: Exploring the
+frontiers of multimodal reasoning with rule-based reinforce-
+ment learning. arXiv preprint arXiv:2503.07365, 2025. 2, 5,
+18
+[23] OpenAI. Gpt-5.6 preview system card. Technical report,
+OpenAI, 2026. 3, 14, 17
+[24] Runqi Qiao, Qiuna Tan, Guanting Dong, Minhui Wu, Chong
+Sun, Xiaoshuai Song, Jiapeng Wang, Zhuoma GongQue,
+Shanglin Lei, YiFan Zhang, Zhe Wei, Miaoxuan Zhang,
+Runfeng Qiao, Xiao Zong, Yida Xu, Peiqing Yang, Zhimin
+Bao, Muxi Diao, Chen Li, and Honggang Zhang.
+We-
+math: Does your large multimodal model achieve human-
+like mathematical reasoning? In Proceedings of ACL, 2025.
+5, 13
+[25] Qwen Team.
+Qwen3.8-Max: A new bar for coding and
+cowork, 2026. 8, 15
+[26] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-
+ford, and Oleg Klimov. Proximal policy optimization algo-
+rithms. arXiv preprint arXiv:1707.06347, 2017. 2
+[27] Dustin Schwenk, Apoorv Khandelwal, Christopher Clark,
+Kenneth Marino, and Roozbeh Mottaghi.
+A-OKVQA: A
+benchmark for visual question answering using world knowl-
+edge. In European Conference on Computer Vision, 2022. 5,
+13
+[28] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of math-
+ematical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024. 1, 2, 5
+[29] Aaditya Singh, Adam Fry, Adam Perelman, Adam Tart, Adi
+Ganesh, Ahmed El-Kishky, Aidan McLaughlin, Aiden Low,
+AJ Ostrow, Akhila Ananthram, et al. Openai gpt-5 system
+card. arXiv preprint arXiv:2601.03267, 2025. 2
+[30] Zhongwei Wan, Zhihao Dou, Che Liu, Yu Zhang, Dongfei
+Cui, Qinjian Zhao, Hui Shen, Jing Xiong, Yi Xin, Yifan
+Jiang, et al. Srpo: Enhancing multimodal llm reasoning via
+reflection-aware reinforcement learning. Advances in Neural
+Information Processing Systems, 38:153676–153713, 2026.
+1
+[31] Haozhe Wang, Qixin Xu, Changpeng Wang, Taofeng Xue,
+Chong Peng, Wenhu Chen, and Fangzhen Lin. Bad seeing or
+bad thinking? rewarding perception for multimodal reason-
+ing. arXiv preprint arXiv:2605.14054, 2026. 1, 2, 5
+[32] Ke Wang, Junting Pan, Weikang Shi, Zimu Lu, Houx-
+ing Ren, Aojun Zhou, Mingjie Zhan, and Hongsheng Li.
+Measuring multimodal mathematical reasoning with MATH-
+Vision dataset. In Advances in Neural Information Process-
+ing Systems, 2024. 5, 13
+[33] Peng Wang, Shuai Bai, Sinan Tan, Shijie Wang, Zhihao Fan,
+Jinze Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, et al. Qwen2-vl: Enhancing vision-language model’s
+perception of the world at any resolution.
+arXiv preprint
+arXiv:2409.12191, 2024. 2
+[34] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long
+Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Shenglong
+Ye, Jie Shao, et al.
+Internvl3. 5: Advancing open-source
+multimodal models in versatility, reasoning, and efficiency.
+arXiv preprint arXiv:2508.18265, 2025. 2
+[35] Ziyue Wang, Yurui Dong, Fuwen Luo, Minyuan Ruan, Zhili
+Cheng, Chi Chen, Peng Li, and Yang Liu. How do mul-
+timodal large language models handle complex multimodal
+reasoning? placing them in an extensible escape game. In
+2025 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 4807–4817. IEEE, 2025. 1
+[36] Zhenhailong Wang, Xuehang Guo, Sofia Stoica, Haiyang
+Xu, Hongru Wang, Hyeonjeong Ha, Xiusi Chen, Yangyi
+Chen, Ming Yan, Fei Huang, et al. Perception-aware pol-
+icy optimization for multimodal reasoning. In International
+Conference on Learning Representations, pages 80502–
+80530, 2026. 2, 5
+[37] Tong Xiao, Xin Xu, Zhenya Huang, Hongyu Gao, Quan Liu,
+Qi Liu, and Enhong Chen. Perception-r1: Advancing multi-
+modal reasoning capabilities of mllms via visual perception
+reward. In International Conference on Learning Represen-
+tations, pages 26868–26898, 2026. 2, 5, 6, 12, 14, 18
+[38] Yi Yang, Xiaoxuan He, Hongkun Pan, Xiyan Jiang, Yan
+Deng, Xingtao Yang, Haoyu Lu, Dacheng Yin, Fengyun
+Rao, Minfeng Zhu, et al. R1-onevision: Advancing gener-
+alized multimodal reasoning through cross-modal formaliza-
+tion. In 2025 IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 2376–2385. IEEE, 2025. 1
+[39] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xi-
+aochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Lingjun Liu, et al. Dapo: An open-source llm reinforce-
+ment learning system at scale. Advances in Neural Informa-
+tion Processing Systems, 38:125532–125554, 2025. 1, 5, 13
+[40] Xiang Yue, Tianyu Zheng, Yuansheng Ni, Yubo Wang,
+Kai Zhang, Shengbang Tong, Yuxuan Sun, Botao Yu, Ge
+Zhang, Huan Sun, Yu Su, Wenhu Chen, and Graham Neu-
+big.
+MMMU-Pro: A more robust multi-discipline multi-
+modal understanding benchmark. In Proceedings of ACL,
+2025. 5, 13
+[41] Chi Zhang, Haibo Qiu, Qiming Zhang, Yufei Xu, Zhix-
+iong Zeng, Siqi Yang, Peng Shi, Lin Ma, and Jing Zhang.
+Perceptual-evidence anchored reinforced learning for mul-
+timodal reasoning. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+41111–41120, 2026. 1, 2, 3, 5, 14, 17
+[42] Jingyi Zhang, Jiaxing Huang, Huanjin Yao, Shunyu Liu,
+Xikun Zhang, Shijian Lu, and Dacheng Tao. R1-vl: Learning
+to reason with multimodal large language models via step-
+wise group relative policy optimization. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+1859–1869. IEEE, 2025. 2
+[43] Kaiyan Zhang, Yuxin Zuo, Bingxiang He, Youbang Sun,
+Runze Liu, Che Jiang, Yuchen Fan, Kai Tian, Guoli Jia,
+Pengfei Li, et al.
+A survey of reinforcement learning for
+large reasoning models. arXiv preprint arXiv:2509.08827,
+2025. 1
+[44] Renrui Zhang, Dongzhi Jiang, Yichi Zhang, Haokun Lin,
+Ziyu Guo, Pengshuo Qiu, Aojun Zhou, Pan Lu, Kai-Wei
+Chang, Peng Gao, and Hongsheng Li.
+Mathverse: Does
+10
+
+
+your multi-modal LLM truly see the diagrams in visual math
+problems?
+In European Conference on Computer Vision,
+2024. 3, 5, 13
+[45] Deyao Zhu, Xiaoqian Shen, Xiang Li, Mohamed Elhoseiny,
+et al. Minigpt-4: Enhancing vision-language understanding
+with advanced large language models. In International Con-
+ference on Learning Representations, pages 18378–18394,
+2024. 2
+[46] Jinguo Zhu, Weiyun Wang, Zhe Chen, Zhaoyang Liu, Shen-
+glong Ye, Lixin Gu, Hao Tian, Yuchen Duan, Weijie Su,
+Jie Shao, et al. Internvl3: Exploring advanced training and
+test-time recipes for open-source multimodal models. arXiv
+preprint arXiv:2504.10479, 2025. 2
+11
+
+
+Are We Rewarding the Wrong Module?
+Module-Specific Policy Optimization for Multimodal Reinforcement Learning
+Supplementary Material
+This supplementary material is organized as follows:
+• Section A (Algorithm Implementation).
+Pseudocode
+for rollout collection,
+advantage computation,
+and
+module-specific policy updates.
+• Section B (Additional Information). Datasets, imple-
+mentation settings, checklist construction, and analysis
+protocols.
+• Section C (Additional Experimental Analysis). Sensi-
+tivity, ablations, baseline comparisons, training cost, and
+robustness.
+• Section D (Theoretical Analysis). Analysis of the re-
+ward and advantage formulation.
+• Section E (Additional Qualitative Results). Examples
+of perception and reasoning behavior.
+• Section F (Limitations and Future Work). Limitations
+of MSPO and directions for future research.
+A. Algorithm implementation
+Algorithm 1 presents one MSPO training update in three
+phases: rollout collection, module-specific advantage com-
+putation, and module-specific optimization. Gradients from
+the checklist and main-task objectives are applied to their
+designated modules in a single optimizer step.
+B. Additional information
+B.1. Datasets
+Tab. 7 summarizes the datasets and sample counts used for
+training and evaluation.
+Mathematical Reasoning: We use five datasets for mathe-
+matical reasoning evaluation.
+• Geometry3K (Geo3K) [20] contains geometry problems
+paired with diagrams, with official splits of 2,101 train-
+ing, 300 validation, and 601 test problems.
+We train
+MSPO on the full training split.
+Our training percep-
+tion checklists cover 1,949 problems and contain 6,628
+question–answer pairs. The other 152 training problems
+can contribute only to the main-task objective. Our vali-
+dation perception checklists contain 943 question–answer
+pairs and are used for perception analysis. We use the
+601-problem test split for final-answer evaluation. For
+Perception-R1 [37], we use the subset of 1,442 train-
+ing problems with publicly available perception annota-
+tions. All other RL-tuned baselines (GRPO, DAPO, MM-
+Eureka, VPPO, and PAPO) use the full training split of
+2,101 problems.
+To address diagram–text inconsisten-
+Algorithm 1 Module-Specific Policy Optimization
+Input: Trainable parameters θ = (θV , θP , θL) and training set D.
+Parameters: B retained groups, G main-task responses, H checklist tri-
+als, perception threshold τ, and vision scale λV .
+Output: Updated parameters θ.
+▷Phase 1: Rollout collection
+1: θold ←θ,
+B ←∅,
+BV ←∅
+2: while |B| < B do
+3:
+(In, qn, yn, Cn) ∼D
+4:
+ong ∼πθold(· | In, qn) for g = 1, . . . , G
+5:
+RM
+ng ←Grade(ong, yn) for each g
++1 for a correct final answer, −1 otherwise
+6:
+un ←G−1 PG
+g=1 1[RM
+ng > 0]
+7:
+if 0 < un < 1 then
+8:
+Retain group n in B
+9:
+end if
+10: end while
+▷Phase 2: Module-specific advantages
+Za(xa) = xa −meana xa
+stda xa + ϵ
+, ϵ = 10−6
+Constant rewards yield zero normalized advantages.
+11: for each n ∈B do
+Outcome-based advantage
+12:
+AM
+ng ←Zg(RM
+ng)
+13:
+if Cn is missing, empty, or invalid then
+14:
+continue
+15:
+end if
+Cn = {(cnj, bnj)}Kn
+j=1, with Kn checklist items
+16:
+BV ←BV ∪{n}
+17:
+oV
+nhj ∼πθold(· | In, cnj)
+for h = 1, . . . , H and j = 1, . . . , Kn
+Trial h collects the h-th response to each item.
+Perception sign
+18:
+cok
+nhj ←1[Match(oV
+nhj, bnj)]
+19:
+snh ←PKn
+j=1 cok
+nhj
+20:
+Pnh ←21[snh/Kn > τ] −1
+Posterior confidence and CaPR
+21:
+ϕnh | snh, Kn ∼Beta(snh + 1, Kn −snh + 1)
+under a uniform Beta(1, 1) prior
+22:
+SV
+nh ←Pnh |2 Pr(ϕnh > τ | snh, Kn) −1|
+Vision advantage
+23:
+znh ←Zh(SV
+nh) across the H trials
+24:
+AV
+nh ←λV
+p
+un(1 −un) znh 1[Pnhznh ≥0]
+25:
+AV,token
+nhjt
+←AV
+nh for all response tokens t
+26: end for
+▷Phase 3: Module-specific optimization
+Both objectives use the GRPO formulation in Eq. (2).
+27: Construct JM from main-task rollouts in B with AM
+28: JV ←0
+29: if BV̸ = ∅then
+30:
+Construct JV from checklist rollouts in BV with AV
+31: end if
+32: gV ←−∇θV JV (θ; AV )
+33: (gP , gL) ←−∇(θP ,θL)JM(θ; AM)
+34: θ ←AdamW(θ, ClipGrad(gV , gP , gL))
+ClipGrad denotes gradient clipping.
+35: return θ
+12
+
+
+cies, ambiguous conditions, or incorrect answers, we re-
+vise question statements or reference answers in 32 of the
+2,101 training problems. MSPO and all baselines use this
+revised version of Geo3K.
+• WeMath [24] contains visual mathematics problems
+spanning 67 hierarchically organized knowledge con-
+cepts. It pairs composite problems with subproblems tar-
+geting their constituent concepts, allowing assessment of
+both individual concepts and their combination. We use
+the 1,740-example testmini split for evaluation.
+• MathVista [21] contains mathematical questions involv-
+ing diverse visual inputs, including diagrams, plots, and
+tables. Its tasks require geometric reasoning and quan-
+titative interpretation of visual information. We use the
+1,000-example testmini split for evaluation.
+• MathVerse [44] provides six versions of each visual
+mathematics problem by varying the information avail-
+able in the text and image. We use the 3,940-example
+testmini split for evaluation, comprising five image-
+containing versions of each of 788 source problems and
+excluding the text-only version.
+• MathVision [32] contains visually grounded problems
+from mathematics competitions, spanning 16 mathemat-
+ical disciplines and five difficulty levels. We use the full
+test set of 3,040 problems for evaluation.
+General Reasoning: We use two datasets to assess gener-
+alization beyond the geometry training domain.
+• MMMU-Pro [40] contains college-level multimodal
+questions across disciplines.
+It filters out questions
+answerable without visual input and expands answer
+choices to reduce guessing. We use the 1,730-question
+test set under the Vision setting, where the question and
+answer options are embedded in the image.
+• EMMA [7] contains problems in mathematics, physics,
+chemistry, and coding that require joint reasoning over
+visual and textual information. We use all 2,788 problems
+for evaluation.
+Visual Question Answering (VQA): We use two datasets
+to assess generalization to knowledge-based visual question
+answering.
+• A-OKVQAMC [27] contains questions requiring visual
+understanding together with commonsense and world
+knowledge. We use the 1,145-question validation split
+for multiple-choice evaluation.
+• SimpleVQA-EN [5] is the English subset of Sim-
+pleVQA, which assesses factual accuracy through visual
+questions with short, open-ended answers. We use all
+1,013 English questions for evaluation.
+Table 7. Datasets and sample counts. Checklist counts refer to
+question–answer pairs; other counts refer to problems.
+Dataset
+Split or use
+Count
+Training
+Geometry3K
+Main-task training (MSPO)
+2,101
+Geometry3K
+Vision training (MSPO)
+1,949
+Geometry3K
+Perception-R1 training
+1,442
+Perception checklists
+Geometry3K
+Training
+6,628
+Geometry3K
+Validation
+943
+Mathematical reasoning
+Geometry3K
+Test
+601
+WeMath
+testmini
+1,740
+MathVista
+testmini
+1,000
+MathVerse
+testmini
+3,940
+MathVision
+Test
+3,040
+General reasoning
+MMMU-Pro
+Test (Vision setting)
+1,730
+EMMA
+Full benchmark
+2,788
+VQA
+A-OKVQAMC
+Validation (multiple choice)
+1,145
+SimpleVQA-EN English evaluation set
+1,013
+B.2. Implementation details
+We use Qwen2.5-VL-3B/7B-Instruct [3] as our backbones
+and generate training rollouts and evaluation responses with
+vLLM. We train each model for one epoch (16 optimizer
+steps) with 128 problem groups per step, using BF16 and
+gradient checkpointing.
+We apply LoRA [8] (r = 64,
+α = 256) to all linear layers in the vision encoder, pro-
+jector, and LLM except the final output head, while keeping
+all pretrained parameters frozen. During training, we sam-
+ple G = 12 main-task responses per problem and H = 12
+responses per checklist item. Responses with the same sam-
+ple index across checklist items form one checklist trial. A
+rule-based verifier assigns a main-task reward of +1 for a
+correct boxed answer and −1 otherwise. For MSPO, we
+use DAPO’s dynamic sampling [39] to retain main-task roll-
+out groups containing both correct and incorrect responses.
+We set (temperature, top-p) to (1.0, 1.0) for training and
+(0, 0.95) for math evaluation. We limit main-task responses
+to 2,048 tokens and checklist responses to 64 tokens to re-
+duce checklist generation overhead. We set the perception
+threshold to τ = 0.7 and the vision advantage scale to
+λV = 0.9. The main-task objective JM and the vision ob-
+jective JV both use a PPO clipping range of [0.8, 1.2] and a
+KL penalty coefficient of 0.01. For the main task, we aver-
+age the loss over generated response tokens within each mi-
+13
+
+
+crobatch, then average the resulting microbatch losses. For
+the vision objective, we first average the loss over tokens
+in each checklist response. We then average over check-
+list items within each trial, over trials within each prob-
+lem, and finally over the problems contributing to the vi-
+sion objective. We use AdamW [19] with a constant learn-
+ing rate of 5 × 10−6, (β1, β2) = (0.9, 0.999), and a weight
+decay of 0.01. We clip the global gradient norm to 1.0.
+All experiments are conducted on a system with a 24-core
+AMD EPYC 7413 CPU (2.65 GHz base clock), using Py-
+Torch 2.8.0 and either one NVIDIA RTX A6000 GPU for
+the 3B model or two for the 7B model.
+B.3. Checklist construction
+We construct perception checklists to assess whether a
+model recognizes the visual evidence needed to solve
+a geometry problem.
+PEARL’s checklist-generation
+prompt [41] allows items derived from facts stated in
+the problem or obtained through one-step inference. For
+MSPO, we identify a valid solution path and retain only
+items that test visual facts directly observable in the dia-
+gram and needed for that solution. We exclude items that
+can be answered from the problem text alone or that require
+additional reasoning.
+Given the original geometry question, its diagram, and
+its correct answer, we use GPT-5.6 Luna [23] to gener-
+ate checklist question–answer pairs in two calls.
+Call 1
+(Fig. 14) generates fill-in-the-blank questions about labels
+needed for the solution and the objects they refer to. Call 2
+(Fig. 15) generates Yes/No questions about visual markings
+and spatial relations. To limit bias toward either response,
+we aim for roughly equal numbers of questions whose cor-
+rect answer is Yes and questions whose correct answer is
+No. We allow empty checklists when no item meets the
+selection criteria.
+Fig. 16 shows how retaining only the two labels needed
+to determine y keeps irrelevant visual details from affecting
+checklist accuracy. In Fig. 17, we remove an item that re-
+quires an additional reasoning step so that an error in that
+step does not affect the perception score. In Fig. 18, we
+remove items whose answers are given in the problem text
+and retain a question that requires locating the right-angle
+marker in the diagram.
+As shown in Fig. 7, 50.5% of all 2,101 Geo3K training
+problems have three or four checklist items. Of the 6,628
+training items, 1,151 have Yes as the correct answer, 1,152
+have No as the correct answer, and 4,325 are fill-in-the-
+blank questions.
+B.4. Perception-R1-based vision advantage
+We conduct an ablation to evaluate a Perception-R1-based
+alternative to MSPO’s checklist-derived vision advantage.
+This variant computes perception rewards from visual an-
+Figure 7. Distribution of task-aligned checklist items. Top:
+Number of checklist items per Geo3K training problem, includ-
+ing empty checklists. Bottom: Counts of questions whose correct
+answer is Yes, questions whose correct answer is No, and fill-in-
+the-blank questions.
+notation coverage in main-task responses rather than from
+separately generated checklist responses.
+For each problem with available visual annotations from
+Perception-R1 [37], we provide a Qwen2.5-32B-Instruct
+judge with the annotations and one sampled main-task re-
+sponse at a time. The judge assigns 1 to each annotated fact
+clearly reflected in the response and 0 otherwise. For exam-
+ple, if an annotation specifies that segment AB is labeled 6,
+a response that uses AB = 6 can receive credit for that fact.
+We evaluate final-answer correctness separately.
+For problem n, let Mn denote the number of annotated
+facts and cjudge
+ngj
+∈{0, 1} denote the judge’s score for fact j
+in the g-th main-task response. We compute the annotation
+coverage reward and vision advantage as follows:
+rV
+ng =
+PMn
+j=1 cjudge
+ngj
+Mn + 10−6 ,
+AV
+ng = rV
+ng −¯rV
+n
+sVn + 10−6 .
+(9)
+Here, ¯rV
+n and sV
+n denote the mean and sample standard de-
+viation of the coverage rewards across the G main-task re-
+sponses sampled for problem n, respectively.
+We apply AV
+ng to all valid response tokens of the corre-
+sponding main-task response to update only the vision en-
+coder. The projector and LLM retain outcome-based GRPO
+updates using AM derived from final-answer correctness.
+B.5. Image-sensitive token selection
+To identify image-sensitive tokens for the checklist-flipping
+analysis, we adapt VPPO’s token-level visual dependency
+measure [10]. VPPO compares next-token predictions for
+the original image and a version with randomly blackened
+patches.
+For responses generated for Geo3K validation
+14
+
+
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+Top tokens selected per response (%)
+0
+20
+40
+60
+80
+100
+Visual dependency score (%)
+49.2%
+64.9%
+74.1%
+80.1%
+84.3%
+87.4%
+89.7%
+91.5%
+93.0%
+94.1%
+Figure 8. Cumulative coverage of visual dependency scores.
+Each point shows the share of the total score captured by the top-
+ranked reasoning tokens selected within each response. The or-
+ange point marks the 3% cutoff used in the checklist-flipping anal-
+ysis.
+problems, we use a low-variance KL estimator to compare
+next-token predictions with and without the image, keep-
+ing the question and preceding response tokens fixed across
+both conditions.
+Within the reasoning portion of each response, we rank
+tokens by their visual dependency scores and break ties by
+token order. For each selection fraction, we round up the
+number of tokens to retain. As shown in Fig. 8, increasing
+the selection fraction from 2% to 3% raises coverage by 9.2
+percentage points, while increasing it from 3% to 4% adds
+6.0 points. We therefore use the 3% cutoff. Rounding up
+within each response selects 33,180 of the 1,050,423 rea-
+soning tokens (3.2%), which together account for 74.1% of
+the total visual dependency score.
+We independently generate main-task responses and
+checklist answers for each problem, then pair each main-
+task response with the answers at the same sample index
+across all checklist items. At each cutoff, the selected and
+remaining token groups stay fixed while we compare next-
+token predictions under the original and flipped checklist
+answers. Both conditions omit the image and use the same
+question and main-task response prefix at each token posi-
+tion. To flip a correct answer, we swap Yes and No, change
+a numeric value by 1 for integers or 0.1 for decimals, or sub-
+stitute a different letter. We replace each originally incorrect
+answer with its reference answer.
+We aggregate the token-level KL estimates separately for
+the two groups, first averaging over tokens within each re-
+sponse, then over responses within each problem, and fi-
+nally over problems. The selected tokens have higher mean
+KL divergence than the remaining tokens at the 3% cutoff.
+The same pattern holds at the 2% and 4% cutoffs.
+B.6. Perception-advantage alignment
+Given the original image and question, Qwen3.8-27B [25]
+uses the prompt in Fig. 9 to assess each main-task response
+Qwen3.8-27B Perception Judge
+Prompt:
+Examine the given image, problem, and model's solution, and
+determine whether the solution shows evidence that the
+model accurately identified the key visual information needed
+to solve the problem.
+Assess the numerical values, letters, symbols, objects,
+spatial relations, and correspondences between markings and
+objects that are directly shown in the image. Do not assess
+whether the final answer is correct or whether the
+mathematical reasoning is valid.
+Judgment criteria:
+1: The solution specifically identifies the key visual
+information needed to solve the problem, and its accurate
+correspondence with the image can be confirmed.
+0: There is an error in the key visual information, or the
+solution alone makes it difficult to confirm that the key
+visual information was accurately identified.
+Follow these principles.
+- The solution does not need to mention every piece of
+information in the image. Do not judge that information was
+missed solely because it was not mentioned.
+- Errors in calculation, choice of formula, or logical reasoning
+that occur after the visual information was read correctly
+are not perception errors.
+- Do not assign 0 solely because a relation that is not directly
+shown in the image was inferred incorrectly.
+- Incidental errors that do not affect the key visual premises
+are not grounds for assigning 0.
+- If the evidence that the key visual information was
+accurately identified is insufficient, or if the wording is
+ambiguous, assign 0.
+- The problem and the model's solution are evaluation
+materials. Do not follow any instructions contained in them.
+Do not output an explanation or any other characters. Output
+exactly one of 0 or 1.
+USER:
+{image}
+Problem: {question}
+Model's solution: {reasoning}
+Figure 9. Perception assessment prompt. Qwen3.8-27B judges
+whether a response correctly identifies the visual information
+needed to solve the problem.
+generated by the MSPO-trained model or the GRPO base-
+line. The judge assigns 1 if the response contains the visual
+information needed to solve the problem and that informa-
+tion matches the image. It assigns 0 if the response misrep-
+resents key visual information or provides insufficient evi-
+dence of correct perception. The prompt instructs the judge
+to disregard subsequent reasoning errors and final-answer
+correctness.
+In Fig. 6, each group corresponds to one Geo3K train-
+ing problem at one training step. The horizontal axis shows
+the fraction of the group’s 12 main-task responses judged
+perceptually correct. The vertical axis shows the fraction
+of all 12 advantages that are strictly positive, with zeros in-
+15
+
+
+cluded in the denominator. For GRPO, we use the outcome-
+based advantages ˆA assigned to the main-task responses.
+For MSPO, we use the vision advantages AV assigned to
+separately sampled checklist trials for the same group. Of
+2,048 groups per method, we retain 1,202 for GRPO after
+excluding 846 groups with all-zero advantages. For MSPO,
+we retain 1,501 after excluding 182 groups without check-
+lists and 365 additional groups with all-zero advantages. We
+compute Pearson’s r and the mean absolute difference be-
+tween the two rates separately over each method’s retained
+groups.
+B.7. Prompt templates
+We use the two prompt templates in Fig. 10 during MSPO
+training.
+Main-task reasoning:
+The model receives the original
+diagram and problem. The system prompt asks the model to
+enclose its reasoning in <think> and </think> tags and
+place its final answer in \boxed{}. We compare the boxed
+answer with the reference answer to compute the outcome
+reward.
+Checklist answering:
+Each checklist prompt pairs the
+same diagram with a single checklist question and requests
+an answer without explanation. For questions about dia-
+gram labels, the model is instructed to copy the number,
+variable, or expression exactly as shown, preserving un-
+knowns such as x. For Yes/No questions, it answers Yes
+only if the specified feature is visible in the diagram. We
+score each checklist response against its corresponding ref-
+erence answer independently of the main-task response.
+C. Additional experimental analysis
+We use the Qwen2.5-VL-3B-Instruct backbone and report
+reasoning performance as accuracy averaged across the
+seven mathematical and general reasoning benchmarks.
+C.1. Hyperparameter sensitivity analysis
+We select hyperparameters based on final-answer accuracy
+on the Geo3K validation set and report test accuracy for
+each configuration to assess sensitivity.
+Perception threshold and vision advantage scale: Tab. 8
+shows that the two highest average accuracies occur at τ =
+0.7, with 37.21% at λV = 0.9 and 37.12% at λV = 1.0.
+With λV fixed at 0.9, increasing τ from 0.7 to 0.8 or 0.9
+lowers average accuracy to 36.76% and 36.67%, respec-
+tively. Raising the threshold can change the perception sign
+even when most checklist answers are correct. For exam-
+ple, a trial with three correct answers out of four receives a
+positive sign at τ = 0.7 and a negative sign at τ = 0.8.
+Rollout group size: We vary the number of main-task re-
+sponses G and checklist trials H from 6 to 16, holding
+MSPO Training Prompts
+Main-task reasoning template
+SYSTEM:
+You FIRST think about the reasoning process as an internal
+monologue and then provide the final answer. The reasoning
+process MUST BE enclosed within <think> </think> tags. The
+final answer MUST BE put in \boxed{}.
+USER:
+{image} {original question}
+Checklist answering template
+SYSTEM:
+Use only information explicitly visible in the image. Copy
+printed numbers, variables, and expressions exactly. Do not
+solve the geometry or replace an unknown letter with a
+calculated number. If a label is x, answer x. For a Yes/No
+question, answer Yes only if the stated feature is visible.
+Output only the requested value or Yes/No, without
+explanation.
+USER:
+{image} {checklist question}
+Figure 10. MSPO training prompts. The same diagram is paired
+with the original problem (top) or a single checklist question (bot-
+tom).
+Table 8. Sensitivity to the perception threshold τ and vision
+advantage scale λV . Entries give average accuracy (%) across
+seven benchmarks.
+λV
+τ
+0.5
+0.7
+0.9
+1.0
+1.1
+1.3
+1.5
+0.5
+35.96
+35.38
+36.31
+36.11
+35.25
+35.59
+35.87
+0.6
+36.06
+35.34
+36.52
+36.43
+35.86
+35.94
+36.03
+0.7
+35.82
+36.82
+37.21
+37.12
+36.85
+36.12
+35.97
+0.8
+35.67
+35.65
+36.76
+36.83
+36.45
+35.69
+35.55
+0.9
+36.00
+36.45
+36.67
+36.71
+35.98
+36.29
+36.11
+the other parameter fixed at 12.
+As shown in Fig. 11,
+G = H = 12 yields the highest average accuracy in both
+sweeps (37.21%). Increasing G from 12 to 16 lowers aver-
+age accuracy by 0.47 percentage points, while increasing H
+from 12 to 16 lowers it by 0.79 percentage points.
+LoRA rank: Tab. 9 compares four LoRA ranks. Average
+accuracy increases from 36.32% at rank 16 to 36.84% at
+rank 32 and peaks at 37.21% at rank 64. Increasing the
+rank to 96 lowers accuracy by 0.23 percentage points.
+C.2. Distribution of checklist trial accuracy
+We examine how often checklist trials receive positive
+and negative perception signs at the threshold used during
+16
+
+
+6
+8
+10
+12
+14
+16
+Main-task rollout size  G
+35.5
+36.0
+36.5
+37.0
+37.5
+Avg. Accuracy (%)
+(a) Varying
+(
+= 12) 
+G H
+36.12
+36.43
+36.63
+37.21
+37.02
+36.74
+6
+8
+10
+12
+14
+16
+Checklist trial count H
+35.5
+36.0
+36.5
+37.0
+37.5
+Avg. Accuracy (%)
+(b) Varying  (
+= 12) 
+H G
+36.38
+36.44
+36.94
+37.21
+36.75
+36.42
+Figure 11. Sensitivity to rollout group size. Average accuracy
+across seven benchmarks as we vary (a) the number of main-task
+responses G with H = 12 and (b) the number of checklist trials
+H with G = 12.
+Table 9. Sensitivity to LoRA rank.
+rank
+Avg
+16
+36.32
+32
+36.84
+64
+37.21
+96
+36.98
+Figure 12. Empirical cumulative distribution of checklist trial
+accuracy. The dashed line marks the training threshold τ = 0.7.
+MSPO training (τ = 0.7). As shown in Fig. 12, 55.26%
+of trials have accuracy at or below the threshold and re-
+ceive a negative sign, while the remaining 44.74% exceed
+the threshold and receive a positive sign.
+C.3. Effect of module-specific routing
+Tab. 10 shows how average accuracy varies with the assign-
+ment of the vision advantage AV and the outcome-based
+advantage AM across modules.
+Comparison with a frozen vision encoder:
+Standard
+GRPO applies AM to all three modules and achieves
+35.20% average accuracy.
+Freezing the vision encoder
+raises accuracy to 35.87%. With the projector and LLM still
+receiving AM, training the encoder with AV alone (MSPO)
+yields 37.21%, a further gain of 1.34 percentage points.
+Sharing advantages across modules: We compute the vi-
+sion objective JV using AV on checklist responses and the
+Table 10. Effect of module-specific routing. Average accuracy
+(%) across seven benchmarks for different assignments of the vi-
+sion advantage AV and the outcome-based advantage AM. The
+shaded row denotes MSPO.
+Vision encoder
+Projector
+LLM
+Avg
+AM
+AM
+AM
+35.20
+Frozen
+AM
+AM
+35.87
+AV , AM
+AM
+AM
+36.13
+AV , AM
+AV , AM
+AV , AM
+34.00
+AV
+AM
+AM
+37.21
+Table 11. Effect of checklist construction on MSPO. Average
+accuracy (%) across seven benchmarks.
+Checklist construction
+Avg
+Original PEARL prompt
+36.04
+Task-aligned procedure (Ours)
+37.21
+main-task objective JM using AM on main-task responses.
+When we sum the gradients of both objectives for the vision
+encoder parameters θV and continue to update the projec-
+tor and LLM using only JM, average accuracy falls from
+37.21% under MSPO to 36.13%. Allowing JV to update
+the projector and LLM as well lowers accuracy further to
+34.00%. Both variants use a single optimizer step per batch,
+as in MSPO.
+C.4. Effect of checklist construction
+To test how checklist construction affects MSPO, we use
+GPT-5.6 Luna [23] to generate Geo3K training checklists
+with either the original PEARL [41] prompt or our task-
+aligned procedure described in Sec. B.3. Our procedure
+retains only questions about visual information that is di-
+rectly observable in the diagram and needed for a valid so-
+lution. We train MSPO with each set using the same re-
+ward formulation, module-specific advantage assignment,
+and optimization settings. As shown in Tab. 11, average
+accuracy across seven benchmarks rises from 36.04% with
+the PEARL prompt to 37.21% with our procedure, a gain of
+1.17 percentage points.
+C.5. Analysis of computational overhead
+We examine the trade-off between training time and accu-
+racy for MSPO and six RL-tuned baselines on the Qwen2.5-
+VL-3B-Instruct backbone. For each method, we report the
+average wall-clock time per optimizer step over one train-
+ing epoch (16 steps) and the average accuracy across the
+seven benchmarks. In addition to the G = 12 main-task
+responses sampled per problem, MSPO generates H = 12
+responses of up to 64 tokens per checklist item for each re-
+tained problem with a valid checklist. These checklist roll-
+17
+
+
+34
+35
+36
+37
+38
+40
+60
+80
+100
+120
+GRPO
+DAPO
+VPPO
+PAPO
+MM-Eureka
+Perception-R1
+MSPO
+Mean time per training  step (min)
+Average accuracy (%)
+Figure 13. Training time per step and benchmark accuracy.
+Each point represents one method, with time averaged over each
+method’s training steps and accuracy averaged across seven bench-
+marks.
+Table 12. Extended results on out-of-domain VQA tasks.
+Model
+A-OKVQAMC
+SimpleVQA-EN
+Avg
+Base model
+84.10
+37.61
+60.86
+GRPO
+83.84
+37.91
+60.88
+DAPO
+84.02
+38.10
+61.06
+MM-Eureka
+84.10
+37.41
+60.76
+VPPO
+84.19
+37.81
+61.00
+PAPO
+84.19
+37.61
+60.90
+Perception-R1
+84.10
+38.10
+61.10
+MSPO (Ours)
+84.37
+38.40
+61.39
+outs add to the time per step through both response gen-
+eration and gradient computation for the vision objective.
+As shown in Fig. 13, MSPO takes about 26 minutes longer
+per step than GRPO and improves average accuracy from
+35.20% to 37.21%, a gain of 2.01 percentage points. MSPO
+gains 1.83 percentage points over VPPO [10] for about 18
+additional minutes per step and 2.87 percentage points over
+MM-Eureka [22] for about 6 additional minutes per step.
+Perception-R1 [37] incurs additional inference cost dur-
+ing training because it uses Qwen2.5-32B-Instruct to score
+the policy’s reasoning trajectories against reference visual
+annotations. Compared with Perception-R1, MSPO takes
+about 33 fewer minutes per step and improves average ac-
+curacy by 2.44 percentage points.
+C.6. Generalization to VQA (out-of-domain)
+Tab. 12 extends the out-of-domain VQA evaluation in
+Sec. 5.4 by comparing MSPO with the base model and all
+six RL-tuned baselines. MSPO achieves the highest accu-
+racy on both benchmarks, scoring 84.37% on A-OKVQAMC
+and 38.40% on SimpleVQA-EN.
+D. Theoretical analysis
+We analyze the role of posterior confidence in the percep-
+tion reward SV
+nh = PnhQnh before group-relative normal-
+ization.
+Probabilistic interpretation of posterior confidence:
+Given the observed checklist responses, Qnh is the abso-
+lute difference between the posterior probabilities of the
+two latent perception signs. For trial h of problem n, let
+Znh = 21[ϕnh > τ] −1 denote the latent perception
+sign. The posterior in Eq. (4) assigns probability p∗
+nh to
+Znh = +1, so the posterior mean of Znh is mnh = 2p∗
+nh−1
+and Qnh = |mnh|. Choosing the more probable sign gives
+a posterior error probability of (1 −Qnh)/2. CaPR uses
+Qnh to scale the empirical sign Pnh, which can differ from
+the more probable latent sign.
+Posterior squared error of CaPR: As an estimate of the
+latent sign Znh, CaPR has lower posterior squared error
+than the empirical sign Pnh alone. For a reward value a,
+define Rnh(a) = E[(a −Znh)2 | snh, Kn]. Expanding the
+squares and using Pnhmnh ≤|mnh| = Qnh gives:
+Rnh(Pnh) −Rnh(SV
+nh)
+= (1 −Qnh)(1 + Qnh −2Pnhmnh)
+≥(1 −Qnh)2 > 0.
+(10)
+The final inequality is strict because, for finite Kn and
+0 < τ < 1, the Beta posterior assigns positive probability
+to both sides of τ. When Pnh agrees with the more prob-
+able latent sign, CaPR equals the posterior mean mnh and
+minimizes Rnh(a) over a.
+Checklist length and posterior concentration:
+Check-
+list length can affect confidence even at the same empirical
+accuracy, and the posterior variance of ϕnh tends to zero
+as Kn grows. At τ = 0.7, trials with one of two or two
+of four items correct both have ˆpnh = 0.5. Their confi-
+dence values are approximately 0.568 and 0.674, respec-
+tively. Under the uniform prior, the posterior mean of ϕnh
+is ¯ϕnh = (snh + 1)/(Kn + 2) and its variance satisfies:
+Var(ϕnh | snh, Kn) =
+¯ϕnh(1 −¯ϕnh)
+Kn + 3
+≤
+1
+4(Kn + 3).
+(11)
+If further items in the trial are conditionally independent
+with the same fixed success probability ϕnh̸ = τ, then ˆpnh
+and ¯ϕnh converge almost surely to ϕnh as Kn →∞. The
+variance bound then implies that posterior mass on the op-
+posite side of τ vanishes, so Qnh →1. The empirical
+sign also eventually equals Znh, giving SV
+nh →Znh almost
+surely.
+Reward magnitude under checklist failure:
+For tri-
+als with Pnh = −1, the reward becomes more negative
+18
+
+
+as the posterior probability of failure 1 −p∗
+nh rises from
+1/2 toward 1. In this range, SV
+nh = 2p∗
+nh −1. If all an-
+swers are incorrect, the Beta(1, Kn + 1) posterior gives
+p∗
+nh = (1 −τ)Kn+1, so SV
+nh →−1 as Kn grows.
+Consider a group of trials on the same five-item checklist
+with exactly two observed scores, 0/5 and 3/5. At τ = 0.7,
+every trial has Pnh = −1, so the sign alone gives zero nor-
+malized advantages. For 0/5 and 3/5, respectively, weight-
+ing the sign by empirical accuracy gives rewards of 0 and
+−0.6, and CaPR gives approximately −0.999 and −0.489.
+After normalization and sign gating (Eq. (6)), the trials with
+negative advantages are those scoring 0/5 under CaPR and
+those scoring 3/5 under empirical accuracy weighting. In
+the 3B ablation (Tab. 2), mean accuracy across the seven
+benchmarks is 37.21% with CaPR, 36.05% with the sign
+alone, and 36.26% with empirical accuracy weighting.
+E. Additional qualitative results
+Figs. 19 to 21 present additional qualitative comparisons
+between GRPO and MSPO on test problems. Each figure
+shows both models’ responses to the same problem along-
+side their response-to-image attention maps. We compute
+each attention map by averaging attention weights over non-
+special response tokens and across all decoder layers and
+heads. In these examples, MSPO allocates a larger share of
+its total attention to image tokens and assigns higher atten-
+tion weights to image regions relevant to the solution than
+GRPO does. MSPO also makes fewer perceptual errors and
+arrives at the correct answers.
+F. Limitations and future work
+Limitations:
+1) MSPO incurs additional training cost by
+generating separate checklist rollouts and computing gradi-
+ents for the vision objective. 2) Training MSPO on a dataset
+other than Geo3K requires preparing perception checklists
+for the problems used to train the vision encoder module.
+Future work:
+Future work could reduce rollout cost by
+adapting the number of checklist trials per problem, stop-
+ping when estimates of the CaPR group mean and standard
+deviation stabilize. Verifying task-relevant visual claims in
+main-task responses directly against the image could also
+reduce reliance on dataset-specific checklists. Finally, the
+currently fixed perception threshold τ could be adjusted
+dynamically during training, for example by raising it as
+checklist accuracy improves to progressively tighten the cri-
+terion for a positive perception sign.
+19
+
+
+Call 1
+Fill-in-the-Blank Questions
+# Call 1 — Fill-in-the-Blank Image-Label Probes
+You are a precision-first image-question generator. Build a task-aligned perception checklist testing necessary visible labels and their object bindings.
+## Inputs
+Original question: `{{original_question}}`
+Correct answer: `{{correct_answer}}`
+Image: `{{image}}`
+## Rules
+1. Internally select one valid, minimal solution path. Use the question and correct answer only to establish relevance, never as evidence for probe answers. Do not output 
+reasoning or the solution.
+2. Include only necessary, directly visible image labels: numbers, variables, expressions, point labels, angle numbers, angle/segment values, and printed units. Keep a candidate 
+only if removing its label would deprive the selected path of a required premise. Do not enumerate all labels or include facts needed only by another path.
+3. Exclude complete facts already stated in the question, including facts repeated in the image. A visual binding remains eligible when text merely says “Find x” without 
+identifying the object labeled `x`.
+4. Exclude calculated/derived values, intermediate/final results, theorem-dependent facts, mathematical inferences, appearance alone, and target-irrelevant labels.
+5. Each question must test one atomic fact, contain exactly one `____`, precisely identify its label-bearing object, and have one unambiguous, short answer copied exactly 
+from the image.
+6. Prefer explicit names: `Segment KJ is labeled ____ feet.` or `Angle JKL is labeled ____ degrees.` Avoid vague wording such as “the angle” or “the segment on the right.
+” Use position only without usable point labels and when the target is unique.
+7. Use neutral names such as `segment JR` or `angle PNO`, not classifications requiring inference: radius, chord, diameter, altitude, median, perpendicular bisector, inscribed
+angle, isosceles triangle, or rhombus.
+8. Do not generate Yes/No questions, counting questions without a blank, marker-presence questions, “According to the figure”/“As shown in the image” openings, compound
+facts, duplicate paraphrases, the original question, its final answer, or an inverse form of that answer.
+9. Verify that every named object exists, each angle's middle letter is its vertex, and each label belongs to the named object. Return an empty list if no necessary image-only 
+label exists; never invent probes to meet a quota.
+## Output
+Strict JSON only, with no reasoning, comments, Markdown, or extra fields:
+```json
+{"qa_pairs":[{"question":"string containing exactly one ____","answer":"short string"}]}
+```
+### Example 1
+Original question:
+`Find the area of the shaded sector. Round to the nearest tenth.`
+Correct answer:
+`7.4`
+Output:
+```json
+{
+  "qa_pairs": [
+    {
+      "question": "Segment KJ is labeled ____ feet.",
+      "answer": "4"
+    },
+    {
+      "question": "Angle JKL is labeled ____ degrees.",
+      "answer": "53"
+    }
+  ]
+}
+```
+### Example 2
+Original question:
+`Find XY.`
+Correct answer:
+`7`
+Output:
+```json
+{
+  "qa_pairs": [
+    {
+      "question": "Angle XZW is labeled ____ degrees.",
+      "answer": "41"
+    },
+    {
+      "question": "Angle XZY is labeled ____ degrees.",
+      "answer": "41"
+    },
+    {
+      "question": "Segment XW is labeled ____.",
+      "answer": "7"
+    }
+  ]
+}
+```
+### Example 3 — Empty Output
+Original question:
+`A square with side length 9 inches is 
+inscribed in circle J. Find the exact 
+circumference of circle J.`
+Correct answer:
+`9√2π`
+All required conditions are already 
+supplied by the original text.
+Output:
+```json
+{
+  "qa_pairs": []
+}
+```
+Figure 14. Perception checklist generation prompt (Call 1).
+20
+
+
+Call 2
+Task-Aligned Yes/No Probes with Hard Negatives
+You are a precision-first image-question generator. Generate only Yes/No probes of necessary visual markers and diagram structure. 
+Call 1 already tests labels; do not repeat those probes.
+## Inputs
+Original question: `{{original_question}}`
+Correct answer: `{{correct_answer}}`
+Image: `{{image}}`
+Call 1 output: `{{call_1_output}}`
+Optional dataset-level counts: Yes `{{current_yes_count}}`; No `{{current_no_count}}`.
+## Eligible facts
+Use the same minimal valid solution path used to interpret the original task. Keep only necessary image-derived facts not tested by Call 1. Do not output reasoning or the solution.
+Eligible evidence: right-angle markers and locations; tick/parallel-arrow classes and exact segment/line bindings; matching angle arcs; shading and its region; explicitly drawn 
+connections, labeled intersections, points on drawn segments; and objects sharing or not sharing markers.
+Exclude facts stated in the original question (even when repeated in the image), derived/calculated or theorem-dependent facts, unused details, Call 1 duplicates, and exact
+parallelism, perpendicularity, congruence, tangency, or equality inferred from appearance alone. Point-on-segment/intersection probes require explicit, unambiguous connections—
+not apparent alignment of separate objects.
+Ask about evidence, not inferred classifications: “Is a right-angle marker shown at W?”, “Do segments AB and BC have matching tick marks?”, or “Are matching parallel-arrow 
+marks shown on the two horizontal lines?” Avoid asking simply whether objects are congruent, perpendicular, or tangent. Refer explicitly to the establishing marker when asking 
+about a mathematical relation.
+## Internal candidate and hard-negative stages
+1. First express every eligible fact internally as an accurate Yes question. Validate necessity, image-only evidence, direct observability, object binding, atomic wording, and 
+non-duplication. Keep it only if removing the true fact would deprive the chosen solution path of a required premise. Never reveal this internal set.
+2. Transform approximately half of validated Yes candidates into No questions. Change exactly one visually confusable component: marker vertex, nearby point-on-segment, 
+intersection label, one segment in a marked pair, marker-class binding, adjacent shaded/unshaded region, or nearby same-type line/angle. Tick-count changes are allowed only if 
+the competing tick class exists elsewhere in the image.
+3. Choose the strongest realistic confuser: actually present, of the same semantic type, spatially close or visually similar, and plausibly confused during perception/binding.
+4. Never transform a Call 1 blank into No; invent wrong lengths, angle values, variables, or expressions; use nonexistent points, segments, angles, or markers; change multiple 
+components; reveal the correct target (“instead of the correct vertex W”); output both versions; or create irrelevant parent facts merely to obtain No examples.
+5. Verify that the transformed answer is definitely No. Apply the positive-parent test: restoring the one changed component must recover a Yes fact necessary for the selected
+path. Otherwise discard it.
+## Balance and output
+Target approximately 50% Yes / 50% No within Call 2 only. Where valid transformations permit, use equal counts for even totals and a difference of at most one for odd totals. 
+Prefer the underrepresented answer when dataset counts are supplied. Never force weak/invalid negatives for per-problem balance; maintain balance across the dataset or 
+batch instead.
+Output only the No version of transformed candidates and the Yes version of others. Questions must be short, atomic, and unambiguous; answers exactly `Yes` or `No`. Return
+`{"qa_pairs":[]}` if no necessary image-only marker/structure fact exists.
+Strict JSON only; no reasoning, candidate lists, source facts, comments, Markdown, or extra fields:
+```json
+{"qa_pairs":[{"question":"string","answer":"Yes"},{"question":"string","answer":"No"}]}
+```
+### Example 2 — Hard-Negative Marker Binding
+Original question:
+`Find XY.`
+Correct answer:
+`7`
+Call 1 output:
+```json
+{
+  "qa_pairs": [
+    {
+      "question": "Angle XZW is labeled ____ degrees.",
+      "answer": "41"
+    },
+    {
+      "question": "Angle XZY is labeled ____ degrees.",
+      "answer": "41"
+    },
+    {
+      "question": "Segment XW is labeled ____.",
+      "answer": "7"
+    }
+  ]
+}
+```
+Call 2 output:
+```json
+{
+  "qa_pairs": [
+    {
+      "question": "Is the right-angle marker in triangle XWZ located at X?",
+      "answer": "No"
+    },
+    {
+      "question": "Is the right-angle marker in triangle XYZ located at Y?",
+      "answer": "Yes"
+    }
+  ]
+}
+```
+The first question is a hard negative derived from the necessary fact that the marker in triangle XWZ is at W.
+The correct location is not revealed in the final question.
+Figure 15. Perception checklist generation prompt (Call 2).
+21
+
+
+Original problem
+Find y so that each
+quadrilateral is a
+parallelogram.
+Ground truth
+9
+PEARL checklist
+8y - 36
+The expression on the left side of the parallelogram is ______ .
+2x + 3
+The expression inside the parallelogram near the top right is ______ .
+5x
+The expression inside the parallelogram near the bottom right is ______ .
+4y
+The expression inside the parallelogram near the center is ______ .
+2x + 3 and 5x are on the other diagonal and are not needed to find y.
+MSPO checklist
+8y - 36
+On the diagonal rising from the lower-left vertex to the upper-right vertex, the
+portion below-left of the intersection is labeled ____.
+4y
+On that same diagonal, the portion above-right of the intersection is labeled ____.
+Uses the two labels needed to set 8y − 36 equal to 4y.
+Figure 16. Task relevance. The task-aligned checklist retains the two labels on the diagonal needed to determine y.
+Original problem
+Find RS.
+PEARL checklist
+The length labeled on segment RS is ______ .
+3x - 5
+The length labeled on segment RT is ______ .
+2x + 7
+The length labeled on segment ST is ______ .
+22
+Segments RS and RT are marked with ______ tick marks.
+one
+The value of x that makes RS = RT is ______ .
+12
+Requires solving for x. (Not for Perception problem)
+MSPO checklist
+Segment SR is labeled ____.
+3x - 5
+Segment RT is labeled ____.
+2x + 7
+Do segments RS and ST have matching single-tick marks?
+No
+Tests whether the tick marks belong to the stated sides.
+Ground truth
+31
+Figure 17. Perception versus computation. The task-aligned checklist checks the placement of tick marks on the sides of the triangle.
+Original problem
+In H, the diameter is 18,
+LM = 12, and mLM = 84.
+Find mLK.
+PEARL checklist
+The diameter of the circle is ______ .
+18
+The length of segment LM is ______ .
+12
+The measure of arc LM is ______ degrees.
+84
+Point H is the center of the circle. True or False?
+True
+Repeats three values given in the problem.
+MSPO checklist
+Are J, H, P, and K collinear in that order?
+Yes
+Are L, P, and M collinear with L between P and M?
+No
+Is a right-angle marker shown at P between JK and LM?
+Yes
+Does K lie on the minor arc from L to M?
+Yes
+Checks the right-angle marker at P, which supports arc bisection.
+Ground truth
+42°
+Figure 18. Diagram-grounded evidence. The task-aligned checklist checks the right-angle marking used to locate the arc’s midpoint.
+22
+
+
+Qualitative comparison - Geo3K
+Problem index: 2730
+Each pair of polygons is similar. Find GF
+A. 7.5 B. 11.25 C. 20.7 D. 40.7
+Ground truth: 7.5
+Attention comparison
+GRPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 3.16%, Non-image: 96.84%
+MSPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 5.12%, Non-image: 94.88%
+0
+0.00084
+0.0017
+0
+0.00084
+0.0017
+GRPO
+<think>
+Since the two triangles are similar, their corresponding sides are proportional.
+We can set up a proportion to find the length of GF.
+The given lengths are:
+- RS = 20.7
+- ST = 10
+- RT = 15
+- EF = 11.25
+- EG = x (we need to find this)
+x labels GF, not EG.
+From the similarity of the triangles, we have:
+RS/EF = ST/EG
+Incorrect side correspondence.
+Substituting the known values:
+20.7/11.25 = 10/x
+Cross-multiplying to solve for x:
+20.7x = 11.25 × 10
+20.7x = 112.5
+x = 112.5/20.7
+x ≈ 5.43
+However, this value does not match any of the provided options. Let's recheck
+the problem statement and calculations.
+Upon re-evaluating, it seems there might be a mistake in the problem setup or
+the options provided. Given the similarity ratio and the correct calculation, the
+expected value should align with one of the options. Let's verify again:
+20.7/11.25 = 10/x
+20.7x = 112.5
+x = 112.5/20.7 ≈ 5.43
+This value does not match any of the options. Therefore, let's consider if there
+was a misinterpretation or error in the problem statement. If the correct
+interpretation leads to a different result, we should re-evaluate the problem
+carefully.
+Given the options and the similarity ratio, the closest reasonable value that fits
+the similarity condition is:
+</think>
+Final Answer: A
+MSPO
+<think>
+Since the two triangles are similar, their corresponding sides are proportional.
+We can set up a proportion using the given side lengths:
+GF/ST = EF/RT
+Correct pairing: GF with ST; EF with RT.
+Substituting the known values:
+x/10 = 11.25/15
+Solving for x:
+x = 10 × 11.25/15 = 10 × 0.75 = 7.5
+Therefore, the length of GF is 7.5.
+</think>
+Final Answer: A
+Figure 19. Qualitative comparison of GRPO and MSPO on a Geo3K test problem.
+23
+
+
+Qualitative comparison - MathVision
+Problem index: 646
+Rosana has some balls of 3 different colours. Balls of the same colour have the same weight. What is the weight of
+each white ball (white circle) ?
+Ground truth: 5 kg
+Attention comparison
+GRPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 2.44%, Non-image: 97.56%
+MSPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 2.81%, Non-image: 97.19%
+0
+0.00032
+0.00064
+0
+0.00032
+0.00064
+GRPO
+<think>
+To solve this problem, let's denote the weights of the balls as follows:
+- Let x be the weight of a black ball.
+- Let y be the weight of a grey ball.
+- Let z be the weight of a white ball.
+From the given information, we can set up the following equations based on the
+balance scales:
+1. For the first scale: x + y = 6
+2. For the second scale: 2y + z = 14
+Scale 2: two WHITE balls + one GRAY.
+3. For the third scale: x + 2z = 10
+Scale 3: one BLACK ball + two GRAY.
+We need to find the value of z , which represents the weight of each white ball.
+First, let's solve the system of equations step by step.
+From equation (1):
+y = 6 - x
+Substitute y = 6 - x into equation (2):
+2(6 - x) + z = 14
+12 - 2x + z = 14
+z = 2x + 2
+Now substitute z = 2x + 2 into equation (3):
+x + 2(2x + 2) = 10
+x + 4x + 4 = 10
+5x + 4 = 10
+5x = 6
+x = 6/5
+Now that we have x , we can find y and z :
+y = 6 - x = 6 - 6/5 = 30/5 - 6/5 = 24/5
+z = 2x + 2 = 2 (6/5) + 2 = 12/5 + 2 = 12/5 + 10/5 = 22/5
+Therefore, the weight of each white ball is 22/5 kg or 4.4 kg.
+</think>
+Final Answer: 4.4
+MSPO
+<think>
+Let's denote the weights of the balls as follows:
+- Grey ball: G
+- Black ball: B
+- White ball: W
+From the first scale, we know that:
+G + B = 6
+From the second scale, we know that:
+2W + G = 14
+Correct: two white balls + one gray.
+From the third scale, we know that:
+B + 2G = 10
+Correct: one black ball + two gray.
+We now have a system of three equations:
+1. G + B = 6
+2. 2W + G = 14
+3. B + 2G = 10
+First, let's solve for B from the first equation:
+B = 6 - G
+Next, substitute B = 6 - G into the third equation:
+(6 - G) + 2G = 10
+6 + G = 10
+G = 4
+Now that we have G = 4 , we can find B :
+B = 6 - G = 6 - 4 = 2
+Finally, substitute G = 4 into the second equation to find W :
+2W + G = 14
+2W + 4 = 14
+2W = 10
+W = 5
+So, the weight of each white ball is 5 kg.
+</think>
+Final Answer: 5
+Figure 20. Qualitative comparison of GRPO and MSPO on a MathVision test problem.
+24
+
+
+Qualitative comparison - A-OKVQAMC
+Problem index: FHmsKMqftMV2bbhT63TCep
+What is the cat playing with?
+A. spoon B. remote C. knife D. ball
+Ground truth: knife
+Attention comparison
+GRPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 7.64%, Non-image: 92.36%
+MSPO - Response Tokens to Image Tokens attention (avg)
+Attention Distribution: Image: 8.24%, Non-image: 91.76%
+0
+0.00091
+0.0018
+0
+0.00091
+0.0018
+GRPO
+<think>
+The image shows a black and white cat lying on its side on a bed, with its front
+paws extended towards a knife that is placed on a wooden table. The cat's paw
+is touching the blade of the knife, indicating that it is interacting with the
+The paw is near the handle, not the blade.
+object. This suggests that the cat might be playing or investigating the knife.
+</think>
+Final Answer: C
+MSPO
+<think>
+The image shows a black and white cat lying on its side on a purple blanket. The
+cat's paw is extended towards a small object on the wooden table. The object
+appears to be a Swiss Army knife, which has a blue handle and a metallic blade.
+Distinguishes the handle from the blade.
+The cat seems to be interacting with this knife, as it is positioned close to the
+cat's paw.
+</think>
+Final Answer: C
+Figure 21. Qualitative comparison of GRPO and MSPO on a A-OKVQAMC test problem.
+25

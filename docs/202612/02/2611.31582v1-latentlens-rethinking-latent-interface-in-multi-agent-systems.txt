@@ -1,0 +1,1909 @@
+LatentLens: Rethinking Latent Interface in Multi-Agent Systems
+Ziqing Yang1 Kewei Cheng2 Mingjie Li1 Yang Zhang1*
+1CISPA Helmholtz Center for Information Security
+2Microsoft
+Abstract
+Latent interfaces let agents in a multi-agent system communi-
+cate through continuous representations rather than decoded
+text. Prior work reports performance and efficiency gains, but
+neither separates latent communication from the agent harness
+nor examines its internal components, leaving its actual con-
+tribution unclear. We propose LatentLens, a framework that
+decouples the latent interface at two levels: externally from
+the agent harness, to measure its contribution to overall perfor-
+mance (RQ1), and internally into realignment compatibility,
+information accessibility, and propagation dynamics, to iden-
+tify the benefits and limitations of each (RQ2). Across seven
+benchmarks with Qwen3 models, adding the latent interface to
+the same harness does not improve and can even substantially
+degrade accuracy. Internally, latent representations retain
+some domain information, but incompatible realignment can
+substantially degrade performance, and repeated latent steps
+can amplify representation-level failures. Thus, while latent
+representations may preserve information, they do not neces-
+sarily ensure effective communication, which also requires
+compatible realignment, information accessibility, and stable
+propagation.
+1
+Introduction
+Recently, large language model (LLM)-based multi-agent
+systems have attracted substantial interest as a way to solve
+complex tasks through collaboration [10,17]. While agents
+commonly exchange textual messages, recent work explores
+the latent interface that bypasses intermediate token decoding
+and communicates through continuous representations [8,13,
+23]. These works assume that hidden information preserved
+in such continuous representations can enhance reasoning and
+report improvements in task performance and efficiency [6,9,
+23].
+However, improvements of a complete system do not by
+themselves establish the contribution of its latent interface.
+On the one hand, as shown in Figure 1, a multi-agent design
+also introduces role-specific prompts, upstream context, and
+additional computation, which we refer to as the agent har-
+ness. Consequently, outperforming a single-agent baseline
+does not determine whether latent inputs provide the benefit
+or whether the harness accounts for it. On the other hand,
+the latent interface itself is not a single operation: a source
+*Corresponding author.
+hidden state is transformed into a latent input, processed by
+the model, and incorporated into the state and context used
+by later steps. A system-level outcome, whether positive or
+negative, therefore does not reveal which of these compo-
+nents helps or hurts. This leaves two complementary research
+questions:
+• RQ1: What does the latent interface contribute to over-
+all multi-agent performance when decoupled from the
+agent harness?
+• RQ2: What are the benefits and limitations of the key
+components within latent interfaces?
+To answer both questions, we propose LatentLens, a frame-
+work that decouples the latent interface at two levels. At
+the external level, LatentLens adds harness factors cumula-
+tively, so that the interface’s contribution is measured under
+a matched harness (RQ1). Its key control is Scaffold-Only,
+a condition we introduce that retains the upstream agents’
+prompts but omits latent inputs. At the internal level, La-
+tentLens follows the computation of a latent step and decom-
+poses the interface into three connected components (RQ2):
+(a) realignment compatibility (R ), whether transformed hid-
+den states are suitable as model inputs; (b) information acces-
+sibility (I), whether the representation provides information
+that the receiver can effectively use; and (c) propagation dy-
+namics (P), how subsequent latent steps preserve, amplify, or
+suppress these effects.
+We take LatentMAS [23], a concrete instantiation of the
+common latent-interface pipeline, as a case study, and evaluate
+seven benchmarks with Qwen3-4B and 8B [16] under default
+settings. For RQ1, Scaffold-Only already outperforms the
+single-agent baseline, demonstrating the benefits of the har-
+ness itself. However, LatentMAS, which introduces a latent
+interface into the same harness, reduces mean accuracy across
+seven benchmarks by 6.24% and 17.45% for Qwen3-4B and
+Qwen3-8B, respectively. This challenges the assumption that
+utilizing continuous hidden states necessarily benefits reason-
+ing.
+For RQ2, removing the realignment matrix largely restores
+the performance of Qwen3-8B, an untied model [16] whose
+realignment does not closely recover the input embeddings,
+suggesting that poor realignment compatibility can impair
+LatentMAS’s performance. Domain probes show that la-
+tent representations are close to text at the first state, but the
+1
+arXiv:2611.31582v1  [cs.LG]  23 Nov 2026
+
+
+(a) External level: latent interface vs. agent harness (RQ1)
+Single
+single-agent prompt
+𝑥
+Judger-Only
++ final-agent role
+𝑥𝐴𝑁
+Scaffold-Only
++ scaffold & context
+𝑥𝐴1
+𝑥𝐴2
+… 𝑥𝐴𝑁
+LatentMAS
++ latent interface
+𝑥𝐴1
+𝑥𝐴2
+… 𝑥𝐴𝑁
+𝑟𝐴1
+𝑟𝐴2
+TextMAS
++ text interface (ref.)
+𝑚𝐴1
+𝑚𝐴2 … 𝑥𝐴𝑁
+Agent
+𝐴𝑁
+𝒚
+Prompts 𝑥𝐴𝑖(harness)
+Latents 𝑟𝐴𝑖
+Text messages 𝑚𝐴𝑖
+No message
+Harness: Scaffold-Only −Single
+Interface: LatentMAS −Scaffold-Only
+(b) Internal level: interface components (RQ2)
+inside a non-final agent 𝐴𝑖, repeated for 𝑡= 0, … , 𝐾−1
+Latent 𝑟
+Agent 𝐴𝑖
+Hidden ℎ
+Realignment
+e.g., 𝑊𝑎, Norm
+Realignment
+compatibility ℛ
+Information
+accessibility ℐ
+𝐾latent steps
+…
+𝑥𝐴𝑖
+𝑟0
+r1
+𝑟2
+… 𝑟𝐾−1
+Propagation
+dynamics 𝒫
+𝑥𝐴1
+𝑥𝐴2
+Figure 1: Overview of LatentLens. (a) External level: each row shows what the final agent AN receives before generating the answer y.
+From Single to LatentMAS, each condition adds one factor, separating the harness effect from the interface effect; TextMAS utilizes
+the traditional text interface and serves as a reference. (b) Internal level: in each latent step of a non-final agent, the hidden state is
+realigned and normalized into a latent input and fed back to the model. R and I characterize a single step, and P characterizes how
+their effects evolve over K steps.
+text–latent gap widens as latent states accumulate, with finer-
+grained subdomain information fading faster, suggesting that
+latent representations carry little identifiable task-specific in-
+formation. Qwen3-4B, whose realignment is near-identity,
+remains below Scaffold-Only even without the matrix and
+degrades as latent steps increase. Repeated latent steps can
+thus propagate representation-level failures.
+Taken together, our findings highlight that preserving infor-
+mation in latent representations does not guarantee effective
+communication. A hidden state may retain task-relevant in-
+formation without contributing to the receiver’s reasoning:
+effective communication also requires compatible realign-
+ment, accessible information, and stable propagation across
+latent steps. These findings motivate future work, both trained
+and training-free, on realignment and on preserving useful
+information.
+Overall, our contributions are as follows.
+• We propose LatentLens, a two-level framework that de-
+couples the latent interface externally from the agent
+harness and internally further decomposes it into three
+components for systematic analysis.
+• We show that the latent interface does not improve multi-
+agent performance once the harness is controlled.
+• We show that preserving information alone is not suffi-
+cient for latent communication: latent representations
+retain some domain information, yet incompatible re-
+alignment can substantially degrade performance and
+repeated latent steps can amplify representation-level
+failures.
+2
+Preliminary
+2.1
+Latent Interface
+Let fθ be a frozen LLM with vocabulary size V and hid-
+den dimension d. We denote its input embedding matrix
+and output head by Win,Wout ∈RV×d, respectively, and use
+row-vector notation throughout. Given tokenized input text
+x = (x1,...,xn), the model processes the embeddings E(x) =
+[Win[x1];...;Win[xn]]. Let h0 ∈R1×d denote the final hidden
+state at the last input position, and let C0 denote the resulting
+KV cache. In standard text generation, the model selects a
+token from the logits h0W ⊤
+out and uses its input embedding
+through Win for the next step.
+A latent interface instead realigns a hidden state directly
+into a continuous input, bypassing discrete token selection and
+input token embedding. We denote this as rt = Realign(ht),
+where ht is the source hidden state and rt is the realigned
+vector supplied as the next input embedding. In this study, we
+consider a widely used realignment function [11,19,20,23]:
+rt = htWa,where Wa ≈W †
+outWin.
+(1)
+W †
+out is a pseudo-inverse of Wout, where the details can be
+found in Appendix B.
+We define a latent step as constructing rt and processing it
+through the model:
+(ht+1,Ct+1) = fθ(rt;Ct),
+(2)
+where fθ(rt;Ct) denotes a forward pass with rt supplied
+through the input-embedding interface and Ct as the preced-
+ing cache. Each step adds one input position and updates the
+cache. Executing K latent steps injects R = (r0,...,rK−1) and
+produces the final state hK and cache CK.
+2.2
+Latent Interface in Multi-Agent Systems
+The latent interface could be naturally adopted in a multi-
+agent system, as shown in Figure 1. Formally, we use sender
+and receiver to denote the computational roles of each agent
+model [21]. A sender produces text/latent inputs to a receiver;
+then the receiver continues generation conditioned on this
+input context. Each agent takes all prompts and latents gener-
+ated by previous agents with its role-specific prompt as input.
+2
+
+
+Table 1: Evaluation conditions at the external level. Role: role-
+specific prompt. Scaffold: upstream agents in the pipeline. Extra
+compute: computation whose result reaches the final agent, be-
+yond final-answer generation. Above the line, each condition
+adds one factor to the one before it.
+Harness
+Interface
+Extra
+Condition
+Role Scaffold Latent Text compute
+Single
+✗
+✗
+✗
+✗
+–
+Judger-Only
+✓
+✗
+✗
+✗
+–
+Scaffold-Only
+✓
+✓
+✗
+✗
+Prefill
+LatentMAS
+✓
+✓
+✓
+✗
++K steps
+TextMAS
+✓
+✓
+✗
+✓
+Decoding
+Non-final agents perform K latent steps while the final agent
+generates the final textual answer directly. Note that K is the
+number of latent steps per non-final agent, not the total across
+the pipeline.
+3
+LatentLens: Two-Level Decoupling
+LatentLens analyzes a latent interface at two levels (Figure 1).
+The external level asks what the interface adds to a multi-
+agent system beyond its agent harness (RQ1), whereas the
+internal level asks how the components of the interface help
+or hurt (RQ2).
+3.1
+External Level: Interface vs. Harness
+Besides its communication interface, a latent multi-agent sys-
+tem differs from a single agent in its harness: an agent scaffold
+with role-specific prompts, upstream context retained for later
+agents, and additional computation. To separate the interface
+from these factors, we compare five conditions in Figure 1
+and Table 1. Single and Judger-Only answer the question
+without the multi-agent pipeline. Judger-Only differs from
+Single only in using the Judger’s role-specific prompt xAN.
+It corresponds to LatentMAS at K = 0, whose implemen-
+tation discards the upstream cache before final generation.
+Scaffold-Only, LatentMAS, and TextMAS employ the multi-
+agent harness. Scaffold-Only omits the communication inter-
+face among agents. LatentMAS and TextMAS utilize a latent
+and text interface, respectively.
+Ordered as Single, Judger-Only, Scaffold-Only, and Latent-
+MAS, these conditions form a ladder that adds harness factors
+cumulatively: role-specific prompt, then the multi-agent scaf-
+fold, and finally the latent interface. TextMAS serves as a
+reference that communicates through decoded text instead
+of latent inputs. Comparing Scaffold-Only with LatentMAS
+controls for the upstream prompt scaffold and measures the
+effect of adding the latent interface as a whole. We treat these
+steps as controlled comparisons rather than an additive decom-
+position of system performance. Moreover, this comparison
+does not by itself separate the effects of latent content from
+those of additional input positions or latent-step computation,
+which the internal level addresses with Zero replacement and
+latent-step ablations.
+3.2
+Internal Level: Interface Components
+At the internal level, we examine what happens inside the
+latent interface. Recall that at latent step t, a hidden state
+ht is first realigned to a latent input rt = Realign(ht), which
+the receiver then processes as (ht+1,Ct+1) = fθ(rt;Ct) (see
+Section 2.1). Repeating this process allows information and
+representation-level perturbations to propagate across latent
+steps. This formulation highlights an important distinction: la-
+tent communication is not equivalent to effective information
+transfer. A hidden state may encode task-relevant information
+without providing a useful input to the receiving model. La-
+tentLens therefore analyzes the latent interface through three
+interacting components: whether the latent input is compatible
+with the receiver’s input interface (realignment compatibil-
+ity), whether task-relevant information can be used by the
+receiver (information accessibility), and how the effects of la-
+tent inputs evolve through repeated computation (propagation
+dynamics).
+Realignment Compatibility R . Realignment compatibility
+concerns whether a hidden state remains useful when it is
+transformed into a latent input. For example, in Equation 1,
+the realigned rt might not be in the distribution of input token
+embeddings. Note that poor realignment compatibility does
+not directly imply information loss in hidden states; instead, it
+is reflected in how the receiver processes the realigned input
+and, in turn, in downstream performance.
+Information Accessibility I. Previous works assume that
+information contained in latent representations could enhance
+reasoning [6,9,23]. We thus probe whether task-relevant infor-
+mation is decodable from a latent representation, as a proxy
+for information accessibility. Note that information identified
+by an independently trained probe may still be inaccessible
+to the receiver through its existing computation. Preserving
+semantic information therefore does not necessarily make a
+latent representation usable. Limited information accessibil-
+ity may explain the absence of performance gains, whereas
+incompatible realignment may additionally introduce harmful
+perturbations.
+Propagation Dynamics P. Propagation dynamics charac-
+terize how the effects of latent inputs evolve over successive
+computation steps. As shown in Equation 2, because each
+latent step operates on context produced by previous steps,
+its behavior depends on the preceding latent trajectory. Re-
+peated computation may suppress, preserve, or amplify earlier
+distortions. Therefore, the effect of a latent interface cannot
+be inferred solely from the properties of an individual latent
+input.
+Table 2 summarizes the interventions targeting each com-
+ponent, which we apply in Section 5.
+4
+RQ1: Decoupling From Agent Harness
+4.1
+Experimental Settings
+To answer RQ1, we apply the external level of La-
+tentLens (Section 3.1) to LatentMAS [23].
+We evaluate
+Qwen3-4B and Qwen3-8B [16] across seven benchmarks:
+GSM8K [4], GPQA [14], MedQA [18], ARC-Easy and ARC-
+Challenge [3], MBPP+ [12], and HumanEval+ [12]. The main
+3
+
+
+Table 2: Interventions at the internal level of LatentLens,
+grouped by the component each primarily targets.
+Interventions
+R
+Tied vs. untied models; LatentMAS w/o Wa;
+Gaussian and dimension-shuffle perturbations be-
+fore vs. after realignment (Section 5.1)
+I
+Domain and subdomain probes on TextMAS hid-
+den states htext
+j
+, LatentMAS hidden states hj, and
+latent inputs rj (Section 5.2)
+P
+Latent steps K ∈{1,10,20,40,80} with and with-
+out Wa; Zero replacement (Section 5.3)
+comparison uses the sequential Planner-Critic-Refiner-Judger
+pipeline, with the Judger as the final agent and K = 20 latent
+steps per non-final agent, following Zou et al. [23]. We report
+task accuracy and its unweighted mean across the seven bench-
+marks. Full model, dataset, generation, and computational
+details are provided in Appendix C.
+4.2
+Main Results
+Table 3 shows LatentMAS results with K = 20 and the cor-
+responding baselines. Based on our reproduction, non-latent
+controls such as Scaffold-Only generally outperform Latent-
+MAS across seven benchmark datasets. For example, the
+accuracy on Qwen3-4B decreases from 79.16% on Scaffold-
+Only to 72.92% across seven datasets. We further conduct
+McNemar’s test for LatentMAS vs. Scaffold-Only on each
+benchmark. The reduction is significant on four of seven
+tasks for each model, especially on the code generation tasks
+MBPP+ and HumanEval+. We analyze the failure modes of
+code datasets in Appendix E and find that LatentMAS shows
+substantially more invalid or unparsable code outputs.
+Further, Judger-Only stays close to Single (76.51% ver-
+sus 77.06% for Qwen3-4B and 79.05% versus 79.14% for
+Qwen3-8B), suggesting that the final agent’s role-specific
+prompt alone contributes little. Adding the agent scaffold and
+its upstream context raises the mean to 79.16% and 81.64%
+for Scaffold-Only, so the harness already improves over Sin-
+gle before any latent input is introduced. By contrast, adding
+the latent interface is the only step that substantially lowers
+mean accuracy. Notice that Qwen3-4B LatentMAS exceeds
+Single on GSM8K (90.07% versus 87.79%), yet remains be-
+low Scaffold-Only (90.67%). The same pattern holds for
+Qwen3-14B [16] (Appendix Table 13). We thus argue that an
+improvement of LatentMAS over a single-agent baseline does
+not, by itself, demonstrate a benefit from the latent interface.
+4.3
+Answer to RQ1
+When decoupled from the agent harness, the latent interface
+does not contribute a consistent gain to overall multi-agent
+performance in the evaluated settings. Along the ladder, the
+improvement over Single comes from the agent scaffold and
+its upstream context (Scaffold-Only) for both models, whereas
+adding latent communication on top of the same harness re-
+duces mean accuracy by 6.24% and 17.45% for Qwen3-4B
+and 8B, respectively. The losses are significant on four of
+seven tasks for each model, with the largest on code genera-
+tion, and the same pattern holds for Qwen3-14B (Appendix
+Table 13). RQ2 examines the components within the interface
+that underlie this outcome.
+5
+RQ2: Decoupling Components within the
+Latent Interface
+To answer RQ2, we apply the internal level of LatentLens
+(Section 3.2) to Qwen3-4B and Qwen3-8B, examining each
+component with the interventions in Table 2.
+5.1
+Realignment Compatibility R
+We first examine whether realignment makes hidden states
+more useful as latent inputs. We analyze the alignment proper-
+ties of tied and untied models, then examine how realignment
+affects task performance through ablations on the hidden
+states and latent inputs.
+5.1.1
+Tied and Untied Interfaces
+Models differ in whether their input embedding matrix and
+output head share parameters. In tied models, Win = Wout, so
+that their input and output embeddings are already aligned.
+Meanwhile, untied models parameterize the two matrices sep-
+arately, which have near-zero mean cosine similarity. As a re-
+sult, realignment may exhibit different compatibility between
+tied and untied models. We evaluate this through the relative
+reconstruction error of Wa in LatentMAS: ∥WoutWa−Win∥F
+∥Win∥F
+.
+Table 4 shows the results on Qwen3 and Llama3 models.
+Results show a consistent contrast across the evaluated mod-
+els: reconstruction errors are negligible for tied models but
+remain substantial for untied models. This demonstrates that
+the LatentMAS realignment does not closely recover the input
+embeddings in the evaluated untied settings. Note that our
+primary models provide these two settings: Qwen3-4B is tied,
+while Qwen3-8B is untied. The comparison between Qwen3-
+4B and 8B therefore provides a natural contrast in realignment
+compatibility: Qwen3-4B is well-realigned, whereas Qwen3-
+8B is not. However, poor realignment compatibility does not
+establish information loss or reasoning impairment. Thus, we
+analyze the effect of realignment compatibility via ablations.
+5.1.2
+Experimental Settings
+To examine the effect of realignment compatibility, we com-
+pare Qwen3-4B and 8B models with interventions on the
+saved states before and after realignment. Before/After re-
+alignment indicates where the ablation happens: Before Re-
+alignment applies realignment on the intervened representa-
+tions, whereas After Realignment directly takes the interven-
+tion as input. Specifically, we consider the following condi-
+tions and compare them with Scaffold-Only and LatentMAS
+with K = 20: (i) LatentMAS w/o Wa is an ablation compared
+with LatentMAS, which removes the transformation matrix
+Wa in realignment and thus uses the normalized hidden states
+as inputs; (ii) Zero uses zero vectors to replace the latent
+4
+
+
+Table 3: Task performance (%) of the conditions in Table 1. Avg. is the unweighted mean over the seven benchmarks. HE+ denotes
+HumanEval+. ∆is the descriptive difference. We conduct McNemar’s test for LatentMAS vs. Scaffold-Only and mark “∗” when
+significant (Holm-adjusted p < 0.05).
+Method
+GSM8K
+GPQA MedQA ARC-E ARC-C MBPP+
+HE+
+Avg.
+Qwen3-4B
+Single
+87.79
+42.42
+68.00
+96.76
+91.13
+74.07
+79.27
+77.06
+Judger-Only (K = 0)
+88.93
+41.41
+68.00
+96.97
+91.64
+71.16
+77.44
+76.51
+Scaffold-Only
+90.67
+50.51
+67.67
+97.18
+93.34
+74.87
+79.88
+79.16
+TextMAS
+90.67
+48.99
+67.00
+97.60
+94.03
+75.40
+90.24
+80.56
+LatentMAS (K = 20)
+90.07
+42.42
+66.67
+95.37
+90.53
+59.52
+65.85
+72.92
+∆(LatentMAS −Scaffold)
+-0.61
+-8.08
+-1.00
+-1.81∗
+-2.82∗
+-15.34∗-14.02∗
+-6.24
+Qwen3-8B
+Single
+89.08
+44.95
+75.33
+97.52
+91.81
+75.40
+79.88
+79.14
+Judger-Only (K = 0)
+89.31
+46.46
+75.33
+97.31
+91.98
+72.49
+80.49
+79.05
+Scaffold-Only
+92.04
+56.06
+74.67
+98.32
+94.37
+74.34
+81.71
+81.64
+TextMAS
+93.10
+52.53
+75.67
+98.44
+95.14
+78.84
+87.20
+82.99
+LatentMAS (K = 20)
+92.27
+42.93
+66.00
+97.90
+93.94
+26.46
+29.88
+64.20
+∆(LatentMAS −Scaffold)
++0.23 -13.13∗
+-8.67∗
+-0.42
+-0.43
+-47.88∗-51.83∗-17.45
+Table 4: Input–output alignment analysis across tied and untied
+models. Mean Cosine is the average cosine similarity between
+corresponding rows of Win and Wout. Relative Error is ∥WoutWa −
+Win∥F/∥Win∥F.
+Model
+Mean Cosine Relative Error
+Tied
+Qwen3-4B
+1.000
+1.4×10−7
+Llama-3.2-3B-Instruct
+1.000
+3.2×10−7
+Untied
+Qwen3-8B
+0.004
+0.919
+Qwen3-14B
+0.002
+0.919
+Llama3.1-8B-Instruct
+0.006
+0.938
+inputs; (iii) Norm-Matched Gaussian replaces the representa-
+tion with random noise of the same norm; and (iv) Dimension
+Shuffle permutes the dimensions of the representations, either
+hidden states or latent inputs.
+As these ablations reuse the saved states, we further validate
+that the original LatentMAS is compatible with a replayed
+version without any ablation in Appendix G. This confirms
+that the replayed states are valid for evaluating ablations.
+5.1.3
+Effects of Realignment Compatibility
+Table 5 reports the mean task accuracy; Appendix D provides
+full results.
+Tied and Untied Models. Results show that LatentMAS on
+Qwen3-8B drops more in performance than on Qwen3-4B.
+For example, LatentMAS on Qwen3-8B decreases accuracy
+by 47.88% on MBPP+, while that on Qwen3-4B decreases
+by 15.34%. Even the tied Qwen3-4B remains below Scaffold-
+Only, indicating that aligned input and output embeddings
+do not suffice to make latent inputs beneficial. We further
+replace Wa with the identity matrix I to ablate the influence
+Table 5: Effects of realignment on mean task performance (%)
+across seven benchmarks. Before/After Realignment indicates
+when the ablation applies.
+Condition
+Qwen3-4B Qwen3-8B
+Scaffold-Only
+79.16
+81.64
+LatentMAS
+72.92
+64.20
+LatentMAS w/o Wa
+73.69
+81.47
+Zero
+78.93
+82.59
+Norm-Matched Gaussian
+Before Realignment
+42.44
+76.54
+After Realignment
+43.18
+81.43
+Dimension Shuffle
+Before Realignment
+46.49
+77.50
+After Realignment
+45.39
+81.98
+of realignment. Table 5 shows that for the tied Qwen3-4B
+model, removing Wa changes mean accuracy only slightly,
+consistent with its near-identity realignment matrix. For the
+untied Qwen3-8B model, removing Wa raises accuracy from
+64.20% to 81.47%, close to Scaffold-Only at 81.64%. This
+recovery supports the idea that poor realignment compatibility
+impairs performance in this model. However, because remov-
+ing Wa also changes subsequent hidden states and context,
+this comparison measures its effect throughout the pipeline
+rather than an isolated transformation of a fixed state.
+Before and After Realignment. We further test how realign-
+ment affects performance when the inputs are random pertur-
+bations. As shown in Table 5, both perturbations substantially
+degrade Qwen3-4B relative to the original latent sequence,
+and applying them before or after realignment yields similar
+mean accuracies, consistent with Wa being close to identity.
+For Qwen3-8B, in contrast, ablations after realignment yield
+higher accuracy than those applied before it. Gaussian replace-
+ment improves from 76.54% before realignment to 81.43%
+5
+
+
+after it, while dimension shuffling improves from 77.50%
+to 81.98%. Both after-realignment conditions largely close
+the gap to Scaffold-Only despite disrupting the original la-
+tent inputs. The Gaussian comparison further suggests that
+realignment can affect performance even when the injected
+vectors do not preserve the original task-specific state content.
+These contrasting responses show that the effect of ran-
+domization is model-dependent: it substantially degrades per-
+formance in Qwen3-4B but alleviates the original deficit in
+Qwen3-8B when applied after realignment. Since all these in-
+terventions retain the injected positions, the differences arise
+from the injected vectors rather than from the positions them-
+selves, which the Zero control in Section 5.3 examines further.
+The before- and after-realignment conditions use separately
+generated random draws, so their differences should be inter-
+preted as comparisons between intervention procedures rather
+than paired transformations of identical perturbations.
+5.2
+Information Accessibility I
+To examine information accessibility in the latent interface,
+we probe how much information about a question’s domain
+can be decoded from hidden states and realigned latent in-
+puts, using the hidden states of TextMAS as a text reference.
+Contrasting coarse domain labels with finer subdomain la-
+bels further indicates how specific the decodable information
+is. Note that these probes measure this aspect of the rep-
+resentations rather than their overall information content or
+usefulness for reasoning.
+5.2.1
+Experimental Settings
+We analyze Qwen3-4B and 8B using states saved from La-
+tentMAS (K = 20) and TextMAS runs. For each question
+and agent, we compare LatentMAS hidden states hj, their
+realigned latent inputs r j, and TextMAS hidden states htext
+j
+predicting the j + 1-th output token. We evaluate the first
+state (htext
+0 , h0, or r0) and the concatenation of 20 states in
+order (htext
+0−19, h0−19, or r0−19). Although htext
+0
+and h0 are the
+last prompt-position hidden states, they are different because
+the agent’s prompt and context are different. For each model,
+agent, and representation, we train an L2-regularized logistic-
+regression probe. We use nested cross-validation with five
+outer folds for evaluation and three inner folds for selecting
+the regularization parameter by accuracy. We use Zero as the
+baseline, which supplies all-zero feature vectors to the same
+classifier under the same evaluation protocol. All conditions
+share the same data splits.
+We use GPQA’s official domain (Physics, Chemistry, and
+Biology) and subdomain labels to probe coarse- and fine-
+grained domain information [14], with details provided in
+Appendix C.2.
+We report Macro-F1 of pooled outer-fold predictions, giv-
+ing equal weight to each class.
+5.2.2
+Results of Information Accessibility
+Table 6 reports the probe results. All representations outper-
+form the Zero baseline, so domain information is decodable
+Table 6: Domain and subdomain classification Macro-F1 (%) on
+GPQA.
+Domain
+Subdomain
+Planner Critic Refiner Planner Critic Refiner
+Zero
+21.67 21.67
+21.67
+6.08
+6.08
+6.08
+Qwen3-4B
+htext
+0
+90.23 79.75
+85.67
+46.31 30.63
+23.20
+h0
+85.67 76.08
+68.05
+43.78 37.92
+26.28
+r0
+85.67 76.08
+68.06
+43.71 37.65
+26.51
+htext
+0−19
+94.52 78.57
+81.11
+50.37 22.63
+30.06
+h0−19
+79.35 63.60
+58.49
+25.83 22.93
+21.06
+r0−19
+81.40 65.80
+61.34
+27.99 20.40
+20.27
+Qwen3-8B
+htext
+0
+88.96 82.34
+76.69
+43.72 29.87
+32.58
+h0
+88.95 74.07
+58.12
+47.12 35.28
+23.54
+r0
+90.71 72.11
+60.96
+43.86 29.36
+20.87
+htext
+0−19
+94.67 81.47
+76.50
+62.11 33.34
+31.47
+h0−19
+61.76 49.94
+44.83
+22.58 15.65
+11.99
+r0−19
+51.73 39.42
+41.06
+17.51 14.47
+9.00
+from each of them; we therefore focus on the gap between
+text and latent representations.
+At the first state, latent representations are close to text.
+Averaged over the three agents, h0 is about 9 points below
+htext
+0
+in domain Macro-F1 for both models and on par with it
+in subdomain Macro-F1 (35.99 vs. 33.38 for Qwen3-4B and
+35.31 vs. 35.39 for Qwen3-8B).
+The gap widens as states accumulate, because text rep-
+resentations keep their decodability while latent representa-
+tions lose it. For example, from the first state to 20 states,
+Qwen3-8B Planner’s subdomain Macro-F1 rises from 43.72
+to 62.11 for text but falls from 47.12 to 22.58 for latent hidden
+states. Averaged over agents, the domain gap grows to 17.59
+(Qwen3-4B) and 32.04 (Qwen3-8B) points, and the subdo-
+main gap, absent at the first state, opens to 11.08 and 25.57.
+Finer-grained information also fades faster within the latent
+trajectory. Measured as Macro-F1 above the Zero baseline,
+h0−19 keeps 83% and 59% of the domain signal of h0 but only
+57% and 36% of its subdomain signal. For Qwen3-8B, r0−19
+reaches only 9.00–17.51 subdomain Macro-F1, against 6.08
+for Zero. These results suggest that latent representations
+retain mainly coarse, domain-level information and little iden-
+tifiable task-specific information, so the latent interface may
+carry too little specific information to benefit the receiver.
+Realignment explains only part of this decline. For Qwen3-
+8B, r0−19 falls below h0−19 for every agent and label set,
+consistent with its incompatible realignment (Section 5.1).
+In the tied Qwen3-4B, however, whose realignment is near-
+identity, h0−19 and r0−19 decline by similar amounts. The
+decline therefore also arises in the hidden states themselves,
+which we relate to propagation in Section 5.3.
+6
+
+
+1 10 20 40
+80
+Latent steps K
+60
+65
+70
+75
+80
+85
+Mean accuracy (%)
+(a) Qwen3-4B
+1 10 20 40
+80
+Latent steps K
+(b) Qwen3-8B
+LatentMAS
+LatentMAS w/o Wa
+Zero (K = 1, 20)
+Scaffold-Only
+Figure 2: Effects of latent steps K, shown as mean accuracies
+(%) across seven benchmarks.
+5.3
+Propagation Dynamics P
+Each latent step updates both the hidden state and the retained
+context, which jointly influence subsequent computation. We
+therefore examine whether increasing the number of latent
+steps amplifies distortion, comparing LatentMAS with and
+without Wa across latent steps K (Figure 2; Appendix Ta-
+ble 11). For the untied Qwen3-8B, this comparison is domi-
+nated by realignment rather than propagation: with Wa, mean
+accuracy falls from 81.22% at K = 1 to 65.38% at K = 10
+and then plateaus (63.47% at K = 80), whereas without Wa it
+stays between 81.27% and 81.86% for all K, consistent with
+Section 5.1. To separate propagation from realignment, we
+therefore focus on the tied Qwen3-4B, whose realignment is
+near-identity.
+Negative Effects Beyond Realignment. In contrast to this
+step change, Qwen3-4B degrades gradually. With Wa, mean
+accuracy decreases from 79.45% at K = 1 to 72.92% at
+K = 20 and 64.29% at K = 80. Without Wa, it likewise de-
+creases from 78.56% to 73.69% and 63.64%, respectively.
+The reductions from K = 1 to K = 80 are therefore simi-
+lar: 15.16 and 14.92%. This behavior is consistent with the
+near-identity realignment matrix of the tied Qwen3-4B model.
+More importantly, removing Wa does not prevent the degra-
+dation, showing that a nontrivial linear realignment is not
+necessary for prolonged latent feedback to be harmful. Re-
+peatedly processing hidden states as inputs can alter the evolv-
+ing context in ways that impair subsequent generation, even
+when the input and output embedding matrices are already
+aligned. These results support a negative effect of extended
+latent propagation and are consistent with harmful deviations
+being carried forward or amplified. They do not, however,
+directly measure per-step distortion or establish that distortion
+increases at every step.
+Injected Content Matters.
+The Zero controls help dis-
+tinguish these effects from merely adding input positions.
+At K = 20, Zero achieves 78.93% on Qwen3-4B, close to
+Scaffold-Only at 79.16%. This contrasts with the degradation
+under both latent conditions. Thus, within the tested controls,
+the observed losses are not explained by the number of in-
+jected positions alone; they depend on the injected vectors
+and their interaction with subsequent computation.
+Information Loss Along the Trajectory. This degradation
+parallels the information loss in Section 5.2. For Qwen3-4B,
+decodability declines from r0 to r0−19, with agent-averaged
+domain Macro-F1 falling from 76.60 to 69.51 and subdo-
+main Macro-F1 from 35.96 to 22.89 (Table 6). Later latent
+inputs therefore carry less question-specific information, yet
+the normalization in realignment, applied with or without Wa,
+keeps them at the norm of an input embedding. Such inputs
+approach the norm-preserving perturbations in Section 5.1,
+which reduce Qwen3-4B to 42.44–46.49%, whereas Zero in-
+puts, which inject no signal, leave it close to Scaffold-Only.
+Propagation may thus harm Qwen3-4B by gradually turning
+latent inputs into vectors that carry little information but still
+have the scale of input embeddings. This account is con-
+sistent with the observed trends, but we do not measure the
+information carried by each step, so it remains a hypothesis.
+5.4
+Answer to RQ2
+The internal analyses locate where the RQ1 deficit arises
+within the interface, with the three components contribut-
+ing differently. First, the additional input positions are not
+harmful by themselves: Zero replacement, which keeps every
+injected position, stays close to Scaffold-Only in both models
+(Table 5), so the losses arise from the injected vectors and
+how they are processed. On the benefit side, latent represen-
+tations retain coarse domain information, close to text at the
+first state. However, as latent states accumulate, the gap to
+text widens and finer-grained information fades faster, so the
+latent interface carries little fine-grained information (Sec-
+tion 5.2). The remaining limitations arise from realignment
+and propagation. For the untied Qwen3-8B, incompatible
+realignment largely accounts for the deficit, which appears as
+a step change by K = 10 rather than accumulating over latent
+steps (Sections 5.1 and 5.3). In the tied Qwen3-4B, where
+realignment is near-identity and propagation can thus be iso-
+lated, accuracy degrades gradually with the number of latent
+steps, from 79.45% at K = 1 to 64.29% at K = 80, possibly
+because later latent inputs carry less information while keep-
+ing the scale of input embeddings (Section 5.3). Alignment
+alone therefore does not guarantee useful latent inputs. Hence,
+the coarse information preserved in latent representations is
+not sufficient for effective communication, since the interface
+carries little fine-grained information and its benefit can be
+outweighed by realignment and propagation failures.
+6
+Related Work
+Latent Reasoning and Communication. Latent reasoning
+replaces intermediate text with recurrent continuous states vit-
+rained realignment [9,15]. Multi-agent systems communicate
+through several such carriers [6,8,13]. LatentMAS combines
+realignment and recurrent latent steps without training [23].
+RecursiveMAS and DiffMAS jointly optimize latent collab-
+oration, while LaTER couples a LatentMAS-style transition
+with explicit verification [11, 19, 20]. These works report
+accuracy or efficiency gains of complete systems without
+separating the latent interface from the agent harness.
+7
+
+
+Interpreting Latent Reasoning. Dilgren et al. [5] first test
+whether latent tokens are necessary, then recover verifiable
+textual traces when they are used. Other work reconstructs
+and intervenes on latent reasoning states, investigating the
+trajectory and faithfulness [1, 2, 7]. These studies concern
+trained within-model reasoning. We instead study multi-agent
+systems and focus on latent contributions rather than trajec-
+tory.
+Analyzing Latent Multi-Agent Interfaces. Closest to our
+causal motivation, Zhang et al. [21] replace current-example
+messages with multiple ablations to separate message pres-
+ence, example-specific content, and separate-agent value.
+Zhang et al. [22] similarly distinguish latent-token content
+from span-position and token-budget effects on VLMs. We
+study a complementary locus: LatentLens decouples the latent
+interface both from the agent harness and into its components.
+Accordingly, we identify interface contributions rather than
+claiming a quantitative causal decomposition or identical fail-
+ure modes across latent methods.
+7
+Conclusion
+In this work, we propose LatentLens, a framework that de-
+couples latent interfaces in multi-agent systems at two levels.
+At the external level (RQ1), scaffold-controlled evaluation
+shows that, relative to the same agent harness, the latent inter-
+face does not improve and can substantially degrade overall
+multi-agent performance. At the internal level (RQ2), La-
+tentLens decomposes the interface into realignment compat-
+ibility, information accessibility, and propagation dynamics.
+Latent representations retain some domain information, but
+incompatible realignment largely accounts for the deficit of
+the untied Qwen3-8B, and extended latent propagation de-
+grades even the tied Qwen3-4B. Our framework organizes
+hypotheses about these components rather than providing a
+quantitative causal decomposition. Our findings suggest that,
+beyond preserving information, successful latent interfaces
+require compatible realignment, accessible information, and
+stable propagation.
+Limitations
+Our empirical study uses LatentMAS as a primary case study.
+Trainable latent-communication methods introduce variables
+beyond realignment, including the training objective and data,
+as well as the alignment between the learned latent channel
+and supervised textual chain-of-thought traces. However, our
+findings about realignment compatibility and propagation dy-
+namics can motivate the future design for both trained and
+training-free methods; extending the proposed diagnostics to
+both methods is an important direction for future work. Al-
+though the main task comparisons use one random seed, we
+conduct McNemar’s tests to assess statistical significance be-
+tween condition comparisons. Furthermore, the information
+probes measure linear decodability of domain labels rather
+than direct use of the decoded information by a receiver. Fi-
+nally, the tied and untied checkpoints also differ in model size
+and other architectural properties; our within-model realign-
+ment interventions reduce, but do not eliminate this source of
+confounding.
+Ethical Considerations
+This work is intended to improve the understanding and relia-
+bility of latent communication in multi-agent systems rather
+than to support deployment in high-stakes settings. Latent
+interfaces may make communication less directly inspectable
+than textual interaction and can propagate errors across agents
+without an explicit textual trace. Consequently, systems using
+such interfaces should retain appropriate monitoring, external
+evaluation, and human oversight, particularly in safety-critical
+applications.
+Our study uses publicly available datasets and open-weight
+language models, and does not involve new data collection,
+human-subject experiments, or personally identifiable infor-
+mation. We use the datasets only for their intended research
+and evaluation purposes and will release our implementation
+upon publication, subject to the licenses and terms of the cor-
+responding models and datasets, to facilitate reproducibility
+and independent verification. Further, we disclose our usage
+of AI in Appendix A.
+References
+[1] Darpan Aswal, Thomas Palmeira Ferraz, Yongxin Zhou,
+and Maxime Peyrard.
+Observable Patterns Are Not
+Explanations: A Causal-Geometric Analysis of Latent
+Reasoning Models. In Conference on Empirical Meth-
+ods in Natural Language Processing (EMNLP), pages
+1898–1938. ACL, 2026. 8
+[2] Shuochen Chang, Tong Bai, Xiaofeng Zhang, Qianli Ma,
+Qingyang Liu, Zhaohe Liao, Yibo Miao, and Li Niu.
+Unlocking the Black Box of Latent Reasoning: An
+Interpretability-Guided Approach to Intervention. In
+Annual Meeting of the Association for Computational
+Linguistics (ACL), pages 34019–34032. ACL, 2026. 8
+[3] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot,
+Ashish Sabharwal, Carissa Schoenick, and Oyvind
+Tafjord.
+Think you have Solved Question Answer-
+ing? Try ARC, the AI2 Reasoning Challenge. CoRR
+abs/1803.05457, 2018. 3, 10
+[4] Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian,
+Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plap-
+pert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano,
+Christopher Hesse, and John Schulman.
+Training
+Verifiers to Solve Math Word Problems.
+CoRR
+abs/2110.14168, 2021. 3, 10
+[5] Connor Dilgren and Sarah Wiegreffe. Are Latent Rea-
+soning Models Easily Interpretable? In Conference on
+Language Modeling (COLM), 2026. 8
+[6] Zhuoyun Du, Runze Wang, Huiyu Bai, Zouying Cao,
+Xiaoyong Zhu, Yu Cheng, Bo Zheng, Wei Chen, and
+Haochao Ying. Enabling Agents to Communicate En-
+tirely in Latent Space. In Annual Meeting of the As-
+sociation for Computational Linguistics (ACL), pages
+27106–27129. ACL, 2026. 1, 3, 7
+8
+
+
+[7] Sabari Iyyappan Duraipandian, Shreya Sanjay Boy-
+ane, Manju Nagesh, Jerome Francis, Archana Vaid-
+heeswaran, and Kevin Zhu. Interpreting Latent CoT Rea-
+soning as Dynamical Systems. CoRR abs/2607.09698,
+2026. 8
+[8] Tianyu Fu, Zihan Min, Hanling Zhang, Jichao Yan, Guo-
+hao Dai, Wanli Ouyang, and Yu Wang. Cache-to-Cache:
+Direct Semantic Communication Between Large Lan-
+guage Models. In International Conference on Learning
+Representations (ICLR), 2026. 1, 7
+[9] Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li,
+Zhiting Hu, Jason Weston, and Yuandong Tian. Train-
+ing Large Language Models to Reason in a Continuous
+Latent Space. CoRR abs/2412.06769, 2024. 1, 3, 7
+[10] Sirui Hong, Mingchen Zhuge, Jonathan Chen, Xiawu
+Zheng, Yuheng Cheng, Jinlin Wang, Ceyao Zhang, Zili
+Wang, Steven Ka Shing Yau, Zijuan Lin, Liyang Zhou,
+Chenyu Ran, Lingfeng Xiao, Chenglin Wu, and Jür-
+gen Schmidhuber. MetaGPT: Meta Programming for A
+Multi-Agent Collaborative Framework. In International
+Conference on Learning Representations (ICLR), 2024.
+1
+[11] Xuan Li, Yining Wang, Yuchen Liu, Guanjun Liu, Delai
+Qiu, Shengping Liu, Jiaen Liang, Wei Huang, Jun Yu,
+and Junnan Zhu. LaTER: Efficient Test-Time Reasoning
+via Latent Exploration and Explicit Verification. CoRR
+abs/2605.07315, 2026. 2, 7, 9
+[12] Jiawei Liu, Chunqiu Steven Xia, Yuyao Wang, and Ling-
+ming Zhang. Is Your Code Generated by ChatGPT Re-
+ally Correct? Rigorous Evaluation of Large Language
+Models for Code Generation. In Annual Conference
+on Neural Information Processing Systems (NeurIPS).
+NeurIPS, 2023. 3, 10
+[13] Chau Pham, Boyi Liu, Yingxiang Yang, Zhengyu Chen,
+Tianyi Liu, Jianbo Yuan, Bryan A. Plummer, Zhaoran
+Wang, and Hongxia Yang. Let Models Speak Ciphers:
+Multiagent Debate through Embeddings. In Interna-
+tional Conference on Learning Representations (ICLR),
+2024. 1, 7
+[14] David Rein, Betty Li Hou, Asa Cooper Stickland, Jack-
+son Petty, Richard Yuanzhe Pang, Julien Dirani, Ju-
+lian Michael, and Samuel R. Bowman.
+GPQA: A
+Graduate-Level Google-Proof Q&A Benchmark. CoRR
+abs/2311.12022, 2023. 3, 6, 10
+[15] Zhenyi Shen, Hanqi Yan, Linhai Zhang, Zhanghao Hu,
+Yali Du, and Yulan He. CODI: Compressing Chain-of-
+Thought into Continuous Space via Self-Distillation. In
+Conference on Empirical Methods in Natural Language
+Processing (EMNLP), pages 677–693. ACL, 2025. 7
+[16] Qwen Team.
+Qwen3 Technical Report.
+CoRR
+abs/2505.09388, 2025. 1, 3, 4
+[17] Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu,
+Beibin Li, Erkang Zhu, Li Jiang, Xiaoyun Zhang,
+Shaokun Zhang, Jiale Liu, Ahmed Hassan Awadallah,
+Ryen W White, Doug Burger, and Chi Wang. AutoGen:
+Enabling Next-Gen LLM Applications via Multi-Agent
+Conversations. In Conference on Language Modeling
+(COLM), 2024. 1
+[18] Hang Yang, Hao Chen, Hui Guo, Yineng Chen, Ching-
+sheng Lin, Shu Hu, Jinrong Hu, Xi Wu, and Xin Wang.
+LLM-MedQA: Enhancing Medical Question Answer-
+ing through Case Studies in Large Language Models.
+In International Joint Conference on Neural Networks
+(IJCNN), pages 1–8. IEEE, 2025. 3, 10
+[19] Xiyuan Yang, Jiaru Zou, Rui Pan, Ruizhong Qiu, Pan
+Lu, Shizhe Diao, Jindong Jiang, Hanghang Tong, Tong
+Zhang, Markus J. Buehler, Jingrui He, and James Zou.
+Recursive Multi-Agent Systems. In Annual Conference
+on Neural Information Processing Systems (NeurIPS).
+NeurIPS, 2026. 2, 7, 9
+[20] Ye Yu, Heming Liu, Haibo Jin, Xiaopeng Yuan, Peng
+Kuang, and Haohan Wang. Learning to Communicate:
+Toward End-to-End Optimization of Multi-Agent Lan-
+guage Systems. CoRR abs/2604.21794, 2026. 2, 7,
+9
+[21] Huixiang Zhang and Mahzabeen Emu. Do Latent Chan-
+nels Actually Communicate? A Causal Audit of Latent
+Multi-Agent LLM. CoRR abs/2607.26773, 2026. 2, 8
+[22] Tianyi Zhang, Mahtab Bigverdi, and Ranjay Krishna.
+Ablate-to-Validate: Are Vision-Language Models Re-
+ally Using Continuous Thought Tokens?
+CoRR
+abs/2605.21642, 2026. 8
+[23] Jiaru Zou, Xiyuan Yang, Ruizhong Qiu, Gaotang Li,
+Katherine Tieu, Pan Lu, Ke Shen, Hanghang Tong, Yejin
+Choi, Jingrui He, James Zou, Mengdi Wang, and Ling
+Yang. Latent Collaboration in Multi-Agent Systems. In
+International Conference on Machine Learning (ICML).
+PMLR, 2026. 1, 2, 3, 4, 7, 9
+A
+Disclosure of AI Usage
+Throughout the development phase, AI-based tools integrated
+into VSCode were used to assist with debugging the imple-
+mentation of our framework. During manuscript preparation,
+we used LLMs for language polishing and grammatical cor-
+rections. Notwithstanding this limited use of AI assistance
+for specific technical and editorial tasks, the main body of the
+work was carried out by the human authors.
+B
+Realignment Function
+A latent interface instead realigns a hidden state directly into
+a continuous input, bypassing discrete token selection and
+input token embedding. We denote this as rt = Realign(ht),
+where ht is the source hidden state and rt is the realigned
+vector supplied as the next input embedding.
+In this study, we consider a widely used realignment func-
+tion [11,19,20,23]:
+rt = htWa,where Wa ≈W †
+outWin.
+(3)
+9
+
+
+W †
+out is a pseudo-inverse of Wout. This is a conceptual defini-
+tion.
+Formally, Wa is obtained by regularized least squares:
+Wa =
+
+W ⊤
+outWout +λId
+−1
+W ⊤
+outWin,
+(4)
+where λ > 0 is the regularization coefficient. The realigned
+vector is rescaled using the mean input embedding norm:
+rt = α
+htWa
+max(∥htWa∥2,ε),
+α = 1
+V
+V
+∑
+v=1
+∥Win[v]∥2,
+(5)
+where ε > 0 ensures numerical stability.
+C
+Models, Datasets, and Experimental Details
+C.1
+Models
+Table 7 lists the checkpoints used in the main experiments,
+generalization study, and embedding-matrix analysis. Qwen3-
+4B and Qwen3-8B are the primary models, while Qwen3-14B
+is used for the generalization experiments.
+C.2
+Datasets
+The seven benchmarks cover three fields: (i) math and science
+reasoning: GSM8K [4], GPQA [14], and MedQA [18]; (ii)
+commonsense reasoning: ARC-Easy and ARC-Challenge [3];
+(iii) code generation: MBPP+ [12] and HumanEval+ [12].
+We evaluate the complete split listed in Table 8 for every
+condition unless otherwise stated. The MedQA evaluation
+uses the 300-example test set distributed with the AgentFlow
+evaluation data. The maximum generation budget is shared
+across compared conditions within each task.
+For domain probing, we use the official GPQA domain
+and subdomain labels aligned to the question order of our
+evaluation runs. We exclude subdomains with fewer than
+five examples so that every retained class can occur in each
+outer test fold and each inner validation fold. The excluded
+classes are Condensed Matter Physics (one example), Inor-
+ganic Chemistry (one example), Optics and Acoustics (one
+example), and Genetics (four examples). This leaves 191
+questions with three domains and nine subdomains. Both
+classification tasks use exactly these questions, and Table 9
+reports the retained label counts.
+C.3
+Generation and Computation
+The main experiments use the sequential Planner–Critic–
+Refiner–Judger pipeline, with K = 20 latent steps per non-
+judger agent; the propagation study additionally evaluates
+K ∈{1,10,20,40,80}. Generation uses temperature 0.6, nu-
+cleus probability 0.95, and seed 42; top-k is inherited from
+each checkpoint’s generation configuration. The core La-
+tentMAS and replay-intervention runs use Hugging Face
+Transformers in bfloat16 with batch size one on a single
+NVIDIA A100 GPU. The language-model weights remain
+frozen throughout all experiments. The realignment matrix
+is solved in float32 with ridge coefficient λ = 10−5, and each
+realigned vector is rescaled to the mean input-embedding
+norm with denominator clamp ε = 10−6. Replay interven-
+tions reconstruct the same prompt-prefill and per-latent-step
+computation as the source rollout; the unchanged replay con-
+trol in Appendix G verifies exact task-level agreement before
+interventions are interpreted.
+D
+Full Task-Level Results
+Tables 10 and 11 expand the seven-task averages reported in
+the main text into results for each benchmark.
+E
+Code Generation Failures
+In Table 3, we observe that the largest reductions occur on
+code generation tasks, i.e., MBPP+ and HumanEval+, while
+other benchmarks show smaller changes. Based on the gen-
+erated answers and execution logs, we classify failures into
+invalid outputs and execution failures. Table 12 shows a sub-
+stantial increase in invalid outputs under LatentMAS for both
+models, while the difference in execution failure numbers is
+small. For example, on Qwen3-8B, the number of invalid
+MBPP+ outputs rises from 35 under Scaffold-Only to 207
+under LatentMAS. Unlike other benchmarks scoring a final
+answer extracted from \boxed{FINAL ANSWER}, code eval-
+uation requires executable code. This pattern suggests that
+such a strict requirement may make these tasks particularly
+sensitive to distortion introduced by the latent interface.
+F
+Generalizability of RQ1 Findings
+Table 13 shows Qwen3-14B performance on text baselines,
+the Scaffold-Only control, and LatentMAS under different
+latent steps K. Scaffold-Only (84.35%) lies between Sin-
+gle (82.22%) and TextMAS (85.67%), while LatentMAS at
+K = 20 falls below it on all seven benchmarks, each signifi-
+cant under McNemar’s test. Unlike Qwen3-4B and 8B, the
+losses also reach GSM8K and ARC, where the smaller mod-
+els stay within about 3% of Scaffold-Only. The model also
+exhibits a substantial decrease as latent feedback is extended.
+Qwen3-14B is untied (Section 5.1.1), and its embedding re-
+construction error is consistent with realignment contributing
+to this degradation; the step sweep is descriptive and does not
+isolate realignment from propagation.
+G
+Saved-State Replay Validation
+Because our ablations reuse saved states from LatentMAS,
+we validate that replaying the unmodified states reproduces
+the source rollout. Table 14 reports the replay performance
+of Qwen3-4B and Qwen3-8B without interventions. Both
+models reproduce the original LatentMAS task-level perfor-
+mance exactly, confirming that the replayed states are valid
+for evaluating the effects of ablations.
+10
+
+
+Table 7: Model checkpoints used in the experiments.
+Model
+HuggingFace
+#Downloads in Sep. 2026 Experimental Use
+Qwen3-4B
+Qwen/Qwen3-4B
+12,345,694
+Main; matrix analysis
+Qwen3-8B
+Qwen/Qwen3-8B
+9,647,139
+Main; matrix analysis
+Qwen3-14B
+Qwen/Qwen3-14B
+6,164,691
+Generalization; matrix analysis
+Llama-3.1-8B-Instruct meta-llama/Llama-3.1-8B-Instruct 5,858,450
+Matrix analysis
+Llama-3.2-3B-Instruct meta-llama/Llama-3.2-3B-Instruct 1,468,032
+Matrix analysis
+Table 8: Dataset splits, evaluation sizes, and maximum generation budgets used in the seven-benchmark evaluation.
+Dataset
+Dataset Identifier
+Split #Examples Max New Tokens
+GSM8K
+gsm8k/main
+Test
+1,319
+4,096
+GPQA Diamond fingertap/GPQA-Diamond
+Test
+198
+10,000
+MedQA
+AgentFlow evaluation copy
+Test
+300
+8,192
+ARC-Easy
+allenai/ai2_arc/ARC-Easy
+Test
+2,376
+4,096
+ARC-Challenge
+allenai/ai2_arc/ARC-Challenge Test
+1,172
+4,096
+MBPP+
+evalplus/mbppplus
+Test
+378
+8,192
+HumanEval+
+evalplus/humanevalplus
+Test
+164
+8,192
+Table 9: Official domain and subdomain label counts in the matched 191-question GPQA subset.
+Label
+Count
+Domain
+Physics
+84
+Chemistry
+92
+Biology
+15
+Subdomain
+Astrophysics
+13
+Chemistry (General)
+20
+Electromagnetism and Photonics
+6
+High-Energy Particle Physics
+14
+Molecular Biology
+15
+Organic Chemistry
+72
+Physics (General)
+19
+Quantum Mechanics
+25
+Relativistic Mechanics
+7
+11
+
+
+Table 10: Full task-level effects of realignment at K = 20 (%). Pre/Post denotes whether the perturbation is applied before or after
+realignment; Avg. is the unweighted seven-task mean; HE+ denotes HumanEval+.
+Condition
+GSM8K GPQA MedQA ARC-E ARC-C MBPP+
+HE+
+Avg.
+Qwen3-4B
+Scaffold-Only
+90.67
+50.51
+67.67
+97.18
+93.34
+74.87 79.88 79.16
+LatentMAS
+90.07
+42.42
+66.67
+95.37
+90.53
+59.52 65.85 72.92
+LatentMAS w/o Wa
+88.63
+47.98
+64.00
+94.82
+90.36
+61.11 68.90 73.69
+Zero
+89.92
+46.97
+65.33
+97.56
+92.92
+73.81 85.98 78.93
+Norm-Gaussian (Pre)
+87.72
+27.78
+30.00
+25.76
+26.45
+48.15 51.22 42.44
+Norm-Gaussian (Post)
+87.72
+25.25
+32.67
+24.58
+26.88
+50.26 54.88 43.18
+Dim. Shuffle (Pre)
+87.95
+30.30
+32.33
+32.53
+32.94
+52.65 56.71 46.49
+Dim. Shuffle (Post)
+87.72
+28.28
+34.67
+33.33
+30.72
+52.38 50.61 45.39
+Qwen3-8B
+Scaffold-Only
+92.04
+56.06
+74.67
+98.32
+94.37
+74.34 81.71 81.64
+LatentMAS
+92.27
+42.93
+66.00
+97.90
+93.94
+26.46 29.88 64.20
+LatentMAS w/o Wa
+92.04
+52.53
+75.33
+98.27
+95.31
+75.13 81.71 81.47
+Zero
+92.49
+54.55
+77.67
+98.19
+94.97
+76.72 83.54 82.59
+Norm-Gaussian (Pre)
+91.96
+48.99
+74.33
+98.44
+94.54
+61.64 65.85 76.54
+Norm-Gaussian (Post)
+91.74
+55.05
+74.33
+98.32
+94.80
+74.07 81.71 81.43
+Dim. Shuffle (Pre)
+90.90
+51.01
+73.67
+98.57
+94.88
+64.55 68.90 77.50
+Dim. Shuffle (Post)
+92.19
+53.54
+74.67
+98.36
+94.80
+76.19 84.15 81.98
+12
+
+
+Table 11: Full task-level effects of latent steps K (%). K is the number of latent steps per non-judger agent; Avg. is the unweighted
+seven-task mean; HE+ denotes HumanEval+.
+Condition
+GSM8K GPQA MedQA ARC-E ARC-C MBPP+
+HE+
+Avg.
+Qwen3-4B
+Scaffold-Only
+90.67
+50.51
+67.67
+97.18
+93.34
+74.87 79.88 79.16
+LatentMAS
+K = 1
+90.07
+50.00
+67.67
+97.26
+93.17
+73.81 84.15 79.45
+K = 10
+90.07
+45.45
+65.67
+96.76
+92.15
+61.64 68.29 74.29
+K = 20
+90.07
+42.42
+66.67
+95.37
+90.53
+59.52 65.85 72.92
+K = 40
+87.95
+41.92
+61.00
+91.29
+87.63
+55.03 64.02 69.83
+K = 80
+84.31
+28.28
+53.67
+83.21
+78.58
+57.94 64.02 64.29
+LatentMAS w/o Wa
+K = 1
+90.75
+48.48
+63.67
+97.31
+93.43
+74.60 81.71 78.56
+K = 10
+89.61
+46.46
+65.33
+97.01
+92.83
+61.90 72.56 75.10
+K = 20
+88.63
+47.98
+64.00
+94.82
+90.36
+61.11 68.90 73.69
+K = 40
+88.93
+36.36
+62.00
+91.50
+86.35
+59.52 70.12 70.68
+K = 80
+82.56
+23.74
+54.67
+82.45
+78.24
+59.79 64.02 63.64
+Zero
+K = 1
+90.07
+44.95
+68.00
+97.26
+93.00
+75.93 84.76 79.14
+K = 20
+89.92
+46.97
+65.33
+97.56
+92.92
+73.81 85.98 78.93
+Qwen3-8B
+Scaffold-Only
+92.04
+56.06
+74.67
+98.32
+94.37
+74.34 81.71 81.64
+LatentMAS
+K = 1
+91.66
+52.02
+75.00
+98.32
+95.31
+73.28 82.93 81.22
+K = 10
+92.34
+45.45
+67.00
+97.85
+93.77
+30.16 31.10 65.38
+K = 20
+92.27
+42.93
+66.00
+97.90
+93.94
+26.46 29.88 64.20
+K = 40
+90.45
+41.41
+69.67
+96.17
+92.92
+30.42 31.71 64.68
+K = 80
+89.99
+42.93
+66.00
+93.86
+90.44
+31.22 29.88 63.47
+LatentMAS w/o Wa
+K = 1
+92.12
+53.03
+73.00
+98.36
+94.54
+75.40 86.59 81.86
+K = 10
+91.81
+55.05
+74.67
+98.40
+95.22
+74.60 81.71 81.64
+K = 20
+92.04
+52.53
+75.33
+98.27
+95.31
+75.13 81.71 81.47
+K = 40
+91.96
+53.03
+74.33
+98.44
+95.31
+74.87 82.32 81.47
+K = 80
+92.34
+52.02
+73.00
+98.44
+95.39
+75.40 82.32 81.27
+Zero
+K = 1
+92.42
+54.55
+77.67
+98.53
+94.37
+73.28 81.71 81.79
+K = 20
+92.49
+54.55
+77.67
+98.19
+94.97
+76.72 83.54 82.59
+Table 12: Code-generation failures, shown as Scaffold-Only →LatentMAS. Invalid Output includes code-extraction failures and syntax
+errors. Execution Failure combines runtime exceptions, assertion failures, and timeouts.
+Dataset
+Model
+Invalid Output Execution Failure
+MBPP+
+(378)
+Qwen3-4B
+32→91
+63→62
+Qwen3-8B
+35→207
+62→71
+HE+
+(164)
+Qwen3-4B
+17→43
+16→13
+Qwen3-8B
+16→105
+14→10
+13
+
+
+Table 13: Performance (%) of Qwen3-14B under different settings across seven benchmarks. ∆is the descriptive difference between
+LatentMAS (K = 20) and Scaffold-Only; “∗” marks significance under McNemar’s test (Holm-adjusted p < 0.05), as in Table 3.
+Condition
+GSM8K
+GPQA MedQA ARC-E ARC-C MBPP+
+HE+
+Avg.
+Qwen3-14B
+Single
+90.45
+51.52
+80.33
+97.81
+93.17
+75.66
+86.59
+82.22
+Judger-Only (K = 0)
+90.75
+52.02
+82.33
+97.73
+93.69
+73.54
+83.54
+81.94
+Scaffold-Only
+92.27
+57.58
+80.67
+98.78
+96.08
+77.25
+87.80
+84.35
+TextMAS
+92.95
+61.62
+79.00
+98.65
+95.65
+80.95
+90.85
+85.67
+LatentMAS (K = 10)
+89.23
+46.46
+68.33
+97.05
+94.03
+55.03
+54.27
+72.06
+LatentMAS (K = 20)
+81.88
+27.78
+43.33
+92.55
+86.86
+36.77
+29.27
+56.92
+LatentMAS (K = 40)
+60.12
+6.06
+6.00
+48.11
+50.26
+19.84
+7.32
+28.24
+LatentMAS (K = 80)
+32.68
+0.51
+0.67
+5.56
+4.10
+3.97
+3.05
+7.22
+∆(LatentMAS (K = 20) −Scaffold)
+-10.39∗-29.80∗
+-37.33∗
+-6.23∗
+-9.22∗
+-40.48∗-58.54∗-27.42
+Table 14: Replay validation for Qwen3-4B and Qwen3-8B at K = 20, seed 42. Entries are task accuracy (%). Exact task-level agreement
+is an empirical validation of this replay implementation.
+Condition
+GSM8K GPQA MedQA ARC-E ARC-C MBPP+
+HE+
+Avg.
+Qwen3-4B
+LatentMAS
+90.07
+42.42
+66.67
+95.37
+90.53
+59.52 65.85 72.92
+Saved-State Replay
+90.07
+42.42
+66.67
+95.37
+90.53
+59.52 65.85 72.92
+Qwen3-8B
+LatentMAS
+92.27
+42.93
+66.00
+97.90
+93.94
+26.46 29.88 64.20
+Saved-State Replay
+92.27
+42.93
+66.00
+97.90
+93.94
+26.46 29.88 64.20
+14

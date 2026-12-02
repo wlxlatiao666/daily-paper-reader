@@ -1,0 +1,2289 @@
+SkillACE: Fine-Grained Agent Skill Evolution
+via an Adaptive Error Taxonomy
+Kangcheng Luo1*, Weijia Zhang2*, Jue Zhang1, Yiming Jia, Zhe Li1,
+Xuzheng Chen1, Chenglei Shen, Shuheng Cao, Hongyi Du,
+Yijie Lu1, Xingyuan Lu, Zhenwei An, Kun Xu, Yansong Feng1†
+1Peking University
+2Yale University
+luokangcheng@stu.pku.edu.cn
+fengyansong@pku.edu.cn
+Abstract
+Skill self-evolution enables large language
+model (LLM) agents to accumulate reusable
+procedural knowledge from execution experi-
+ence without updating parameters. Existing
+methods either consolidate this experience into
+a single shared Skill or maintain a library of
+Skills, each revised with feedback from the
+tasks that invoke it. Tasks sharing a Skill, how-
+ever, often fail for different reasons, so each
+revision mixes unrelated errors and a rule that
+fixes one error interferes with other tasks. We
+argue that error categories are the natural unit
+for organizing and revising Skills, because fail-
+ures that share an error call for the same cor-
+rection. Since these errors vary across envi-
+ronments and only surface during execution,
+we propose SkillACE, which induces an adap-
+tive error taxonomy from observed failures and
+pairs each category with one fine-grained Skill
+revised only with that category’s failures. Be-
+cause this pairing persists throughout evolution,
+the correction for each error accumulates in its
+own Skill. On four agentic benchmarks, Skil-
+lACE outperforms all compared baselines, im-
+proving the average score by 11.5 points over
+using no Skill, and its Skills transfer effectively
+to other LLMs. These results establish the adap-
+tive error taxonomy as an effective unit for ac-
+cumulating agent experience.
+1
+Introduction
+Large language model (LLM) agents can complete
+complex, long-horizon tasks in interactive environ-
+ments (Dong et al., 2026), and their execution expe-
+rience can improve performance on subsequent un-
+seen tasks. Skills store this experience as reusable
+documents, allowing agents to accumulate procedu-
+ral knowledge without updating model parameters
+(Ni et al., 2026; Yang et al., 2026a; Mi et al., 2026;
+Qiu et al., 2026). As experience accumulates across
+*Equal contribution.
+†Corresponding author.
+tasks, a central design choice is the unit of accumu-
+lation, which decides both how Skills are organized
+and which failures revise each Skill.
+Existing methods either consolidate the experi-
+ence from all tasks into a single shared Skill (Ni
+et al., 2026; Yang et al., 2026a; Chen et al., 2026)
+or maintain a library of Skills, each revised with
+feedback from the tasks that invoke it (Mi et al.,
+2026; Zhou et al., 2026; Ma et al., 2026; Lin et al.,
+2026). However, tasks covered by the same Skill
+often fail for different reasons, so each revision of
+that Skill is driven by a mixture of unrelated er-
+rors. This leads to rule interference: a rule added
+to fix one error interferes with other tasks covered
+by the same Skill, breaking tasks that the agent
+could already solve (Appendix H). A few methods
+categorize failures, but their categories are prede-
+fined and coarse (Liu et al., 2026) or are used only
+to synthesize new Skills, which are never revised
+afterward (Zhang et al., 2026c).
+We argue that error categories are the natural unit
+for both organizing and revising Skills. Failures
+that share an error stem from the same deficiency
+in the agent’s actions or judgments, and therefore
+call for the same procedural correction (Zhu et al.,
+2025; Cemri et al., 2026). Error categories are finer
+than the set of tasks that invoke a Skill, so a cor-
+rection for one error does not interfere with tasks
+that fail for other reasons. They are also coarser
+than individual trajectories, so each revision draws
+on failures that recur across tasks and is less tied
+to the incidental details of a single trajectory. The
+errors an agent makes, however, vary across en-
+vironments and only surface during execution, so
+the error taxonomy must be induced from failures
+observed during evolution.
+We therefore propose SkillACE (Adaptive
+Category-guided Evolution), which organizes and
+revises Skills through an evolving error taxonomy
+(Figure 1). In each batch, the Solver executes tasks,
+the Reflector assigns each failure to an existing er-
+1
+arXiv:2611.37670v1  [cs.CL]  27 Nov 2026
+
+
+ror category or creates a new category for it, and
+the Evolver revises the Skill of each selected cate-
+gory using only failures of that category. A revised
+Skill enters the library only after passing local and
+global validation. Each error category is paired
+with one fine-grained Skill, and this pairing is kept
+throughout evolution. When an error recurs later,
+its failures are assigned to the existing category
+and revise the same Skill, so the correction for each
+error accumulates in a single Skill.
+We evaluate SkillACE on four agentic bench-
+marks spanning embodied interaction (Wang et al.,
+2022; Shridhar et al., 2021), web shopping (Yao
+et al., 2022), and spreadsheet manipulation (Ma
+et al., 2024).
+With Qwen3.6-35B-A3B (Qwen
+Team, 2026b) serving as the Solver, Reflector, and
+Evolver, SkillACE achieves the best result on every
+benchmark, improving the average score by 11.5
+points over using no Skill. The learned Skills also
+transfer effectively to Qwen3.5-9B (Qwen Team,
+2026a) and Gemma-4-12B-it (Gemma Team, 2026)
+without re-evolution.
+Our contributions are as follows: (1) An error-
+centric view of Skill evolution. We shift Skill
+evolution from task-centric to error-centric orga-
+nization: experience is grouped by the errors the
+agent makes, so that each Skill captures the correc-
+tion for one error and is shielded from revisions
+aimed at others. (2) Taxonomy-guided Skill evo-
+lution. SkillACE grows an error taxonomy from
+the agent’s own failures and binds each category to
+one fine-grained Skill throughout evolution, turn-
+ing recurring failures into cumulative refinement
+of the same Skill. (3) Strong and transferable
+gains. Experiments on four agentic benchmarks
+show that SkillACE achieves the best results and
+that the evolved Skills transfer effectively to other
+LLMs without re-evolution.
+2
+Related Work
+Learning and Evolving Skills from Experience.
+Agents learn from execution feedback by retaining
+past experiences in memory (Shinn et al., 2023;
+Zhao et al., 2023; Wang et al., 2023; Fang et al.,
+2025) or by optimizing their prompts and other
+components (Zhou et al., 2024; Agrawal et al.,
+2025). Skills are a form of such memory that
+stores procedural knowledge as reusable instruc-
+tions. They are constructed from trajectories (Ni
+et al., 2026; Wang et al., 2026) or user interactions
+(Yang et al., 2026b; Ma et al., 2026) and refined
+with execution feedback, validation, or training
+(Zhang et al., 2026a; Qiu et al., 2026; Zhang et al.,
+2026b; Yang et al., 2026a; Xia et al., 2026; Ouyang
+et al., 2026). These methods differ in the unit of ac-
+cumulation. Some consolidate the experience from
+all tasks into a single shared Skill (Ni et al., 2026;
+Yang et al., 2026a; Chen et al., 2026), while others
+maintain a library of Skills and revise each with
+feedback from the tasks that invoke it (Mi et al.,
+2026; Zhou et al., 2026; Ma et al., 2026; Lin et al.,
+2026). In both designs the unit is defined by tasks,
+so each Skill is revised by failures with different
+causes. SkillACE instead makes the error category
+the unit of accumulation, so each Skill is revised
+only by failures of one category.
+Failure Diagnosis for Skill Revision.
+Failure di-
+agnosis connects execution failures to their causes.
+AgentDebug locates critical errors within a trajec-
+tory to guide re-execution (Zhu et al., 2025), and
+AdaMAST induces error categories across runs as
+feedback for improving agent systems (Cemri et al.,
+2026). Their diagnoses, however, do not determine
+which knowledge a failure should revise. Some
+methods group failures to guide revision, but in
+limited ways: SkillForge relies on predefined di-
+mensions (Liu et al., 2026), Ratchet (Zhang et al.,
+2026c) uses failure clusters only to synthesize new
+Skills, never revising existing ones, and MNL (Su
+et al., 2026) clusters each batch by the subject of
+the question instead of by error and merges the
+distilled notes into memory entries matched by em-
+bedding similarity. In SkillACE, categories are
+induced from the errors behind observed failures
+and expanded as new errors emerge, and a recur-
+ring error is assigned to its existing category, so its
+later failures keep revising the same Skill.
+3
+Method
+3.1
+Problem Setup
+We consider an LLM agent with frozen parameters.
+Its behavior is improved only through a library
+of Skill documents S = {s1, . . . , sn}. Skills are
+loaded through progressive disclosure. When exe-
+cuting a task x, the agent sees only the summary
+and applicable scenario of each Skill, and loads a
+full Skill into context only when relevant. Each
+execution produces a trajectory τ and a score r:
+(τ, r) = h(M, x, S),
+r ∈[0, 1],
+(1)
+where M is the frozen model and h is the agent
+harness that runs M with S on task x in the envi-
+2
+
+
+SkillACE
+Error categories
+Evolver
+Candidate
+Skills
+Local
+validation
+Batch N
+Solver
+Failure trajectories
+Reflector
+Existing
+taxonomy
+Updated
+taxonomy
+Category 1
+Skill 1
+Category 2
+Category k
+Skill 1
+Skill 2
+Skill k
+Pass
+Global
+validation
+One at a time
+Pass
+Fail
+Fail
+Skill library
+Scenarios
+1
+2
+1
+2
+3
+Accepted
+Skills
+Select and use Skills
+Inside the skill library
+Task scenario
+Error category
+Skills
+Conductivity
+test
+Melting-point
+test
+1 Using an outdated
+bulb reading
+Fresh circuit check
+Recheck the bulb after
+closing the circuit.
+2 Calling metal
+nonconductive
+Metal test fallback
+Do not classify metal from
+an inconclusive test.
+3
+Treating hot sample
+temperature as
+its melting point
+Melting-point check
+Use phase-change evidence,
+not the final hot reading.
+Adaptive error taxonomy
+Taxonomy
+Errors
+Taxonomy
+Category 1
+Category 2
+Category 3
+Reflector
+Reuse
+Category 1
+Reuse
+Category 2
+Reuse
+Category 3
+Add
+New category
+Batch N
+Batch N+1
+Batch N+1
+a
+c
+b
+b
+c
+Figure 1: Overview of SkillACE. (a) In each batch, the Solver executes tasks, the Reflector categorizes failures, and
+the Evolver updates target Skills, which enter the library after local and global validation. (b) Inside the library,
+each error category is paired with one fine-grained Skill. (c) Throughout evolution, the taxonomy reuses existing
+categories and adds new ones, so recurring failures keep refining the same Skill.
+ronment.
+The tasks of each benchmark are split into three
+disjoint sets with distinct roles: the evolution set
+Devolve supplies experience, the validation set Dval
+decides whether new or revised Skills are accepted,
+and the test set Dtest is used only for final reporting.
+Let r(x; S) denote the score on task x under library
+S and D the task distribution of the benchmark.
+Using only Devolve and Dval, the goal is to find
+S⋆= arg max
+S
+Ex∼D
+
+r(x; S)
+
+,
+(2)
+whose performance is measured on the held-out
+Dtest. Evolution processes Devolve in successive
+batches.
+At batch t, the agent executes tasks
+Bt ⊆Devolve with the current library St, and the
+resulting trajectories and feedback are used to up-
+date the library to St+1 for the next batch. Let Ft
+denote the trajectories of the tasks that fail in batch
+t.
+3.2
+Framework Overview
+SkillACE uses the error category as the unit of
+experience accumulation: each error category cor-
+responds to one Skill, which is revised only with
+failures of that category. As shown in Figure 1,
+each batch is processed by three components in
+turn. The Solver executes Bt with the current li-
+brary St. The Reflector reads the failure trajectories
+Ft and assigns each failure to an existing category
+or creates a new category for a newly emerging
+error, expanding the error taxonomy batch by batch
+(Section 3.3). The Evolver revises or creates the
+Skills of the selected categories (Section 3.4). A
+revised Skill must pass local validation on tasks
+of its category and then global validation on the
+validation set before entering St+1.
+3.3
+Adaptive Error Taxonomy Construction
+SkillACE builds the error taxonomy from scratch,
+starting with no error categories and inducing every
+category from failures observed during evolution.
+The taxonomy has two levels (Figure 1b). The
+first level consists of task scenarios, such as the
+scientific topics of Mendelian genetics and electri-
+cal circuits in ScienceWorld (Wang et al., 2022).
+The second level consists of error categories. Each
+category c belongs to one scenario and carries a de-
+scription dc that characterizes one erroneous agent
+behavior in tasks of that scenario, such as "deciding
+genetic dominance without sufficient inheritance
+evidence under Mendelian genetics". We write
+Tt for the taxonomy at the start of batch t and Ct
+3
+
+
+Algorithm 1 SkillACE: Skill Evolution Guided by
+an Adaptive Error Taxonomy
+Input: evolution set Devolve, validation set Dval, number of
+categories K, cycle budget R, number of epochs E
+Output: evolved Skill library
+1: S1 ←∅; ϕ1 ←∅; t ←1
+2: T1 ←taxonomy with no error categories
+3: for e = 1, . . . , E do
+4:
+for each batch Bt of Devolve do
+5:
+Ft ←SOLVER(Bt, St)
+▷failure trajectories
+6:
+(Tt+1, {F c
+t }, ϕ′
+t) ←REFLECTOR(Ft, Tt, ϕt)
+7:
+Csel ←the K categories with the largest |F c
+t |
+8:
+P ←∅
+▷locally validated candidates
+9:
+for each c ∈Csel do
+10:
+feedback ←∅
+▷from local validation
+11:
+for r = 1, . . . , R do
+12:
+s′
+c ←EVOLVER(F c
+t , ϕ′
+t(c), feedback)
+13:
+if St ⊕s′
+c passes local validation then
+14:
+P ←P ∪{s′
+c}; break
+15:
+end if
+16:
+feedback ←unsolved and regressed tasks
+17:
+end for
+18:
+end for
+19:
+S ←St; ϕ ←ϕ′
+t
+20:
+for each s′
+c ∈P in order do
+21:
+if S ⊕s′
+c passes global validation on Dval then
+22:
+S ←S ⊕s′
+c; ϕ(c) ←s′
+c
+23:
+end if
+24:
+end for
+25:
+St+1 ←S; ϕt+1 ←ϕ; t ←t + 1
+26:
+end for
+27: end for
+28: return St
+for its error categories. Because the errors of an
+agent are hard to enumerate in advance, C1 is empty.
+Initial scenarios can optionally be taken from the
+task types provided by a benchmark, such as the
+10 scientific topics in ScienceWorld and cell-level
+and sheet-level manipulation in SpreadsheetBench
+(Ma et al., 2024). Otherwise, the Reflector creates
+scenarios as failures arrive.
+In batch t, the Reflector expands the taxonomy
+with the failures Ft. For each failure, it reads the
+Solver’s trajectory and writes a reflection on the
+erroneous behavior that caused the failure. It then
+checks whether an existing category already cov-
+ers this error, based on the category descriptions
+and the content of their Skill. A failure covered
+by an existing category is assigned to it, and a
+newly emerging error forms a new category under
+its scenario. When no existing scenario fits, the
+Reflector also adds a scenario, and it may revise
+or merge existing categories and scenarios. Each
+failure trajectory τ ∈Ft is assigned to exactly one
+category ct(τ) ∈Ct+1, corresponding to the pri-
+mary error that directly blocked task completion.
+Secondary errors in the same trajectory are not dis-
+carded. Once an accepted Skill revision fixes the
+primary error, a task that still fails in a later epoch
+exposes its next error as the primary one, which is
+then categorized in turn. Each update thus targets a
+single error. We write F c
+t = {τ ∈Ft : ct(τ) = c}
+for the failures of category c. The updated taxon-
+omy Tt+1 is used for categorization in subsequent
+batches, regardless of whether the Skill revisions
+of the current batch pass validation.
+3.4
+Taxonomy-Guided Skill Organization and
+Updating
+Each error category c corresponds to one fine-
+grained Skill sc, which holds the knowledge for
+correcting the error described by dc, and the two
+form a learning unit. The category–Skill correspon-
+dence is a mapping ϕt : Ct →St ∪{∅}, where
+categories without a Skill map to ∅, and it is per-
+sistently stored throughout evolution. When the
+Reflector merges one category into another, the
+Skill of the merged category is reassigned to the
+remaining one.
+Once the Reflector has categorized the failures,
+the Evolver selects the top K categories with the
+most failures and revises each corresponding Skill
+using the failures F c
+t of that category. It checks the
+existing Skill sc against the reflections and execu-
+tion trajectories of these failures, adding missing
+steps or revising inapplicable rules to produce a
+candidate s′
+c. If the category has no Skill yet, the
+Evolver creates a new one from these failures as
+the candidate.
+Each candidate first undergoes local validation,
+which compares it against the batch’s baseline li-
+brary St on tasks in the target category and a sample
+of successful tasks from the batch. The candidate
+must improve the target category’s mean score with-
+out decreasing the mean score on the successful
+tasks. If it fails, the Evolver adjusts the revision
+based on target tasks that remain unsolved and pre-
+viously successful tasks whose scores dropped, and
+regenerates a candidate again from sc. This process
+repeats for at most R cycles. Locally validated can-
+didates then undergo global validation sequentially.
+Starting from St, each candidate is applied to the
+currently accepted library and retained if the mean
+score on the validation set Dval does not decrease.
+Algorithm 1 summarizes the full evolution proce-
+dure of SkillACE, where S ⊕s′
+c denotes replacing
+or adding the Skill of category c with s′
+c.
+4
+
+
+Solver
+Method
+Reflector & Evolver: GPT-5.5
+Reflector & Evolver: Qwen3.6-35B-A3B
+ScienceWorld ALFWorld Spreadsheet WebShop
+Avg
+ScienceWorld ALFWorld Spreadsheet WebShop
+Avg
+Qwen3.6-
+35B-A3B
+No Skill
+59.3
+93.8
+61.5
+32.6
+61.8
+59.3
+93.8
+61.5
+32.6
+61.8
+LLMGen
+64.6↑5.3
+95.8↑2.0
+62.7↑1.2
+38.1↑5.5
+65.3↑3.5
+65.8↑6.5
+93.0↓0.8
+61.0↓0.5
+34.5↑1.9
+63.6↑1.8
+SkillOpt
+82.3↑23.0
+95.3↑1.5
+63.9↑2.4
+37.9↑5.3
+69.9↑8.1
+66.3↑7.0
+97.0↑3.2
+68.3↑6.8
+38.7↑6.1
+67.6↑5.8
+AutoRefine
+51.8↓7.5
+94.3↑0.5
+58.7↓2.8
+37.3↑4.7
+60.5↓1.3
+54.5↓4.8
+89.1↓4.7
+56.7↓4.8
+34.3↑1.7
+58.7↓3.2
+Trace2Skill
+71.3↑12.0
+97.8↑4.0
+68.7↑7.2
+33.6↑1.0
+67.9↑6.1
+60.0↑0.7
+93.8±0.0
+59.9↓1.6
+33.2↑0.6
+61.7↓0.1
+Skill-Pro
+51.1↓8.2
+89.8↓4.0
+54.6↓6.9
+37.1↑4.5
+58.2↓3.6
+53.9↓5.4
+88.6↓5.2
+55.1↓6.4
+36.1↑3.5
+58.4↓3.4
+SkillACE
+84.9↑25.6
+99.5↑5.7
+82.3↑20.8
+38.7↑6.1
+76.4↑14.6
+78.9↑19.6
+99.5↑5.7
+74.5↑13.0
+40.1↑7.5
+73.3↑11.5
+Cross-Model Transfer
+Qwen3.5-
+9B
+No Skill
+47.3
+50.5
+42.1
+21.9
+40.5
+47.3
+50.5
+42.1
+21.9
+40.5
+LLMGen
+52.1↑4.8
+84.1↑33.6
+41.4↓0.7
+28.3↑6.4
+51.5↑11.0
+47.0↓0.3
+66.4↑15.9
+41.5↓0.6
+26.5↑4.6
+45.4↑4.9
+SkillOpt
+65.4↑18.1
+76.6↑26.1
+45.1↑3.0
+28.9↑7.0
+54.0↑13.6
+53.4↑6.1
+70.6↑20.1
+44.9↑2.8
+34.7↑12.8 50.9↑10.5
+AutoRefine
+50.5↑3.2
+82.8↑32.3
+35.6↓6.5
+21.5↓0.4
+47.6↑7.2
+47.1↓0.2
+54.7↑4.2
+33.2↓8.9
+22.5↑0.6
+39.4↓1.1
+Trace2Skill
+52.9↑5.6
+73.4↑22.9
+40.1↓2.0
+29.1↑7.2
+48.9↑8.4
+52.9↑5.6
+73.4↑22.9
+40.1↓2.0
+24.7↑2.8
+47.8↑7.3
+Skill-Pro
+46.4↓1.0
+50.7↑0.2
+32.1↓10.0
+27.1↑5.2
+39.1↓1.4
+43.2↓4.2
+46.3↓4.2
+32.7↓9.4
+27.3↑5.4
+37.4↓3.1
+SkillACE
+69.7↑22.4
+88.8↑38.3
+54.9↑12.8
+29.8↑7.9
+60.8↑20.4
+71.1↑23.8
+93.5↑43.0
+47.6↑5.5
+38.3↑16.4 62.6↑22.2
+Gemma-4-
+12B-it
+No Skill
+58.6
+49.3
+41.4
+32.0
+45.3
+58.6
+49.3
+41.4
+32.0
+45.3
+LLMGen
+52.2↓6.4
+86.8↑37.5
+48.7↑7.3
+35.8↑3.8
+55.9↑10.6
+53.8↓4.8
+74.6↑25.3
+49.3↑7.9
+33.8↑1.8
+52.9↑7.6
+SkillOpt
+69.4↑10.8
+83.8↑34.5
+50.7↑9.3
+39.0↑7.0
+60.7↑15.4
+53.5↓5.1
+81.6↑32.3
+51.8↑10.4
+41.0↑9.0
+57.0↑11.7
+AutoRefine
+61.9↑3.3
+82.6↑33.3
+46.1↑4.7
+35.7↑3.7
+56.6↑11.3
+54.3↓4.3
+37.6↓11.7
+46.0↑4.6
+35.1↑3.1
+43.3↓2.1
+Trace2Skill
+61.5↑2.9
+84.8↑35.5
+50.5↑9.1
+37.1↑5.1
+58.5↑13.2
+61.5↑2.9
+84.8↑35.5
+50.5↑9.1
+37.1↑5.1
+58.5↑13.2
+Skill-Pro
+47.3↓11.3
+48.0↓1.2
+44.9↑3.5
+28.8↓3.2
+42.2↓3.1
+50.1↓8.5
+53.5↑4.2
+44.3↑2.9
+29.1↓2.9
+44.2↓1.1
+SkillACE
+72.3↑13.7
+87.8↑38.5
+56.2↑14.8
+34.1↑2.1
+62.6↑17.3
+69.2↑10.6
+87.1↑37.8
+60.4↑19.0
+38.1↑6.1
+63.7↑18.4
+Table 1: Test results. Cross-model transfer reuses the Skills learned with the Qwen3.6-35B-A3B Solver. Subscripts
+give the change from No Skill with the same Solver. Best results are in bold, and second-best results are underlined.
+4
+Experiments
+4.1
+Experimental Setup
+Benchmarks and metrics.
+We evaluate Skil-
+lACE on four benchmarks: ScienceWorld (Wang
+et al., 2022) for interactive scientific experi-
+ments, ALFWorld (Shridhar et al., 2021) for
+multi-step household tasks, WebShop (Yao et al.,
+2022) for product search and selection, and
+SpreadsheetBench-Verified (Ma et al., 2024) for
+spreadsheet manipulation. Each benchmark is split
+into evolution, validation, and test tasks. Test tasks
+are never used during evolution, and the split sizes
+are given in Table 5 (Appendix A). We report the
+mean task score for ScienceWorld and the success
+rate for the other benchmarks.
+Baselines.
+ReAct (Yao et al., 2023) serves as the
+no-Skill baseline. LLMGen uses a Skill gener-
+ated directly by the Evolver model without execu-
+tion experience. We compare four methods that
+learn Skills from execution experience with fixed
+model parameters. SkillOpt (Yang et al., 2026a)
+and Trace2Skill (Ni et al., 2026) consolidate ex-
+perience into a single Skill. The former applies
+bounded edits gated by a validation set, and the
+latter hierarchically merges patches proposed from
+individual trajectories. Skill-Pro (Mi et al., 2026)
+and AutoRefine (Qiu et al., 2026) maintain multiple
+Skills or multiple types of experience artifacts. The
+former revises Skills with feedback aggregated per
+invoked Skill, and the latter compiles experience
+into rules, Skills, or bounded subagents filtered by
+replay validation. We do not take numbers from
+the original papers. Instead, we reproduce every
+baseline from its official implementation under our
+setting, with the same Solver, test sets, and interac-
+tion limits as SkillACE. Reproduction details are
+given in Appendix B.
+Implementation
+details.
+Qwen3.6-35B-A3B
+serves as the Solver for evolution and the pri-
+mary evaluation, and cross-model transfer uses
+Qwen3.5-9B and Gemma-4-12B-it. The Reflector
+and Evolver use either GPT-5.5 (OpenAI, 2026)
+or Qwen3.6-35B-A3B, and baselines learn Skills
+with the same model. Thinking is disabled for
+the experiments in Table 1.
+Each task allows
+at most 60 steps on ALFWorld, 15 steps on
+WebShop, 100 steps on ScienceWorld, and 30
+interaction turns on SpreadsheetBench. SkillACE
+processes 512 evolution tasks per batch. Because
+the SpreadsheetBench evolution set is small, each
+batch there uses all 120 tasks. Each batch selects
+5
+
+
+at most K = 3 error categories, with up to R = 3
+candidate-generation cycles per category. The Skill
+library is fixed at test time, and test results average
+three complete executions on all benchmarks.
+The number of evolution epochs and the initial
+Skills for each benchmark are given in Table 7
+(Appendix C).
+4.2
+Main Results
+SkillACE outperforms all baselines on every
+benchmark.
+With Qwen3.6-35B-A3B serving
+as the Solver, Reflector, and Evolver, SkillACE
+achieves the best result on all four benchmarks
+and raises the average score from 61.8 to 73.3
+(Table 1). Its largest margins occur on Science-
+World and SpreadsheetBench, where it reaches
+78.9 and 74.5%, compared with 66.3 and 68.3% for
+the second-best method, SkillOpt. Baseline gains
+are less consistent. Trace2Skill leaves the average
+score nearly unchanged at 61.7 and falls below No
+Skill on SpreadsheetBench. AutoRefine and Skill-
+Pro improve only WebShop and drop on the other
+three benchmarks, lowering the average score to
+58.7 and 58.4.
+A stronger Reflector and Evolver further raises
+the gains.
+With GPT-5.5 as the Reflector and
+Evolver, SkillACE again achieves the best result on
+all four benchmarks and reaches an average score
+of 76.4. Its lead over the baselines remains, and
+AutoRefine and Skill-Pro still fall below No Skill
+on average. This suggests that organizing experi-
+ence by error contributes to the gains beyond the
+capability of the model that writes the Skills.
+SkillACE Skills generalize within and across
+model families. Cross-model transfer tests whether
+the Skills carry knowledge beyond the Solver they
+were learned with. Without re-evolution, the Skills
+learned with Qwen3.6-35B-A3B in all three roles
+improve both unseen Solvers. On Qwen3.5-9B
+from the same family, SkillACE achieves the best
+result on all four benchmarks and raises ALFWorld
+success from 50.5% to 93.5%. On Gemma-4-12B-
+it from a different family, it achieves the best aver-
+age score and raises ALFWorld success from 49.3%
+to 87.1%, compared with 84.8% for Trace2Skill.
+Skills learned with GPT-5.5 transfer similarly.
+Taxonomy
+SR (%)
+Candidate validation
+Cand.
+Local
+Global
+G/L (%)
+No Skill
+61.55
+–
+–
+–
+–
+Generic
+72.74↑11.19
+29
+16
+3
+18.75
+AdaMAST
+76.55↑15.00
+36
+12
+5
+41.67
+Prior-enumerated
+79.40↑17.86
+35
+13
+5
+38.46
+Adaptive (ours)
+82.26↑20.71
+35
+13
+7
+53.85
+Table 2: Taxonomy comparison on SpreadsheetBench.
+SR denotes success rate. Cand., Local, and Global count
+candidate Skill revisions and those passing local and
+global validation, and G/L is Global divided by Local.
+0
+25
+50
+75
+100
+Share of failures (%)
+Adaptive (ours)
+Prior-enumerated
+AdaMAST
+Generic
+Figure 2: Distribution of evolution failures over error
+categories on SpreadsheetBench. Each bar is one taxon-
+omy, with categories sorted by size.
+5
+Analysis
+5.1
+RQ1: Does an Adaptive Error Taxonomy
+Outperform Predefined Ones?
+The adaptive taxonomy of SkillACE induces error
+categories from the failures observed during evo-
+lution and keeps expanding as new errors emerge.
+To verify the advantage of our adaptive taxonomy,
+we keep all other components of SkillACE fixed on
+SpreadsheetBench and replace the adaptive taxon-
+omy with three taxonomies that are specified before
+evolution and remain unchanged afterwards. The
+first is the generic agent error taxonomy proposed
+by AgentDebug (Zhu et al., 2025). The second is
+enumerated by GPT-5.5 from the task descriptions
+alone. The third is induced from failure trajectories
+by AdaMAST (Cemri et al., 2026) (Appendix F).
+Besides the test success rate, we count the can-
+didate Skill revisions and those passing local and
+global validation. The ratio of global to local passes
+(G/L) measures how often a revision that repairs
+its target category also leaves other tasks intact. As
+shown in Table 2, our adaptive taxonomy outper-
+forms all three.
+Generic categories are too coarse and mix errors
+with different causes, so their revisions tend to
+interfere with other tasks. The generic taxon-
+omy divides errors by agent module, whereas the
+causes of spreadsheet errors do not align with mod-
+6
+
+
+ules, so many failures with different causes fall
+into the same category. As shown in Figure 2, the
+three largest generic categories absorb 86.7% of
+the failures, compared with 24.4% for the adaptive
+taxonomy. A revision written for such a mixed cat-
+egory can repair part of its failures while changing
+behavior that other tasks rely on, so the generic
+taxonomy has the lowest G/L ratio in Table 2.
+A prior-enumerated taxonomy cannot antici-
+pate errors that arise only during execution. The
+prior-enumerated categories are derived from task
+descriptions alone, so they describe what a task
+asks for and miss how the agent fails while execut-
+ing it. For example, the agent may analyze the sheet
+structure and then end without writing the target
+cells. The adaptive taxonomy forms dedicated cat-
+egories for such errors from trajectories, whereas
+the prior-enumerated taxonomy has no counterpart
+and places these failures in semantically related
+categories such as conditional operator precedence.
+The revisions for those categories then target the
+wrong cause and tend to interfere with other tasks.
+AdaMAST induces categories from failures, but
+a fixed scheme constrains them, so they also mix
+errors with different causes. AdaMAST places
+all its categories under three fixed axes, system,
+role, and domain, which divide failures by the part
+of the agent system where the fix belongs. Spread-
+sheet tasks are solved by a single agent, and most
+of their errors call for task knowledge, so most fail-
+ures fall on the domain axis and concentrate in a
+few broad categories. As shown in Figure 2, the
+three largest AdaMAST categories hold 39.7% of
+the failures, compared with 24.4% for the adap-
+tive taxonomy with a similar number of categories.
+These broad categories mix failures that need dif-
+ferent corrections.
+5.2
+RQ2: Does Organizing and Updating
+Skills by Error Category Improve
+Performance?
+We compare SkillACE with a global variant that
+maintains a single Skill and a scenario variant that
+maintains one Skill per task scenario. The three
+share the same taxonomy and validation and differ
+only in which Skill a revision is written to. As
+shown in Table 3, SkillACE outperforms both vari-
+ants. Scenario-level Skills do not outperform a
+single global Skill, so finer-grained Skills bring
+no benefit by themselves. The gain comes from
+organizing Skills around errors instead of tasks.
+Error-specific revisions interfere with other
+Variant
+SR (%)
+Cand. Local Global G/L (%)
+No Skill
+61.55
+–
+–
+–
+–
+Global
+75.48↑13.93
+42
+10
+3
+30.00
+Scenario
+74.05↑12.50
+38
+9
+3
+33.33
+Mixed failures 77.86↑16.31
+35
+12
+4
+33.33
+No persist.
+77.02↑15.48
+38
+12
+4
+33.33
+Ours
+82.26↑20.71
+35
+13
+7
+53.85
+Table 3: Skill organization and updating on Spreadsheet-
+Bench. Columns follow Table 2.
+0
+1
+2
+3
+4
+5
+6
+Batch
+0
+2
+4
+6
+8
+Accepted revisions
+Error category (ours)
+Scenario
+Global
+0
+1
+2
+3
+4
+5
+6
+Batch
+60
+65
+70
+75
+80
+85
+Test success (%)
+Figure 3: SpreadsheetBench evolution: cumulative ac-
+cepted revisions (left) and test success (right). Batch 0
+uses no Skills.
+tasks less often than revisions to shared Skills.
+Revisions written to a shared Skill are less likely
+to pass local validation, and those that pass are less
+likely to pass global validation (Table 3). A shared
+Skill serves all tasks, so a change aimed at one
+class of failures easily alters behavior that other
+tasks rely on, whereas error-specific organization
+confines each change to the Skill of its error. As
+a result, a shared Skill soon stops improving. As
+shown in Figure 3, the global Skill accepts no revi-
+sion from the second to the fifth batch and its test
+success stays flat, whereas SkillACE accepts revi-
+sions in five of the six batches and rises steadily.
+Failures from other categories weaken the revi-
+sion of a Skill. We retain the error taxonomy and
+category-specific Skill library but replace the fail-
+ures used for revision. For each selected category,
+the mixed-failure variant draws the same number
+of failures uniformly at random from the full batch,
+instead of using only failures of that category. The
+category description, existing Skill, and validation
+procedure remain unchanged. This variant falls 4.4
+points below SkillACE (Table 3), which supports
+using failures of the same category to revise its
+corresponding Skill.
+5.3
+RQ3: Do Later Failures of a Category
+Keep Improving the Same Skill?
+SkillACE keeps the correspondence between cat-
+egories and Skills across batches, so later failures
+7
+
+
+20
+40
+60
+80
+100
+Success rate before
+20
+40
+60
+80
+100
+Success rate after
+(a) SpreadsheetBench
+20
+40
+60
+80
+100
+Task score before
+20
+40
+60
+80
+100
+Task score after
+(b) ScienceWorld
+Figure 4: Performance before and after each accepted
+Skill update on the failed tasks of its category. Each
+color denotes one error category, arrows connect succes-
+sive updates of the same category, and points above the
+diagonal indicate improvement.
+of a category continue to revise its existing Skill,
+and experience accumulates in that Skill. To verify
+the benefit of this persistent correspondence, we
+compare SkillACE with a variant that creates a new
+Skill for each selected category instead of revising
+the existing one, and we examine whether the same
+Skill keeps improving across successive revisions.
+Creating new Skills instead of revising existing
+ones stalls evolution. The variant (No persist. in
+Table 3) keeps the taxonomy and validation of Skil-
+lACE but, similar to Ratchet (Zhang et al., 2026c),
+creates a new Skill for each selected category in
+every batch and never revises existing Skills. Its
+success rate drops from 82.26% to 77.02%, and no
+new Skill is accepted after the third batch. By then
+every selected category already has a Skill, and the
+variant writes a second one from the current fail-
+ures without seeing the first. The two Skills overlap
+or conflict, so none of the new Skills passes global
+validation.
+The same Skill keeps improving with later fail-
+ures of its category. For each accepted update
+on SpreadsheetBench and ScienceWorld, we eval-
+uate the Skill libraries before and after the update,
+which differ only in the target Skill, on all tasks
+assigned to that category during evolution. In Fig-
+ure 4, each point is one accepted Skill update. Each
+color denotes one error category, and arrows con-
+nect successive updates of the Skill of the same
+category. Most points lie above the diagonal, and
+the chains move toward the upper right, so later re-
+visions build on earlier versions to further improve
+performance. For example, the genetic-dominance
+tasks in ScienceWorld require the agent to grow
+offspring from parent plants and infer whether a
+trait is dominant. The category of choosing a dom-
+inance answer without growing offspring receives
+Per task
+Library
+Benchmark
+SkillOpt Trace2Skill SkillACE SkillACE
+ScienceWorld
+6.8
+2.7
+2.0
+8.6
+ALFWorld
+2.8
+2.2
+3.0
+9.5
+Spreadsheet
+3.4
+3.4
+3.2
+5.0
+WebShop
+6.5
+2.6
+1.6
+1.6
+Avg
+4.9
+2.7
+2.5
+6.2
+Table 4: Skill tokens (thousands) brought into the
+Solver’s context per test task, and the total size of the
+final SkillACE library. The lowest per-task value on
+each benchmark is in bold.
+four accepted updates, which raise the task score
+from 43.53 to 61.98. The first version only asks
+the agent to observe contrasting traits, so the agent
+still judges from the parent plants. Later versions
+require inferring dominance from offspring traits,
+keeping parental traits apart from offspring evi-
+dence, and confirming that planting succeeded be-
+fore waiting for growth. Each revision fixes a new
+gap of the same error, and all of them accumulate
+in one Skill.
+5.4
+RQ4: Does SkillACE Cost More Context?
+We measure the Skill text that each test task brings
+into the Solver’s context, counting the Skill catalog
+and every Skill body the Solver reads, and compare
+SkillACE with the two single-Skill baselines using
+the libraries evaluated in Table 1. Appendix D
+gives the counting details.
+The agent effectively loads only the relevant
+Skills and thus uses less context than single-Skill
+methods. As shown in Table 4, SkillACE brings
+the least Skill text into the Solver’s context on aver-
+age. The Solver loads only the fine-grained Skills
+relevant to the current task, whereas a single-Skill
+baseline places its entire Skill in every task. Com-
+bined with the results in Table 1, SkillACE loads
+fewer Skill tokens yet achieves higher performance,
+showing that it uses Skills more efficiently than
+single-Skill methods.
+6
+Conclusion
+We presented SkillACE, a framework that enables
+LLM agents to accumulate experience in Skills or-
+ganized by the errors they make. By building an
+error taxonomy from scratch, SkillACE groups fail-
+ures by their underlying errors instead of by task,
+so each revision addresses a single error. To make
+these corrections cumulative, we pair each error
+category with one fine-grained Skill and keep the
+8
+
+
+pairing throughout evolution, so recurring failures
+keep refining the same Skill. Finally, local and
+global validation admit a revision only when it re-
+pairs its target category without degrading other
+tasks. Results on four agentic benchmarks confirm
+that SkillACE outperforms existing Skill evolution
+methods and that its Skills transfer across LLMs.
+Our findings validate that errors are an effective
+unit for accumulating agent experience.
+Limitations
+SkillACE requires evaluable task feedback.
+It
+uses this feedback to identify failures and deter-
+mine whether Skill revisions are effective. The
+benchmarks in this study provide automatic scores.
+For open-ended tasks with subjective outcomes or
+delayed feedback, further work is needed to ob-
+tain feedback that supports error categorization and
+reliable acceptance of Skill revisions.
+Our evaluation only covers text-based environ-
+ments.
+The four benchmarks present observa-
+tions and actions as text. Agents that act on visual
+observations, such as GUI or embodied agents with
+image inputs, may exhibit errors that are hard to
+describe from textual trajectories alone. Extend-
+ing error categorization and Skill evolution to such
+multimodal settings is a direction for future work.
+References
+Lakshya A Agrawal, Shangyin Tan, Dilara Soylu,
+Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav
+Singhvi, Herumb Shandilya, Michael J Ryan, Meng
+Jiang, Christopher Potts, Koushik Sen, Alexandros G.
+Dimakis, Ion Stoica, Dan Klein, Matei Zaharia, and
+Omar Khattab. 2025. Gepa: Reflective prompt evolu-
+tion can outperform reinforcement learning. Preprint,
+arXiv:2507.19457.
+Mert Cemri, Andrei Cojocaru, Melissa Pan, Shu Liu,
+Shubham Agarwal, Alexander Krentsel, Jay Tang,
+Kannan Ramchandran, Joseph E. Gonzalez, Matei
+Zaharia, Alex Dimakis, and Ion Stoica. 2026. Fan-
+tastic adaptive taxonomies and how to use them.
+Preprint, arXiv:2607.16387.
+Kunfeng Chen, Qihuang Zhong, Juhua Liu, and Bo Du.
+2026. SkillCAT: Contrastive, assessment-augmented
+and topology-aware skill self-evolution for LLM
+agents. Preprint, arXiv:2606.13317.
+Guanting Dong, Xiaoshuai Song, Yuyang Hu, Jiajie Jin,
+Chenghao Zhang, Yifei Chen, Xiaoxi Li, Huaying
+Yuan, Xinyu Yang, Tongyu Wen, Jiejun Tan, Hongjin
+Qian, Shijue Huang, Junting Lu, Zhenyu Li, Wan-
+jun Zhong, Yutao Zhu, Tat-Seng Chua, Zhicheng
+Dou, and Ji-Rong Wen. 2026. Towards long-horizon
+agents: A survey. Preprints.
+Runnan Fang, Yuan Liang, Xiaobin Wang, Jialong Wu,
+Shuofei Qiao, Pengjun Xie, Fei Huang, Huajun Chen,
+and Ningyu Zhang. 2025. Memp: Exploring agent
+procedural memory. Preprint, arXiv:2508.06433.
+Gemma Team. 2026.
+Gemma 4 technical report.
+Preprint, arXiv:2607.02770.
+Huawei Lin, Peng Li, Jie Song, Fuxin Jiang, and Tieying
+Zhang. 2026. Muse-autoskill: Self-evolving agents
+via skill creation, memory, management, and evalua-
+tion. Preprint, arXiv:2605.27366.
+Xingyan Liu, Xiyue Luo, Linyu Li, Ganghong Huang,
+Jianfeng Liu, and Honglin Qiao. 2026. Skillforge:
+Forging domain-specific, self-evolving agent skills in
+cloud technical support. Preprint, arXiv:2604.08618.
+Zeyao Ma, Bohan Zhang, Jing Zhang, Jifan Yu, Xi-
+aokang Zhang, Xiaohan Zhang, Sijia Luo, Xi Wang,
+and Jie Tang. 2024. SpreadsheetBench: Towards
+challenging real world spreadsheet manipulation.
+Preprint, arXiv:2406.14991.
+Ziyu Ma, Shidong Yang, Yuxiang Ji, Xucong Wang,
+Yong Wang, Yiming Hu, Tongwen Huang, and
+Xiangxiang Chu. 2026.
+Skillclaw:
+Let skills
+evolve collectively with agentic evolver. Preprint,
+arXiv:2604.08377.
+Qirui Mi, Zhijian Ma, Mengyue Yang, Haoxuan Li,
+Yisen Wang, Haifeng Zhang, and Jun Wang. 2026.
+Skill-pro: Learning reusable skills from experience
+via non-parametric ppo for llm agents.
+Preprint,
+arXiv:2602.01869.
+Jingwei Ni, Yihao Liu, Xinpeng Liu, Yutao Sun,
+Mengyu Zhou, Pengyu Cheng, Dexin Wang, Er-
+chao Zhao, Xiaoxi Jiang, and Guanjun Jiang. 2026.
+Trace2skill: Distill trajectory-local lessons into trans-
+ferable agent skills. Preprint, arXiv:2603.25158.
+OpenAI. 2026. GPT-5.5 system card. Technical report,
+OpenAI.
+Siru Ouyang, Jun Yan, Yanfei Chen, Rujun Han,
+Zifeng Wang, Bhavana Dalvi Mishra, Rui Meng,
+Chun-Liang Li, Yizhu Jiao, Kaiwen Zha, Maohao
+Shen, Vishy Tirumalashetty, George Lee, Jiawei
+Han, Tomas Pfister, and Chen-Yu Lee. 2026. Skil-
+lOS: Learning skill curation for self-evolving agents.
+Preprint, arXiv:2605.06614.
+Libin Qiu, Zhirong Gao, Junfu Chen, Yuhang Ye,
+Liangyu Li, Weizhi Huang, Xiaobo Xue, Wenkai Qiu,
+and Shuo Tang. 2026. Autorefine: Compiling trajec-
+tories into validated typed agent artifacts. Preprint,
+arXiv:2601.22758.
+Qwen Team. 2026a. Qwen3.5: Towards native multi-
+modal agents.
+Qwen Team. 2026b. Qwen3.6-35B-A3B: Agentic cod-
+ing power, now open to all.
+9
+
+
+Noah Shinn, Federico Cassano, Edward Berman, Ash-
+win Gopinath, Karthik Narasimhan, and Shunyu Yao.
+2023. Reflexion: Language agents with verbal rein-
+forcement learning. Preprint, arXiv:2303.11366.
+Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté,
+Yonatan Bisk,
+Adam Trischler,
+and Matthew
+Hausknecht. 2021. ALFWorld: Aligning text and
+embodied environments for interactive learning. In
+International Conference on Learning Representa-
+tions.
+Xuanbo Su, Yingfang Zhang, Hao Luo, Xiaoteng Liu,
+and Leo Huang. 2026. Mistake notebook learning:
+Batch-clustered failures for training-free agent adap-
+tation. In Findings of the Association for Computa-
+tional Linguistics: ACL 2026. Association for Com-
+putational Linguistics.
+Chenxi Wang, Zhuoyun Yu, Xin Xie, Wuguannan
+Yao, Runnan Fang, Shuofei Qiao, Kexin Cao,
+Guozhou Zheng, Xiang Qi, Peng Zhang, and Shumin
+Deng. 2026.
+SkillX: Automatically construct-
+ing skill knowledge bases for agents.
+Preprint,
+arXiv:2604.04804.
+Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Man-
+dlekar, Chaowei Xiao, Yuke Zhu, Linxi Fan, and
+Anima Anandkumar. 2023.
+Voyager: An open-
+ended embodied agent with large language models.
+Preprint, arXiv:2305.16291.
+Ruoyao Wang, Peter Jansen, Marc-Alexandre Côté, and
+Prithviraj Ammanabrolu. 2022. ScienceWorld: Is
+your agent smarter than a 5th grader? In Proceedings
+of the 2022 Conference on Empirical Methods in
+Natural Language Processing, pages 11279–11298.
+Association for Computational Linguistics.
+Peng Xia, Jianwen Chen, Hanyang Wang, Jiaqi Liu,
+Kaide Zeng, Yu Wang, Siwei Han, Yiyang Zhou,
+Xujiang Zhao, Haifeng Chen, Zeyu Zheng, Cihang
+Xie, and Huaxiu Yao. 2026. Skillrl: Evolving agents
+via recursive skill-augmented reinforcement learning.
+Preprint, arXiv:2602.08234.
+Yifan Yang, Ziyang Gong, Weiquan Huang, Qihao
+Yang, Ziwei Zhou, Zisu Huang, Yan Li, Xuemei
+Gao, Qi Dai, Bei Liu, Kai Qiu, Yuqing Yang, Dong-
+dong Chen, Xue Yang, and Chong Luo. 2026a. Skil-
+lOpt: Executive strategy for self-evolving agent skills.
+arXiv preprint arXiv:2605.23904.
+Yutao Yang, Junsong Li, Qianjun Pan, Bihao Zhan, Yux-
+uan Cai, Lin Du, Jie Zhou, Kai Chen, Qin Chen,
+Xin Li, Bo Zhang, and Liang He. 2026b. Autoskill:
+Experience-driven lifelong learning via skill self-
+evolution. Preprint, arXiv:2603.01145.
+Shunyu Yao, Howard Chen, John Yang, and Karthik
+Narasimhan. 2022. WebShop: Towards scalable real-
+world web interaction with grounded language agents.
+In Advances in Neural Information Processing Sys-
+tems, volume 35, pages 20744–20757. Curran Asso-
+ciates, Inc.
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak
+Shafran, Karthik Narasimhan, and Yuan Cao. 2023.
+ReAct: Synergizing reasoning and acting in language
+models. In International Conference on Learning
+Representations (ICLR).
+Genrui Zhang, Erle Zhu, Jinfeng Zhou, Caiyan Jia, and
+Hongning Wang. 2026a. Skillevolver: Skill learning
+as a meta-skill. Preprint, arXiv:2605.10500.
+Hanrong Zhang, Shicheng Fan, Henry Peng Zou, Yankai
+Chen, Zhenting Wang, Jiayu Zhou, Chengze Li, Wei-
+Chieh Huang, Yifei Yao, Kening Zheng, Xue Liu,
+Xiaoxiao Li, and Philip S. Yu. 2026b. CoEvoSkills:
+Self-evolving agent skills via co-evolutionary verifi-
+cation. Preprint, arXiv:2604.01687.
+Xing Zhang, Yanwei Cui, Guanghui Wang, Ziyuan Li,
+Wei Qiu, Bing Zhu, and Peiyang He. 2026c. Ratchet:
+How reliable must an llm judge be to retire a skill?
+Preprint, arXiv:2605.22148.
+Andrew Zhao, Daniel Huang, Quentin Xu, Matthieu
+Lin, Yong-Jin Liu, and Gao Huang. 2023.
+Ex-
+pel: Llm agents are experiential learners. Preprint,
+arXiv:2308.10144.
+Huichi Zhou, Siyuan Guo, Anjie Liu, Zhongwei Yu,
+Ziqin Gong, Bowen Zhao, Zhixun Chen, Menglong
+Zhang, Yihang Chen, Jinsong Li, Runyu Yang, Qiang-
+bin Liu, Xinlei Yu, Jianmin Zhou, Na Wang, Chun-
+yang Sun, and Jun Wang. 2026. Memento-skills: Let
+agents design agents. Preprint, arXiv:2603.18743.
+Wangchunshu Zhou, Yixin Ou, Shengwei Ding, Long
+Li, Jialong Wu, Tiannan Wang, Jiamin Chen,
+Shuai Wang, Xiaohua Xu, Ningyu Zhang, Hua-
+jun Chen, and Yuchen Eleanor Jiang. 2024. Sym-
+bolic learning enables self-evolving agents. Preprint,
+arXiv:2406.18532.
+Kunlun Zhu, Zijia Liu, Bingxuan Li, Muxin Tian, Yingx-
+uan Yang, Jiaxun Zhang, Pengrui Han, Qipeng Xie,
+Fuyang Cui, Weijia Zhang, Xiaoteng Ma, Xiaodong
+Yu, Gowtham Ramesh, Jialian Wu, Zicheng Liu, Pan
+Lu, James Zou, and Jiaxuan You. 2025. Where llm
+agents fail and how they can learn from failures.
+Preprint, arXiv:2509.25370.
+10
+
+
+A
+Experimental Setup
+Benchmarks.
+The four benchmarks cover inter-
+active environments with different action spaces
+and feedback, and each contains many tasks that
+share recurring error patterns, which makes them
+suitable for accumulating experience across tasks.
+• ScienceWorld (Wang et al., 2022) is a text-
+based environment for elementary-school sci-
+ence experiments. Its 30 task types span ten
+topics, such as changes of state, electrical
+circuits, and Mendelian genetics. The agent
+moves between rooms and manipulates ob-
+jects and instruments through text commands,
+and each task returns a score from 0 to 100
+that credits partial progress. Tasks are long
+and require procedural knowledge about the
+experiment, such as which evidence suffices
+to determine a genetic trait.
+• ALFWorld (Shridhar et al., 2021) is a text-
+based household environment aligned with the
+ALFRED embodied benchmark. Its six task
+types ask the agent to find, place, examine,
+clean, heat, or cool objects, and success is
+binary. The valid_unseen split uses rooms
+and object layouts absent from training, so it
+measures whether learned experience trans-
+fers beyond the evolution tasks.
+• WebShop (Yao et al., 2022) simulates an e-
+commerce website with over a million real
+products. Given an instruction describing a
+desired product and its attributes, the agent
+searches, browses result pages, selects options,
+and buys an item. The reward measures how
+well the purchased item matches the requested
+attributes, and a task succeeds only when all
+of them match.
+• SpreadsheetBench-Verified (Ma et al., 2024)
+contains real spreadsheet questions collected
+from online Excel forums, with human-
+verified answers. Each task provides a work-
+book and an instruction, and the agent ed-
+its the workbook by executing Python code.
+Tasks are either cell-level, writing results into
+specified cells, or sheet-level, modifying the
+sheet as a whole. The output is graded by com-
+paring cell values with a reference workbook,
+so the agent must produce verifiable values
+rather than plausible-looking formulas.
+Splits and metrics.
+Table 5 lists the splits. Sci-
+enceWorld reports the mean task score on a 0–
+100 scale; its test set is a fixed sample of 1,000
+of the 1,819 test tasks. ALFWorld uses the full
+valid_unseen split as the test set, and its valida-
+tion set combines 481 held-out training tasks with
+the 140 valid_seen tasks.
+SpreadsheetBench-
+Verified contains 400 tasks, so the 120 non-test
+tasks serve both as the evolution set and as the vali-
+dation set for global validation, and the remaining
+280 tasks form the test set. A SpreadsheetBench
+task succeeds when every answer region of the
+output workbook matches the reference workbook
+after recalculation.
+Benchmark
+Evolve
+Valid
+Test
+ScienceWorld
+3,592
+768
+1,000
+ALFWorld
+3,072
+621
+134
+WebShop
+4,096
+512
+500
+SpreadsheetBench
+120
+120†
+280
+Table 5: Data splits. †The evolution tasks also serve as
+the validation set.
+Interaction limits and decoding.
+Each episode
+allows at most 100 environment steps on Science-
+World, 60 on ALFWorld, 15 on WebShop, and 30
+interaction turns on SpreadsheetBench. The Solver
+decodes with temperature 1.0, top-p 0.95, and top-
+k 20, and generates at most 2,048 tokens per turn.
+Thinking is disabled for every model in every stage,
+including evolution, validation, and testing.
+Models and serving.
+Qwen3.6-35B-A3B serves
+as the Solver for evolution and primary eval-
+uation, and Qwen3.5-9B and Gemma-4-12B-
+it serve as Solvers in cross-model transfer.
+The Reflector and Evolver use either GPT-
+5.5 (gpt-5.5-2026-04-24) through its API or
+Qwen3.6-35B-A3B. Open-weight models are
+served with vLLM, using four replicas with tensor
+parallelism 2 on each 8-GPU node and a maximum
+context length of 262,144 tokens.
+B
+Baseline Reproduction
+We reproduce every baseline from its official repos-
+itory at a fixed commit (Table 6) and connect it
+to our environments through an adapter that only
+provides task execution and feedback, leaving the
+learning procedure of each method unchanged. All
+baselines use the same Solver, test sets, interaction
+limits, and decoding settings as SkillACE, and they
+11
+
+
+learn Skills with the same model as the SkillACE
+Reflector and Evolver in each setting.
+Method
+GitHub repository
+Commit
+SkillOpt
+microsoft/SkillOpt
+79124b3
+AutoRefine AutoRefine/Autorefine
+58ebf90
+Trace2Skill Qwen-Applications/Trace2Skill 3d0b52a
+Skill-Pro
+Miracle1207/Skill-Pro
+3be7a9b
+Table 6: Official implementations used for the baselines.
+Evolution schedule.
+The methods follow two
+kinds of learning procedures. SkillOpt and Skill-
+Pro iterate over the evolution set in epochs of fixed-
+size batches, as SkillACE does. SkillOpt selects its
+final Skill on the validation set, and Skill-Pro ac-
+cepts a candidate only when its estimated improve-
+ment exceeds 0.001. AutoRefine and Trace2Skill
+instead learn from a fixed pool of trajectories. Fol-
+lowing their original protocols, the pool contains a
+stratified sample of 200 evolution tasks on Science-
+World and ALFWorld, all 120 evolution tasks on
+SpreadsheetBench, and all 4,096 evolution tasks
+on WebShop. AutoRefine revisits this pool for sev-
+eral epochs, whereas Trace2Skill collects trajecto-
+ries once, analyzes them, and merges the resulting
+patches into a single Skill.
+C
+Implementation Details of SkillACE
+Skills and progressive loading.
+Each Skill is
+a versioned Markdown document with a name,
+a short description, and an applicability line that
+names the task scenario it applies to. At the start of
+a task, the Solver sees a catalog that lists the name,
+description, applicability, and section headings of
+every active Skill, but not the Skill bodies. It loads
+the full body of a Skill through a read_skill tool
+and is instructed to read every Skill whose applica-
+bility matches the current task.
+Reflector.
+For each failed task, the Reflector re-
+ceives the task instruction, the Solver’s final output
+and reasoning, a projection of the execution trace,
+and the outcome feedback. It writes a reflection on
+the erroneous behavior, assigns the failure to a task
+scenario, and either assigns it to an existing error
+category or proposes a new one. To maintain the
+taxonomy, it can add, edit, merge, and delete both
+task scenarios and error categories; category de-
+scriptions and the content of their Skills are visible
+during assignment.
+Evolver.
+Among categories with at least two fail-
+ures in the batch, the Evolver selects the K = 3
+categories with the most failures. For each cate-
+gory, it receives the failures, their reflections and
+trajectories, and the existing Skill of the category,
+and it either edits that Skill or creates a new one.
+When the Reflector merges a category into another,
+the Skill of the merged category is migrated to the
+remaining category, and its applicability line is up-
+dated accordingly; when a category is deleted, its
+Skill is retired.
+Local validation.
+The candidate and the baseline
+library are each evaluated on tasks of the target
+category, with scores normalized to [0, 1]. A candi-
+date passes if two conditions hold. First, its mean
+score on the target tasks exceeds that of the base-
+line library by at least a margin δ, a hyperparameter
+set to 0.05 in all experiments. Second, the Solver
+loads the revised Skill on the target tasks, and the
+score on these tasks improves on average, so the
+gain can be attributed to the revision. A failed can-
+didate is regenerated from the same parent Skill
+with feedback on target tasks that remain unsolved,
+for at most R = 3 cycles.
+Global validation.
+Locally validated candidates
+are applied one at a time, in the order of their cate-
+gories, to the currently accepted library. A candi-
+date is retained if the mean score on the validation
+set does not decrease.
+Per-benchmark settings.
+Table 7 summarizes
+the evolution settings of SkillACE.
+Benchmark
+Batch Epochs Scen. Init. Skills
+ScienceWorld
+512
+3
+10 None
+ALFWorld
+512
+4
+6 None
+WebShop
+512
+4
+5 None
+SpreadsheetBench
+120
+6
+2 None
+Table 7: SkillACE evolution settings. Scen. is the
+number of initial task scenarios. All benchmarks use
+K = 3 and R = 3.
+D
+Context Cost of Skills
+Table 4 in Section 5.4 uses the final Skill libraries
+evaluated in Table 1. For each test task, we count
+the Skill catalog in the system prompt and every
+Skill body the Solver reads, and average over test
+tasks. The library size counts the text of all ac-
+tive SkillACE Skills. Tokens are counted with the
+Qwen3.6-35B-A3B tokenizer.
+12
+
+
+Task order
+Evolve (%)
+Test (%)
+Seed 42
+76.39
+74.52
+Seed 43
+78.06
+76.43
+Seed 44
+77.22
+77.62
+Mean ± SD
+77.22 ± 0.83
+76.19 ± 1.56
+Table 8: SkillACE on SpreadsheetBench under three
+evolution task orders. Evolve is the success rate on the
+evolution tasks, averaged over the three evaluations at
+the last accepted global validation. SD is the sample
+standard deviation.
+E
+Stability Across Evolution Task Orders
+SkillACE evolves its Skill library batch by batch.
+To measure how much the final library depends on
+the order of evolution tasks, we evolve SkillACE on
+SpreadsheetBench under three task orders, given
+by data-order seeds 42, 43, and 44, with all other
+randomness fixed at seed 42. Qwen3.6-35B-A3B
+serves as the Solver, Reflector, and Evolver. Each
+run starts from an empty library and evolves for six
+epochs over the 120 evolution tasks, and its final
+library is evaluated three times on the 280 test tasks.
+The run with seed 42 is the one reported in Table 1.
+As shown in Table 8, test success stays within
+a 3.1-point range across the three orders, with a
+mean of 76.19% and a standard deviation of 1.56
+points. Every order exceeds SkillOpt, the strongest
+baseline in the same all-Qwen setting at 68.3%, by
+more than 6 points.
+F
+Taxonomy Comparison Details
+This appendix specifies the three predefined tax-
+onomies compared in Section 5.1 and reports how
+failures distribute over their categories. Each vari-
+ant keeps the other components of SkillACE fixed,
+and the predefined taxonomies stay unchanged
+throughout evolution.
+Construction.
+SpreadsheetBench divides its
+tasks into cell-level manipulation and sheet-
+level manipulation, and every taxonomy except
+AdaMAST uses these two types as task scenarios.
+• Generic. The five module-level error types
+of AgentErrorTaxonomy from AgentDebug
+(Zhu et al., 2025), namely memory, reflection,
+planning, action, and system errors, are placed
+under each scenario, giving 10 categories.
+• Prior-enumerated. GPT-5.5 enumerates cat-
+egories from the raw descriptions and sce-
+nario labels of the 120 evolution tasks, with-
+out seeing any trajectory or outcome. We set
+the number of categories to 43, the size of
+the final adaptive taxonomy, so that the two
+taxonomies differ only in whether their cate-
+gories are derived from failures.
+• AdaMAST. AdaMAST (Cemri et al., 2026)
+induces 41 categories from the failures of the
+first batch, which runs without Skills and is
+also the first batch that the SkillACE Reflec-
+tor categorizes. The categories are organized
+along the system, role, and domain axes and
+are shared by all tasks.
+Generic categories.
+The cell-level action cate-
+gory receives failures from 59 tasks. Of these, 47
+also fail under the adaptive taxonomy, which as-
+signs them to 26 different categories, ranging from
+misreading conditional aggregation rules and writ-
+ing formulas instead of computed values to end-
+ing without submission after partial edits. Module
+boundaries also split errors with the same cause:
+misreading conditional aggregation rules appears
+under both the action and the planning categories.
+Prior-enumerated
+categories.
+The
+eight
+execution-process categories of the adaptive
+taxonomy cover failures on 17 tasks. The prior-
+enumerated run places these failures in semantic
+categories such as conditional operator precedence,
+while six of its 43 categories never receive a failure
+during the six epochs.
+AdaMAST categories.
+Eight of the 11 system-
+level categories, such as misreading tool responses
+and losing state between steps, never receive a fail-
+ure during the six epochs. The largest category,
+conditional criteria logic errors, holds 17.5% of all
+failures from 23 tasks.
+G
+Growth of the Error Taxonomy
+Figure 5 tracks the number of error categories as
+the Reflector processes failures, in the evolution
+runs of Table 1 with Qwen3.6-35B-A3B as the Re-
+flector and Evolver. The Reflector categorizes the
+failures of the first batch in sequential chunks, so
+the curve follows the taxonomy within that batch;
+afterwards, it is sampled at the end of each later
+batch. Categories are created quickly at the start,
+and later batches add new categories at a decreas-
+ing rate as new errors appear, reaching 12 to 21
+categories per benchmark.
+13
+
+
+101
+102
+103
+Failures processed
+0
+10
+20
+Error categories
+ScienceWorld
+101
+102
+Failures processed
+0
+5
+10
+ALFWorld
+101
+102
+Failures processed
+0
+10
+20
+SpreadsheetBench
+Figure 5: Number of error categories against the cumulative number of failures processed during evolution, on a
+logarithmic scale. The dashed line marks the end of the first batch.
+H
+Case Study: Rule Interference in a
+Single Shared Skill
+Figure 6 follows one SpreadsheetBench test task
+under the final Skills of SkillOpt and SkillACE.
+Task 51359 asks: “How can I calculate the total of
+all consecutive 1’s in a column in Excel, where only
+the groups of adjacent cells with a sum of 2 or more
+should be counted?” Columns B to E of Sheet2
+hold 0s and 1s in rows 3 to 14, and the answers go
+in B15:E15. The input workbook already contains
+the correct totals 4 and 6 in B15 and C15, so the
+agent only needs to write 9 and 4 into D15 and
+E15. Without a Skill, the agent computes the totals
+in Python and writes them into the cells as plain
+numbers, solving the task in five of six runs. With
+SkillOpt’s Skill, however, the agent follows a rule
+favoring formulas and replaces correctly computed
+answers with incorrect formulas, causing the task
+to fail.
+SkillOpt: a rule from other tasks reaches every
+task.
+At step 3 of evolution, SkillOpt reviews a
+minibatch of six trajectories from other tasks, ob-
+serves that “for formula tasks, successful agents
+chose formulas that preserve dynamic workbook
+behavior rather than only writing currently correct
+static values,” and appends the rule “when the task
+asks for an Excel formula or automatic/dynamic be-
+havior, write formulas in the target cells rather than
+only static values, unless the instruction explicitly
+asks for final values.” The revision raises the selec-
+tion score and is accepted, and a reworded version
+of the rule remains in the final Skill. Because Skil-
+lOpt keeps one Skill for the whole domain, the rule
+applies to every task. On task 51359, the agent first
+computes the correct totals 4, 6, 9, and 4 in Python,
+then reasons that “the instruction says ‘How can
+I calculate...’ - this is asking for a formula” and
+writes a SUMPRODUCT formula into all four target
+cells, overwriting the two prefilled answers. The
+range B4:B15 contains B15 itself, so the formula
+refers to its own cell, and after recalculation every
+target cell shows #VALUE!. Two of the three runs
+fail in this way, with none of the four target cells
+correct. The grader recalculates the formulas in
+LibreOffice and compares the resulting cell values
+with the reference answers. The agent cannot detect
+these formula errors by reopening the workbook
+with openpyxl, because openpyxl saves formulas
+without evaluating them.
+SkillACE: a rule in one category’s Skill targets
+that error.
+The relevant knowledge sits in the
+Skill of an error category whose failures left formu-
+las in target cells that evaluated to errors or blanks
+after recalculation. Only failures of this category
+revise the Skill, so its rule addresses that error di-
+rectly: “Do not leave an Excel formula in a target
+cell merely because the prompt describes a for-
+mula,” because openpyxl writes formulas without
+calculating them, and “preserve existing correct
+target values ...; do not overwrite them with for-
+mulas.” The agent loads this Skill in all three runs.
+It computes the four totals in Python, notes that
+“B15 and C15 are already correct (4 and 6),” writes
+9 and 4 into D15 and E15, and checks the reloaded
+target range. All three runs succeed.
+The two outcomes follow from how each method
+organizes its Skills. SkillOpt writes every rule into
+one Skill that all tasks load, so a rule drawn from a
+few tasks also governs tasks it was never derived
+from and overrides behavior that was already cor-
+rect. SkillACE assigns each rule to the Skill of
+one error category and revises it only from that
+category’s failures, so the rule corrects that error
+without imposing a single preference on every task.
+I
+Learned Taxonomy and Skill Examples
+We show three error categories from a Science-
+World taxonomy learned by SkillACE with one
+Skill per error category. Table 9 summarizes the
+categories and their corrections, and Figures 7–9
+14
+
+
+SpreadsheetBench test task 51359 (target range
+Sheet2!B15:E15)
+“How can I calculate the total of all consecutive 1’s in a
+column in Excel, where only the groups of adjacent cells with a
+sum of 2 or more should be counted?” B15 and C15 already
+hold the correct 4 and 6; the agent must write 9 and 4 into D15
+and E15.
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+B
+0
+0
+1
+0
+0
+1
+1
+0
+1
+0
+1
+1
+4
+C
+1
+0
+1
+1
+1
+0
+1
+0
+1
+1
+1
+0
+6
+D
+1
+1
+0
+0
+1
+1
+1
+1
+1
+0
+1
+1
+?
+E
+0
+0
+0
+1
+0
+1
+1
+0
+0
+1
+1
+0
+?
+Input workbook, Sheet2. Each line is one column (B–E); the header gives row
+numbers, and row 15 holds the column’s total. shaded 1s are in groups of 2 or
+more and are counted.
+(a) SkillOpt: one Skill shared by every task
+① Source. At step 3, SkillOpt revises its single Skill from 6
+trajectories of other tasks, whose agents solved them by
+writing formulas. It concludes: formula tasks should get
+formulas.
+② Rule in the one Skill that every task loads. “When the
+task asks for an Excel formula or automatic/dynamic behavior,
+write formulas ... rather than only static values.”
+③ On task 51359. The agent has already computed 4, 6, 9, 4
+in Python, but takes “How can I calculate ...” as a request for a
+formula and writes formulas into all of B15:E15, overwriting
+the correct 4 and 6:
+B15: =SUMPRODUCT(--((B3:B14=1)*((B2:B13=1)+
+(B4:B15=1))>0))
+The range B4:B15 includes B15 itself, so the formula needs its
+own result (a circular reference) and cannot be computed.
+openpyxl does not compute formulas, so the agent never sees
+this before submitting.
+B15
+C15
+D15
+E15
+#VALUE!
+#VALUE!
+#VALUE!
+#VALUE!
+After recalculation, 0 of 4 cells correct: fails
+A rule drawn from a few other tasks enters the Skill every
+task loads, so it also governs this task and overrides
+answers that were already correct.
+(b) SkillACE: one Skill per error category
+① Source. Only failures of one error category revise its Skill:
+the agent left formulas in target cells, and after
+recalculation they gave error values or blanks.
+② Rule in that category’s Skill. “Do not leave an Excel
+formula in a target cell merely because the prompt describes a
+formula ... openpyxl does not calculate formulas.” “Preserve
+existing correct target values.”
+③ On task 51359. The agent loads this Skill, computes the
+totals in Python, keeps the correct 4 and 6, writes 9 and 4 into
+D15 and E15, and reloads the workbook to check the values.
+B15
+C15
+D15
+E15
+4
+6
+9
+4
+After recalculation, 4 of 4 cells correct: solved
+The rule belongs to the Skill of one error category, so it
+targets that error instead of imposing one preference on
+every task.
+Figure 6: SpreadsheetBench test task 51359 under the final Skills of SkillOpt and SkillACE. (a) SkillOpt keeps
+one Skill for every task, so a formula rule drawn from six trajectories of other tasks also applies here and leads the
+agent to overwrite correct values with formulas that evaluate to #VALUE!. (b) In SkillACE, the relevant rule sits in
+the Skill of one error category, is revised only from that category’s failures, and targets that error. Quotations are
+verbatim from the evolution records, the Skills, and the agent’s code comments.
+give the complete text of each Skill.
+15
+
+
+Example: Friction Skill
+Skill Definition: Friction: bounded inclined-plane trials before final focus
+• Error category: Fails to complete timed inclined-plane comparison and focus on the selected surface before step limit
+• Applicability: Friction
+Skill Content:
+Use this skill when a ScienceWorld task asks you to compare two inclined planes by surface friction, unknown material
+friction, or shallowest/steepest angle, then focus on the selected inclined plane.
+Before the first environment action, parse and remember:
+• The two candidate plane names or descriptors exactly as the task gives them.
+• The requested target: least friction, most friction, shallowest angle, or steepest angle.
+• A single test object to use for both trials, preferably a visible brick, steel block, or orange.
+Action policy:
+1. Get to the workshop quickly. Try direct workshop navigation when available; if a movement command is rejected, use
+the latest visible doors or exits. Do not explore unrelated rooms once the workshop or its route is known.
+2. Resolve exact plane referents before testing. Inspect or look around only enough to learn visible names such as
+inclined plane d, inclined plane with a rubber surface, or inclined plane with a unknown material
+b surface.
+3. Pick up one available test object and use that same object on both planes. Use the stopwatch only as a helper; do not let
+stopwatch use create a long waiting loop.
+4. For each plane, run a short comparable trial:
+• Move or put the test object on the plane using the exact visible plane name.
+• Activate the stopwatch if it is visible and inactive.
+• Wait once with wait, or use at most a few wait1 actions if fine timing is needed.
+• After the wait bound, stop waiting. Deactivate the stopwatch if it is active, pick up the same object if needed, and
+move to the other plane.
+5. Never issue long sequences of wait or wait1 during an inclined-plane comparison. After the object has clearly moved,
+reached the bottom, or after the bounded wait has elapsed, the trial is complete even if the observation is sparse.
+6. After both planes have had one bounded trial with the same object, compare immediately:
+• Slower movement or longer elapsed time on otherwise comparable planes means more friction.
+• Faster movement or shorter elapsed time means less friction.
+• For angle tasks with comparable surfaces and the same object, slower movement indicates the shallower angle; faster
+movement indicates the steeper angle.
+7. If the evidence is imperfect but both planes have been sampled, choose the best-supported plane from relative motion or
+timing and focus. Do not gather a third trial unless a previous command was rejected and one plane was never actually
+tested.
+8. The final action must be exactly focus on <chosen inclined plane> using the visible plane referent. Do not answer
+in natural language, do not report a score, and do not wait again once the selected plane is known.
+Loop guards:
+• No more than one normal wait per plane trial.
+• No more than a few total wait1 actions per plane trial.
+• After testing the second plane, the next non-recovery action should be the final focus command.
+• Do not use non-grammar shortcuts such as teleporting objects. If an action is rejected, inspect the visible objects briefly
+and retry with a shorter exact referent.
+Figure 7: Complete text of the Friction Skill.
+16
+
+
+Example: Life spans Skill
+Skill Definition: Life spans: species lifespan comparison before life-stage focus
+• Error category: Chooses animal by visible life stage instead of comparing species life spans
+• Applicability: Life spans
+Skill Content:
+Use this skill for ScienceWorld tasks that ask you to find the animal with the longest life span, the shortest life span, or first
+the longest life span then the shortest life span. Do not use it for growing plants, life stages, object classification, genetics,
+friction, conductivity, temperature, or colored-box tasks.
+Before focusing on any animal, keep a small ledger:
+• required order: longest only, shortest only, or longest then shortest;
+• current location and route to the outside;
+• every visible outside animal referent exactly as observed;
+• normalized species for each referent after removing life-stage words such as baby, adult, juvenile, egg, young, grown, or
+old;
+• which required focus checkpoint has already succeeded.
+Candidate collection:
+1. First reach the outside. If a direct go outside is rejected, use look around, visible exits, and short room commands
+such as go hallway, go greenhouse, or go kitchen until an outside exit is available.
+2. Once outside, use look around before any deliberate focus on ... unless the latest observation already lists the
+outside contents. Treat all listed animal names as candidates, including eggs and babies. Ignore tools, substances, rooms,
+doors, ground, fire pits, fountains, wood, and containers.
+3. Do not reject eggs as non-animals in this task. A parrot egg is the parrot candidate, a giant tortoise egg is the
+giant tortoise candidate, and a frog egg is the frog or toad candidate. Focus with the exact visible referent, including
+egg or baby, after the species is selected.
+4. If only one animal candidate is visible after looking around outside, focus that exact referent for a one-focus task. For a
+two-focus task, inspect outside once more or look at the candidate before deciding the second focus, but do not wander
+unrelated rooms.
+Lifespan comparison policy:
+1. Compare the underlying species, not the visible life stage. Baby, egg, juvenile, grown, and adult words do not make the
+animal longer- or shorter-lived.
+2. Use ordinary animal lifespan knowledge and broad ordering when exact years are not known:
+• Very long-lived reptiles, especially tortoise or giant tortoise, usually outrank birds, mammals, amphibians, fish, and
+insects.
+• Large parrots and many turtles are generally long-lived and often outrank small mammals, amphibians, and insects.
+• Rabbits, hedgehogs, chipmunks, mice, and similar small mammals are middle or short compared with tortoises and
+parrots, but usually longer-lived than many small insects.
+• Frogs, toads, and chameleons are usually shorter-lived than tortoises and parrots; compare them against small
+mammals by best common knowledge if both appear.
+• Very short-lived insects such as ant, dragonfly, butterfly, bee, fly, and similar small insects are usually shortest among
+mixed candidates.
+3. For a longest-only task, select the visible referent whose normalized species has the longest typical life span and execute
+focus on <exact visible referent>.
+4. For a shortest-only task, select the visible referent whose normalized species has the shortest typical life span and
+execute focus on <exact visible referent>.
+5. For a longest-then-shortest task, first focus the longest-lived visible species. After the observation confirms that focus,
+focus the shortest-lived visible species next. Do not reverse the order even when the shortest animal is more visually
+salient or easier to name.
+Execution and recovery:
+• Use exact observed referents in focus commands, with the shortest unambiguous wording: focus on giant tortoise
+egg, focus on parrot egg, focus on baby ant, or focus on baby rabbit.
+• If a focus command produces an ambiguity menu, answer with the bare number for the intended selected species on the
+next action.
+• If a chosen referent is rejected or resolves to a different animal than intended, use look around outside or look at
+<visible referent> once, then retry with the shortest exact observed name for the same selected species.
+• Do not focus a convenient baby, egg, or first-listed animal until the species comparison has been made.
+• After all required focus checkpoints have succeeded, do not keep exploring, refocus another animal, call task, or answer
+in natural language. Let the Host or environment terminate.
+Figure 8: Complete text of the Life spans Skill.
+17
+
+
+Example: Object classification Skill
+Skill Definition: Object classification: proof-first category search and target locking
+• Error category: Focused on an object that does not satisfy the requested living/plant/animal/non-living category
+• Applicability: Object classification
+Skill Content:
+Use this policy only for ScienceWorld tasks whose description says to find a plant, animal, living thing, or non-living
+thing, first focus on the thing, then move it to a colored box in a named room. For chemistry, boiling/freezing, grow-fruit,
+thermometer, conductivity, lifespan, inclined-plane, or other non-find-object tasks, do not apply this skill.
+Before the first environment action, parse and remember:
+• Requested category: plant, animal, living thing, or non-living thing.
+• Destination room and exact box color.
+• The single target after it passes the category gate. Use the same target for focus, pickup, and movement.
+Mandatory category proof before focus:
+• Do not execute focus on <object> until the current observation or a remembered observation proves that the same
+object satisfies the requested category.
+• For plant requests, valid targets are named plant organisms or visible plant parts still presented as plants: plant, tree,
+seedling, flowering plant, or plant/tree contents in a flower pot. Fruit, food, seeds, seed jars, soil, water, flower pots by
+themselves, greenhouses, tools, boxes, rooms, and animals are invalid.
+• For animal requests, valid targets are named animal organisms such as bee, bird, fish, dog, cat, parrot, mouse, tortoise,
+or another visible animal. Eggs, nests, containers, tools, boxes, plants, fruit, and food are invalid.
+• For living-thing requests, valid targets are actual organisms: a visible plant/tree/seedling/flowering plant or a visible
+animal. Fruit or food names such as orange, banana, apple, potato, peach, avocado, or berries are invalid unless the
+observation names them as part of a living plant target such as an apple tree. Air, agent, picture, drawing, painting,
+room, appliance, furniture, tool, box, jar, seed, egg, soil, water, and container are invalid.
+• For non-living-thing requests, valid targets are movable non-organism objects or substances. Do not choose the agent, a
+living plant, or a living animal.
+Search policy for organism categories:
+1. If a valid organism is not already visible or remembered, search before focusing. Prefer likely organism sources over
+destination rooms: greenhouse, flower pots, bee hive, outside, and animal containers. Use visible exits and simple
+commands such as look around, go hallway, go greenhouse, look at flower pot <n>, open bee hive, or look
+in bee hive.
+2. Treat tempting invalid nouns as search cues, not targets. If the visible noun is fruit, food, air, picture, drawing, painting,
+box, room, container, appliance, tool, seed, egg, or agent during a plant/living/animal request, the next useful action is
+navigation/inspection toward organism sources, not focus or move.
+3. If you already visited an ordinary room or destination room without seeing a valid organism, return to the hallway and
+go to greenhouse or outside instead of focusing a fallback object in that room.
+4. For plant and living-thing requests, a named tree or plant in the greenhouse is a strong target. Prefer the first clear
+plant/tree/seedling/flowering plant over any fruit or food item.
+Search policy for non-living categories:
+• Prefer a clearly movable visible non-organism in or near the destination room. Focus that object first, then move the
+same object to the requested box.
+• Avoid wait in find-object tasks unless an immediately preceding observation says waiting is required. After one task
+or inventory check, resume concrete navigation, focus, pickup, or movement.
+Execution order:
+1. Find a target that passes the category gate.
+2. Execute exactly focus on <target> using the shortest exact visible referent. If an ambiguity menu appears, answer
+with the bare number for the intended valid target as the next action.
+3. After focus succeeds, lock onto that target. Do not switch to a different object because it is closer or easier to move.
+4. Pick up the same target when needed, or move it directly if the simulator allows direct movement.
+5. Navigate to the destination room only as needed to place the locked target in the requested colored box.
+6. Use move <target> to <color> box or put <target> in <color> box. If a movement ambiguity menu appears,
+answer the bare number for the same locked target and requested box.
+7. After the observation confirms that the locked target moved to the specified box, stop manipulating objects. If another
+action is required before the Host ends the episode, use task once or look around; do not wait repeatedly, take the
+target back, refocus an invalid object, or switch targets.
+Recovery rules:
+• If you accidentally focused an invalid object for a plant, animal, or living-thing request, do not move it. Use look
+around if the room has not been inspected, then navigate to greenhouse/outside/animal-source locations and choose a
+proven organism.
+• If focus on <target> is rejected for a plausible valid organism, inspect the current room or container once and retry
+with a shorter visible referent.
+• After Unknown action or No known action matches, do not repeat the same phrase or make it longer. Use look
+around, inventory, or a visible exit, then try a shorter command.
+• Never repeat successful focus on the same target more than once unless a later pickup or move action clearly failed and
+the target must be reacquired.
+Figure 9: Complete text of the Object classification Skill.
+18
+
+
+Task scenario
+Error category
+Skill correction
+Friction
+Fails to complete timed inclined-plane comparison and
+focus on the selected surface before step limit
+Run bounded trials with the same object
+on both planes, then focus on the selected
+plane.
+Life spans
+Chooses animal by visible life stage instead of compar-
+ing species life spans
+Compare species lifespans rather than the
+visible age or egg stage.
+Object classification
+Focused on an object that does not satisfy the requested
+living/plant/animal/non-living category
+Prove that an object belongs to the requested
+category before focusing on it.
+Table 9: Three ScienceWorld error categories and the corrections given by their Skills.
+19

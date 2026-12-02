@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 21 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 13:18:56 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 19:28:01 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精读8篇、速读13篇，共扫描21篇，重点集中在多智能体协同与机器人自我进化。最值得关注的是TeamFlowRL的在线策略优化（9.0分）和RoboEvo²通过“执行器-策略协同进化”实现递归自我改进（9.0分），另有大模型推理训练应选在线蒸馏还是强化学习的讨论（8.0分）。建议普通读者先读这两篇9分论文的摘要与实验部分，再按兴趣跟进速读列表中的推理训练方向。</p>
+<p>今日筛选 21 篇 AI 论文，精读 8 篇、速读 13 篇，聚焦 Agent 技能进化与多模态自提升。最值得看的是《SkillACE》提出的自适应错误分类方法，它让 Agent 技能更精细地进化；以及《TeachRSI²》利用结构化视觉关系提升多模态 Agent 自改进。普通读者可先读这两篇精读论文的摘要，再按兴趣查看速读论文中的视频机器人状态估计与多智能体策略迁移方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,9 +81,9 @@
     <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination">TeamFlowRL: Online Policy Optimization of Decentralized Flow Policies for Multi-Agent Coordination</span></li><li><span class="dpr-home-dashboard-paper-title" title="RoboEvo$^2$: Recursive Robot Self-Improvement via Harness-Policy Co-Evolution">RoboEvo$^2$: Recursive Robot Self-Improvement via Harness-Policy Co-Evolution</span></li><li><span class="dpr-home-dashboard-paper-title" title="What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement">What Improves, Who Drives It: A Roadmap Towards Reliable Recursive Self-Improvement</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SkillACE: Fine-Grained Agent Skill Evolution via an Adaptive Error Taxonomy">SkillACE: Fine-Grained Agent Skill Evolution via an Adaptive Error Taxonomy</span></li><li><span class="dpr-home-dashboard-paper-title" title="TeachRSI$^2$: Learning Structured Visual Relations for Multimodal Agent Self-Improvement">TeachRSI$^2$: Learning Structured Visual Relations for Multimodal Agent Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Recursively Self-Improving LLM Agents with Causality-Driven Exploration">Recursively Self-Improving LLM Agents with Causality-Driven Exploration</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?">Rethinking Reasoning Effort Training in Large Language Models: On-Policy Distillation or Reinforcement Learning?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Calibrated Reading of Latent Reasoning and Communication">Calibrated Reading of Latent Reasoning and Communication</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evolve to Learn: Gradient-aligned experience evolution for model self-improvement">Evolve to Learn: Gradient-aligned experience evolution for model self-improvement</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="OVOK: A Recursive Self-Improving Agentic Framework for Video-Based Articulated Robot State Estimation">OVOK: A Recursive Self-Improving Agentic Framework for Video-Based Articulated Robot State Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Post-Training Policy Replication for Strategy-Following Multi-Agent Deep Reinforcement Learning across Team Sizes">Post-Training Policy Replication for Strategy-Following Multi-Agent Deep Reinforcement Learning across Team Sizes</span></li><li><span class="dpr-home-dashboard-paper-title" title="Compute-Aware Submodular Online Learning in Open Multi-Agent Systems">Compute-Aware Submodular Online Learning in Open Multi-Agent Systems</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
 </section>
 </div>
 
