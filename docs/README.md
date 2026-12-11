@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 28 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 19:28:01 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 06:15:05 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日筛选 21 篇 AI 论文，精读 8 篇、速读 13 篇，聚焦 Agent 技能进化与多模态自提升。最值得看的是《SkillACE》提出的自适应错误分类方法，它让 Agent 技能更精细地进化；以及《TeachRSI²》利用结构化视觉关系提升多模态 Agent 自改进。普通读者可先读这两篇精读论文的摘要，再按兴趣查看速读论文中的视频机器人状态估计与多智能体策略迁移方向。</p>
+<p>今天筛完 28 篇论文，精读 15 篇、速读 13 篇，重点锁定两篇 9.0 分工作：自我改进智能体“改进自身改进能力”的 Gödel 式追问，以及 NatureSwarm 用自然启发协调撑起大规模 LLM 多智能体系统。最值得看的方向是智能体元能力评估与多智能体协调/通信基准，速读里 LatentCommBench 与 RLVR 可靠性分析也给出可对照的评测视角。普通读者建议先读这两篇 9.0 精读建立框架，再用三篇 8.0 速读补齐基准与可靠性判断。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">8 篇</strong>
+    <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SkillACE: Fine-Grained Agent Skill Evolution via an Adaptive Error Taxonomy">SkillACE: Fine-Grained Agent Skill Evolution via an Adaptive Error Taxonomy</span></li><li><span class="dpr-home-dashboard-paper-title" title="TeachRSI$^2$: Learning Structured Visual Relations for Multimodal Agent Self-Improvement">TeachRSI$^2$: Learning Structured Visual Relations for Multimodal Agent Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Recursively Self-Improving LLM Agents with Causality-Driven Exploration">Recursively Self-Improving LLM Agents with Causality-Driven Exploration</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Waiting for Gödel: Do Self-Improving Agents Improve at Improving?">Waiting for Gödel: Do Self-Improving Agents Improve at Improving?</span></li><li><span class="dpr-home-dashboard-paper-title" title="NatureSwarm: Nature-Inspired Coordination for Large-Scale LLM Multi-Agent Systems">NatureSwarm: Nature-Inspired Coordination for Large-Scale LLM Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="CoEvo-RSI: A Recursive Self-Improvement Framework for Long-Horizon Model--Harness Co-Evolution">CoEvo-RSI: A Recursive Self-Improvement Framework for Long-Horizon Model--Harness Co-Evolution</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>8</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="OVOK: A Recursive Self-Improving Agentic Framework for Video-Based Articulated Robot State Estimation">OVOK: A Recursive Self-Improving Agentic Framework for Video-Based Articulated Robot State Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Post-Training Policy Replication for Strategy-Following Multi-Agent Deep Reinforcement Learning across Team Sizes">Post-Training Policy Replication for Strategy-Following Multi-Agent Deep Reinforcement Learning across Team Sizes</span></li><li><span class="dpr-home-dashboard-paper-title" title="Compute-Aware Submodular Online Learning in Open Multi-Agent Systems">Compute-Aware Submodular Online Learning in Open Multi-Agent Systems</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="LatentCommBench: Benchmarking and Diagnosing Latent Communication in Multi-Agent LLM Systems">LatentCommBench: Benchmarking and Diagnosing Latent Communication in Multi-Agent LLM Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning over Imagined Observations for N-Agent Ad Hoc Teamwork">Learning over Imagined Observations for N-Agent Ad Hoc Teamwork</span></li><li><span class="dpr-home-dashboard-paper-title" title="RLVR Makes Agents Win More, but Not Necessarily Reason More Reliably">RLVR Makes Agents Win More, but Not Necessarily Reason More Reliably</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>9</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span></div>
 </section>
 </div>
 

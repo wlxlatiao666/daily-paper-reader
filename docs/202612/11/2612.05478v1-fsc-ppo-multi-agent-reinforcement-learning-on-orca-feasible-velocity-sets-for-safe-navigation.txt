@@ -1,0 +1,1545 @@
+Title: FSC-PPO: Multi-Agent Reinforcement Learning on ORCA Feasible Velocity Sets for Safe Navigation
+
+URL Source: https://arxiv.org/pdf/2612.05478v1
+
+Published Time: Fri, 04 Dec 2026 02:53:20 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+> PREPRINT 1
+
+# FSC-PPO: Multi-Agent Reinforcement Learning on ORCA Feasible Velocity Sets for Safe Navigation 
+
+Jialin Ying, Guohua Wu, and Yihuan Liao ∗
+
+Abstract —In multi-agent systems such as warehouse mobile robots, drone swarms, and autonomous vehicle fleets, agents must avoid collisions and reach their goals cooperatively using only local sensing. However, existing safe reinforcement learning methods either rely on heuristic reward shaping, expected cost constraints, or learned barrier functions whose safety is difficult to verify rigorously, or apply post-hoc projection to policy outputs, introducing gradient aliasing and entropy regularization distortion. To address these limitations, we propose Feasible-Set-Coordinate Proximal Policy Optimization (FSC-PPO). Each agent constructs its feasible velocity set online, uses a gauge map to establish a bijection between a fixed latent sampling space and the interior of the feasible velocity set, and invokes a fallback mechanism when the set is degenerate or empty. This enables the policy to sample and train directly within the feasible velocity set, so that safety is governed structurally by the set construction. Theoretical analysis establishes problem equivalence before and after the mapping, derives online-checkable safety criteria, and bounds the suboptimality gap of the restricted policy class. Experiments demonstrate that FSC-PPO achieves high safety alongside superior sample efficiency and task completion, and generalizes zero-shot to substantially larger teams. 
+
+Note to Practitioners —This work addresses cooperative multi-robot navigation in shared workspaces such as warehouse logis-tics and drone formations. In engineering practice, standard rein-forcement learning requires extensive tuning of collision-penalty weights and still cannot prevent collisions during training or deployment, whereas classical geometric collision-avoidance rules are computationally lightweight with explicit safety conditions yet frequently stall near obstacles. The proposed method constructs a safe feasible velocity set online from local geometric rules and lets a learned policy decide cooperative detours within this set, preserving underlying safety while eliminating collision-reward tuning and mitigating local deadlocks. The framework requires neither a global map nor centralized coordination: each robot operates in a distributed, real-time manner given its known dynamics and enclosing disc radius, using only its own state, the positions and velocities of neighbors within its sensing range, and onboard LiDAR returns. For large-scale fleets, constructing constraints only for a fixed number of nearest neighbors keeps per-step computation constant, enabling zero-shot deployment of policies trained on small teams. Moreover, each robot monitors its feasible-set status and constraint violation with zero extra computational overhead within each control cycle, providing real-time online risk awareness for safety-critical systems. The current method applies to planar cooperative robots with disc footprints and convex one-step reachable velocity sets; extensions to non-holonomic platforms, three-dimensional spaces, and non-cooperative dynamic obstacles are left for future engineering development. 
+
+Index Terms —Multi-agent navigation, safe reinforcement learning, collision avoidance, optimal reciprocal collision avoid-
+
+The authors are with the Department of Automation, Central South Uni-versity, Changsha, China (e-mail: 225189@csu.edu.cn). 
+
+> ∗
+
+Corresponding author: Yihuan Liao. 
+
+ance (ORCA), gauge map, proximal policy optimization. 
+
+I. I NTRODUCTION 
+
+With rapid advances in automation, artificial intelligence, and wireless communications, multi-agent systems are tran-sitioning from controlled laboratories to open environments, where warehouse mobile robots, drone swarms, and au-tonomous vehicle fleets play increasingly critical roles in production and transportation. In recent years, deep rein-forcement learning (DRL) has been widely adopted in this domain, enabling agents to acquire cooperative detouring and coordination policies through environment interaction [1], [2] and, when combined with graph neural networks, to generalize to large-scale teams [3]. However, DRL policies lack structural safety guarantees: most existing approaches rely on reward shaping, risk-sensitive training, or heuristic constraints [4], making worst-case safety difficult to certify. Existing research on safe reinforcement learning broadly follows three pathways. The first embeds safety into the learning objective: collision penalties [3], [5] and expected cost constraints [6], [7] suppress collisions only in expectation, whereas learned neural barrier functions [8], [9] hinge on net-works that are difficult to verify rigorously [10], and learning avoidance alongside planning incurs high sample complex-ity. The second modifies actions post-hoc via optimization filters, control barrier function quadratic programs, or safety shields [11]–[14], which creates a mismatch between sampled and executed actions and introduces gradient aliasing and entropy distortion [15]. The third constrains the policy directly inside a convex safe set through output mappings [16]–[18], avoiding post-hoc distortion, but existing studies are limited to single-agent systems. Consequently, there is a pressing need for a multi-agent navigation method that combines provable safety, cooperative obstacle avoidance, and practical training efficiency. The core idea of this paper is to decouple safety from the learning objective by constructing a suitable feasible velocity set as the agent’s action space, allowing reinforcement learning to focus solely on long-horizon cooperative decision-making within this set. In multi-agent systems, however, constructing such a feasible velocity set poses three challenges: (1) the feasible velocity set varies dynamically with neighboring agents and obstacles, and the sets of different agents are mutually coupled; (2) the feasible velocity set may degenerate or become empty, invalidating interior mappings; and (3) individual constraint satisfaction does not automatically imply joint collision avoidance across the entire team. arXiv:2612.05478v1 [cs.RO] 3 Dec 2026 PREPRINT 2
+
+Optimal Reciprocal Collision Avoidance (ORCA) [19] pro-vides an effective geometric foundation: its half-plane con-straints can be computed online from local observations and reciprocally share avoidance responsibility, ensuring pairwise collision avoidance whenever agents start separated and sat-isfy their respective constraints. Nevertheless, ORCA selects velocities using a fixed preferred-velocity heuristic, which frequently stalls near obstacles, and its feasible velocity set can still degenerate or become empty. To overcome these lim-itations, we propose Feasible-Set-Coordinate Proximal Policy Optimization (FSC-PPO). Each agent intersects its one-step reachable velocity set with the ORCA half-planes induced by neighboring agents and obstacle returns to form its feasible velocity set. Whenever this set has nonzero area, a parameter-free gauge map [17], [18] establishes a bijection between a fixed latent sampling space and the interior of the feasible velocity set, enabling standard PPO to sample and update directly on the feasible set and replacing ORCA’s preferred-velocity rule with a learned cooperative policy. When the feasible velocity set is degenerate or empty, a fallback rule described in Section IV takes over, and each agent can monitor online whether its safety guarantees hold. The main contributions of this paper are threefold: 1) Method. We propose FSC-PPO for cooperative multi-agent navigation, directly treating the time-varying, lo-cally coupled feasible velocity set as the policy action space via a gauge-map training pipeline coupled with a degenerate/empty-set fallback mechanism. 2) Theory. We prove the equivalence before and after the gauge mapping in terms of closed-loop trajectory distributions, policy gradient updates, and optimality within the restricted policy class; we derive online-checkable criteria for inter-agent collision avoidance and sufficient conditions for obstacle avoidance; and we establish an upper bound on the suboptimality gap of the restricted policy class relative to the globally optimal unconstrained-safe policy. 3) Experiments. We evaluate FSC-PPO across distinct dynamics benchmarks and large-scale team scenarios, demonstrating its effectiveness in preserving safety, re-ducing training interactions, and improving team-level success rates. The remainder of this paper is organized as follows. Sec-tion II reviews related work, Section III formulates the prob-lem, Section IV presents FSC-PPO, Section V provides the theoretical analysis, Section VI reports experimental results, and Section VII concludes the paper. II. R ELATED WORK 
+
+Existing reinforcement learning approaches to safety in multi-agent navigation and continuous control can be grouped into four categories according to how constraints are enforced. Table I summarizes the key differences between these cate-gories and our method. 
+
+A. Reward Shaping and Expected Cost Constraints 
+
+Deep reinforcement learning maximizes cumulative returns through environment interaction, enabling long-horizon de-touring and multi-agent coordination. Early works such as CADRL [1] and GA3C-CADRL [23] learn value functions or policies from local relative states and employ recurrent net-works to handle variable numbers of neighbors, while Long et al. [5] apply proximal policy optimization (PPO) directly to LiDAR measurements for distributed obstacle avoidance. Building on centralized training with decentralized execution (CTDE) [24] and graph neural networks, InforMARL [3] aggregates local graph features over arbitrary numbers of neighbors and obstacles so that policies trained on small teams generalize to larger swarms; RL-RVO [25] encodes reciprocal velocity obstacle information into observation features and reward-shaping terms to guide avoidance. To formulate safety explicitly, another line of work casts the problem as a con-strained Markov decision process (CMDP), defining collisions as a cost function and solving it via constrained policy optimization (CPO) [6] or Lagrangian multiplier methods such as MACPO [7]. Both families embed safety into the optimization objec-tive or expected constraints; consequently, collision avoidance holds only as a soft trade-off or in expectation, collisions remain unavoidable during training, and deployment safety depends on training quality. Moreover, penalty weights or Lagrangian multipliers require problem-specific tuning: values that are too small lead agents to ignore collision risks, whereas overly large values induce conservative behavior that degrades team arrival rates. 
+
+B. Learned Barrier Functions 
+
+Recent works combine control barrier function (CBF) the-ory [26] with policy learning to jointly train distributed safety certificates and controllers. Qin et al. [20] simultaneously learn decentralized neural barrier certificates and control policies for each agent. GCBF [8] and GCBF+ [9] introduce graph control barrier functions and lookahead safety labeling to handle vari-able numbers of agents and LiDAR point clouds. DGPPO [21] further integrates discrete-time graph CBF constraints with PPO to maximize task return while satisfying learned barrier conditions. Theoretical safety guarantees in this paradigm rely on the learned neural network satisfying the barrier inequali-ties everywhere across the continuous high-dimensional state space. However, formal global verification of neural networks remains challenging [9], [10]. Furthermore, requiring the agent to learn safety boundaries and long-horizon planning concur-rently results in significant training overhead. 
+
+C. Post-Hoc Safety Filtering 
+
+When a safe set can be computed online, unsafe actions can be corrected after policy sampling. In geometric multi-agent collision avoidance, velocity obstacles (VO) and re-ciprocal velocity obstacles (RVO) [27] characterize collision conditions in velocity space and share avoidance respon-sibility between interacting agents. ORCA [19] linearizes these conditions into half-plane intersections, and has been extended to acceleration-constrained systems (AVO) [28] and PREPRINT 3                                
+
+> TABLE I COMPARISON OF RELATED METHODS FOR SAFE REINFORCEMENT LEARNING AND MULTI -A GENT COLLISION AVOIDANCE
+> Category Hard Safety Guarantee Relies on Learned Network Sampled = Executed Action Multi-Agent Reward shaping / CMDP [3], [5]–[7] No —Yes Yes Learned barrier functions [8], [9], [20], [21] Conditional Yes Yes Yes Post-hoc projection / shielding [12]–[14], [22] Output-safe No No Partial Output mapping (single-agent) [16]–[18] Yes No Yes No FSC-PPO (Ours) Conditional No Yes Yes
+
+non-holonomic robots [29]. Pure geometric methods are com-putationally lightweight with explicit safety conditions, but they rely on fixed goal-directed preferred velocities and lack long-horizon coordination, making them prone to deadlocks. ALAN [30] selects preferred velocities from a finite candidate set via online learning for ORCA execution, yet the discrete action set limits maneuverability. In continuous reinforcement learning, Krasowski et al. [31] classify provably safe action constraints into action replace-ment, action projection, and action masking. Rule-based switching [2] and shields [13] replace the policy output with a conservative safety controller under imminent danger, whereas CBF quadratic programs [12], [32], differentiable optimization layers such as OptLayer [11], multi-agent convex optimization filters [22], and SRL-ORCA [14] project the policy output onto the nearest safe action. Although post-hoc correction ensures that executed actions are safe, the policy continues to sample in an unconstrained space, creating a mismatch between sampled and executed actions. As shown by Markgraf et al. [15], many distinct actions outside the safe set are projected onto the same boundary point, causing gradient aliasing and impeding policy updates; if entropy regularization is still computed over the pre-projection distribution, it further drives probability mass outside the safe set. 
+
+D. Safe-Set Reparameterization and Continuous Action Mask-ing 
+
+To eliminate the distribution and gradient distortion caused by post-hoc correction, recent studies reparameterize the pol-icy distribution directly onto the interior of the safe set via output mappings. Action mapping [33] pre-trains a generator network to produce feasible actions and optimizes the policy in its latent space, though the learned generator cannot strictly eliminate boundary approximation errors. For parameter-free analytical mappings, RAYEN [16] scales network outputs along rays from an interior point to satisfy fixed, known convex constraints; Tabas and Zhang [17] employ a parameter-free gauge map to biject a hypercube onto the interior of a safe polytope derived from power-system models; and Stolz et al. [18] formalize continuous action masking for state-dependent convex sets, combining parameter-free interior mappings with stochastic policy gradient updates. However, existing parameter-free output mapping and con-tinuous action masking methods target single-agent systems whose safe sets depend solely on the agent’s own state or known static environments and are assumed to always have a nonempty interior. In cooperative multi-agent navigation, each agent’s feasible velocity set evolves dynamically in a coupled manner with neighboring agents and local LiDAR returns, may degenerate or become empty under acceleration limits, and introduces conservatism through local reciprocal constraints. In this paper, we directly adopt the intersection of distributed ORCA half-planes and the one-step reachable velocity set as the policy action space, combine a gauge map with a degenerate/empty-set fallback mechanism for multi-agent policy optimization inside the safe set, and theoretically establish problem equivalence, continuous-time safety criteria, and a global suboptimality upper bound. III. P ROBLEM FORMULATION 
+
+Consider a team of 𝑁 planar agents indexed by N =
+
+{1, . . . , 𝑁 }, each enclosed by a disc of radius 𝑟 . Time is dis-cretized with step size Δ𝑡 at instants 𝑡 𝑘 = 𝑘 Δ𝑡 . At step 𝑘 , agent 
+
+𝑖 is located at position 𝒑 𝑖,𝑘 ∈ R2 with goal position 𝒈 𝑖 , and is considered to have reached its goal when ∥ 𝒑 𝑖,𝑘 − 𝒈 𝑖 ∥ ≤ 𝜖 . The agent dynamics are known, with state 𝒙 𝑖,𝑘 evolving according to 
+
+𝒙 𝑖,𝑘 +1 = 𝑓 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 ), 𝒂 𝑖,𝑘 ∈ A = [− ¯𝑎, ¯𝑎 ]2, (1) where 𝑓 is the state transition function, 𝒂 𝑖,𝑘 is the control action, and ¯𝑎 is the per-component magnitude bound. Let ℓ ≥ 0
+
+denote the integer dynamics delay in steps between the control input and the resulting position update, let 𝒒 𝑖,𝑘 = 𝒑 𝑖,𝑘 +ℓ be the displacement origin for the decision made at step 𝑘 as detailed in Section IV-A, and let ¯𝑑 denote the maximum displacement of an agent within a single step Δ𝑡 .The environment contains static obstacles at unknown loca-tions, occupying region O with boundary 𝜕 O. Each agent ob-tains only local observations within sensing radius 𝑅 , consist-ing of the relative states of neighboring teammates and surface points returned by an 𝑛 𝑟 -ray LiDAR, and constructs collision-avoidance constraints symmetrically with all neighbors within range 𝑅 . Let 𝜏 > 0 be the ORCA time horizon [19], 𝜀 𝑎 > 0
+
+be the inter-agent safety margin used to absorb boundary numerical errors, and 𝑅 𝑎 = 2𝑟 + 𝜀 𝑎 be the combined safety radius. The time step and sensing radius satisfy 
+
+Δ𝑡 ≤ 𝜏, 𝑅 ≥ 𝑅 𝑎 + 2(ℓ + 1) ¯𝑑, (2) meaning that a single step does not exceed the collision-avoidance lookahead horizon, and the sensing range covers any neighboring agent that could enter the combined safety radius during one actuation cycle. Let L𝑖 denote the set of LiDAR return points selected as in Section IV-B for obstacle constraints, 𝜀 𝑜 > 0 be the equivalent PREPRINT 4
+
+disc radius assigned to each return point, and 𝜌 𝑜 = 𝑟 + 𝜀 𝑜 be the return-point safety distance. Denoting by ¯D ( 𝒒 𝑖,𝑘 , 𝑟 + ¯𝑑 )
+
+the closed disc centered at 𝒒 𝑖,𝑘 with radius 𝑟 + ¯𝑑 , we define the obstacle boundary segment Γ𝑖 potentially reachable by agent 
+
+𝑖 in one step and the critical point-cloud spacing Δ★ as 
+
+Γ𝑖 = 𝜕 O ∩ ¯D ( 𝒒 𝑖,𝑘 , 𝑟 + ¯𝑑 ), Δ★ = 2√︁ 𝜀 𝑜 (2𝑟 + 𝜀 𝑜 ). (3) To ensure that discrete return points adequately represent the local obstacle contour, the return-point set L𝑖 satisfies the following boundary-coverage sufficient conditions for every agent 𝑖 at every time step 𝑡 𝑘 :(i) ∀ 𝒐 ∈ L 𝑖 , ∥𝒒 𝑖,𝑘 − 𝒐 ∥ > 𝜌 𝑜 ;
+
+(ii) ∀ 𝒚 ∈ Γ𝑖 , ∃ 𝒐 ∈ L 𝑖 : ∥ 𝒚 − 𝒐 ∥ ≤ 𝜀 𝑜 , or 
+
+𝒚 ∈ [ 𝒐 , 𝒐 ′] ⊆ 𝜕 O  𝒐 , 𝒐 ′ ∈ L 𝑖 , ∥𝒐 − 𝒐 ′ ∥ ≤ Δ★.
+
+(4) At the initial time 𝑡 0 = 0, all agents start at rest and satisfy the initial separation condition 
+
+∥ 𝒑 𝑖, 0 − 𝒑 𝑗, 0 ∥ ≥ 𝑅 𝑎 (∀ 𝑖 ≠ 𝑗 ), dist ( 𝒑 𝑖, 0, O) ≥ 𝑟 (∀ 𝑖 ). (5) All agents execute a parameter-shared decentralized policy 
+
+𝜋 𝜃 (𝒂 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 ), where 𝒐 𝑖, ≤ 𝑘 is the local observation history of agent 𝑖 up to time 𝑡 𝑘 . At each step, the team receives a task reward 𝑟 𝑘 consisting solely of a control-tracking cost and a goal-reaching reward [9], without any collision-avoidance penalty: 
+
+𝑟 𝑘 = 1
+
+𝑁 ∑︁ 𝑖 ∈ N 
+
+
+
+− 𝜆 nom 
+
+2 𝒂 𝑖,𝑘 − 𝒂 nom 
+
+> 𝑖,𝑘
+> 2
+
++ 𝜆 goal 1∥ 𝒑 𝑖,𝑘 +1 − 𝒈 𝑖 ∥ ≤ 𝜖  
+
+,
+
+(6) where 𝒂 nom  
+
+> 𝑖,𝑘
+
+is the output of a goal-seeking nominal con-troller that ignores obstacles, 𝜆 nom , 𝜆 goal > 0 are weighting coefficients, and 1[·] is the indicator function. Let 𝒑 𝑖 (𝑡 )
+
+denote the continuous-time trajectory of agent 𝑖 , linearly interpolated between consecutive discrete positions; a collision occurs whenever ∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ < 2𝑟 for some 𝑖 ≠ 𝑗 or 
+
+dist   𝒑 𝑖 (𝑡 ), O < 𝑟 at any time 𝑡 ≥ 0. Accordingly, we solve the following constrained multi-agent safe navigation optimization problem: 
+
+max  
+
+> 𝜃
+
+𝐽 (𝜃 ) = E𝜋 𝜃 
+
+h 𝑇 −1∑︁ 
+
+> 𝑘 =0
+
+𝛾 𝑘 𝑟 𝑘 
+
+i
+
+s.t. 𝒙 𝑖,𝑘 +1 = 𝑓 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 ), 𝒂 𝑖,𝑘 ∈ A ,
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 2𝑟, ∀ 𝑖 ≠ 𝑗, ∀ 𝑡 ≥ 0,
+
+dist   𝒑 𝑖 (𝑡 ), O ≥ 𝑟, ∀ 𝑖, ∀ 𝑡 ≥ 0,
+
+(7) where 𝑇 is the episode horizon and 𝛾 ∈ ( 0, 1) is the discount factor. The core difficulty of (7) lies in guaranteeing that the continuous-time trajectories of all agents satisfy the hard collision-avoidance constraints while each agent acts decen-trally based solely on local observations. IV. FSC-PPO To satisfy the continuous-time collision-avoidance con-straints in optimization problem (7), FSC-PPO constructs a feasible velocity set for each agent at every time step, maps the policy output to a control velocity inside this set via a Environment              
+
+> 𝑓
+> Policy
+> 𝜋 𝜃
+> Inverse
+> 𝜙 −1
+> ORCA half-planes
+> ∩ R 𝑖
+> PPO
+> 𝑉 𝜓
+> 𝒛 𝑖
+> B=(− 1,1)2
+> 𝒖 𝑖
+> 𝒄 𝑖
+> F𝑖
+> 𝒐 𝑖
+> 𝑔 𝑖
+> 𝒖 𝑖,𝑘 −1
+> 𝒂 𝑖
+> {𝒒 𝑗 ,¯𝒖 𝑗 }𝑗 ∈N 𝑖 ,L𝑖
+> 𝑟 𝑘
+> 𝜃
+> Fig. 1. Per-step workflow of FSC-PPO. Solid and dashed lines denote execution and training, respectively. Blue blocks have learnable parameters.
+
+gauge map, and inverts the known dynamics to obtain and apply the control input. The overall workflow is illustrated in Fig. 1 and summarized in Algorithm 1. 
+
+A. Control Velocity and One-Step Reachable Velocity Set 
+
+For agent 𝑖 governed by dynamics (1), define the control velocity as 
+
+𝒖 𝑖,𝑘 = 𝜙 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 ) = 𝑃 𝒙 𝑖,𝑘 +ℓ+1 − 𝑃 𝒙 𝑖,𝑘 +ℓ
+
+Δ𝑡 , (8) where 𝑃 𝒙 𝑖,𝑘 extracts the position component of state 𝒙 𝑖,𝑘 , and the integer delay ℓ ≥ 0 is determined by the system dynamics. In particular, define the zero-action velocity as ¯𝒖 𝑖 = 𝜙 (𝒙 𝑖 , 0).Setting the displacement origin to 𝒒 𝑖,𝑘 = 𝑃 𝒙 𝑖,𝑘 +ℓ , we obtain 
+
+𝒑 𝑖,𝑘 +ℓ+1 = 𝒒 𝑖,𝑘 + Δ𝑡 𝒖 𝑖,𝑘 , 𝒒 𝑖,𝑘 = 𝒑 𝑖,𝑘 +ℓ . (9) 
+
+Definition 1 (One-Step Reachable Velocity Set): The one-step reachable velocity set of agent 𝑖 at state 𝒙 𝑖 is defined as 
+
+R𝑖 = {𝜙 (𝒙 𝑖 , 𝒂 ) : 𝒂 ∈ A} , (10) with the corresponding maximum one-step displacement ¯𝑑 =Δ𝑡 max 𝒖 ∈ R 𝑖 ∥𝒖 ∥.We consider known dynamical systems whose one-step reachable velocity set R𝑖 is a convex polygon. By (10), for every 𝒖 ∈ R 𝑖 , there exists a control input 𝒂 ∈ A such that 
+
+𝜙 (𝒙 𝑖 , 𝒂 ) = 𝒖 , with the inverse map denoted by 𝒂 = 𝜙 −1 (𝒖 ).The explicit state updates, reachable velocity bounds, and inverse control formulas for the single-integrator and double-integrator dynamics, with ℓ = 0 and ℓ = 1, respectively, are provided in Appendix A. 
+
+B. Construction of the Feasible Velocity Set 1) Neighbor Constraints: Let N𝑖 denote the set of other agents within sensing radius 𝑅 of agent 𝑖 . Following Optimal Reciprocal Collision Avoidance (ORCA) [19], for each 𝑗 ∈ N 𝑖 ,we define the velocity obstacle over time horizon 𝜏 as 
+
+VO 𝑖 | 𝑗 = 𝒗 : ∃ 𝑡 ∈ [ 0, 𝜏 ], 𝑡 𝒗 ∈ D  𝒒 𝑗 − 𝒒 𝑖 , 𝑅 𝑎 
+
+ , (11) where D ( 𝒒 𝑗 − 𝒒 𝑖 , 𝑅 𝑎 ) is the open disc centered at the relative displacement origin with combined safety radius 𝑅 𝑎 = 2𝑟 +𝜀 𝑎 .Equation (11) specifies that if the relative velocity of 𝑖 with respect to 𝑗 enters VO 𝑖 | 𝑗 , the two agents will intrude within the PREPRINT 5
+
+combined safety radius within time 𝜏 . As shown in Fig. 2(a), 
+
+VO 𝑖 | 𝑗 is a truncated cone with apex at the origin, capped by the disc D  (𝒒 𝑗 − 𝒒 𝑖 )/ 𝜏, (2𝑟 + 𝜀 𝑎 )/ 𝜏 .Taking the zero-action velocities ¯𝒖 𝑖 , ¯𝒖 𝑗 as reference veloc-ities, let 𝒚 𝑖 𝑗 be the point on the boundary of VO 𝑖 | 𝑗 closest to the relative reference velocity ¯𝒖 𝑖 − ¯𝒖 𝑗 , define 
+
+𝒘 𝑖 𝑗 = 𝒚 𝑖 𝑗 − ( ¯𝒖 𝑖 − ¯𝒖 𝑗 ), (12) and let 𝒏 𝑖 𝑗 be the outward unit normal of VO 𝑖 | 𝑗 at 𝒚 𝑖 𝑗 . The ORCA half-plane constraint imposed by neighbor 𝑗 on agent 
+
+𝑖 is defined as 
+
+H𝑖 | 𝑗 = 𝒖 : 𝒏 𝑖 𝑗 ·  𝒖 − ¯𝒖 𝑖 − 12 𝒘 𝑖 𝑗 
+
+ ≥ 0 . (13) The factor 12 indicates that both interacting agents share the avoidance effort equally: when the two agents start separated and select constant velocities in H𝑖 | 𝑗 and H𝑗 |𝑖 , respectively, their separation remains at least 𝑅 𝑎 over horizon 𝜏 [19]. In the special case where the displacement origins are separated by no more than 𝑅 𝑎 , the time horizon is reduced from 𝜏 to 
+
+Δ𝑡 to enforce separation within a single step [34]. 
+
+2) Obstacle Constraints: The LiDAR return-point set L𝑖 
+
+consists of the 𝑛 𝑜 closest return points from the current scan together with return points retained from the preceding 𝐻 − 1
+
+scans, with new points within a deduplication threshold of existing points discarded, thereby completing local obstacle contours across consecutive scans despite a finite number of rays. Each return point 𝒐 ∈ L𝑖 is treated as a static disc of radius 𝜀 𝑜 centered at 𝒐 with zero reference velocity. Since agent 𝑖 bears full avoidance responsibility with factor 1, the corresponding half-plane constraint is 
+
+H𝑖 |𝑜 = 𝒖 : 𝒏 𝑖𝑜 ·  𝒖 − ¯𝒖 𝑖 − 𝒘 𝑖𝑜 
+
+ ≥ 0 , (14) where 𝒏 𝑖𝑜 and 𝒘 𝑖𝑜 are computed analogously to (12) for the velocity obstacle of the static disc. 
+
+3) Feasible Velocity Set: Since R𝑖 is a convex polygon, it can be expressed as a system of linear inequalities R𝑖 =
+
+{𝒖 𝑖 | 𝑬 𝑅 𝑖 𝒖 𝑖 ≥ 𝒃 𝑅 𝑖 }. In particular, when the control velocity has independent componentwise bounds 𝒖 min  
+
+> 𝑖
+
+, 𝒖 max  
+
+> 𝑖
+
+, as in the single- and double-integrator models in Appendix A, 
+
+𝑬 𝑅 𝑖 =
+
+"
+
+𝑰 2
+
+−𝑰 2
+
+#
+
+, 𝒃 𝑅 𝑖 =
+
+"
+
+𝒖 min 
+
+> 𝑖
+
+−𝒖 max 
+
+> 𝑖
+
+#
+
+, (15) where 𝑰 2 is the 2 × 2 identity matrix. Writing N𝑖 = { 𝑗 1, . . . , 𝑗 𝑚 𝑖 } with 𝑚 𝑖 = |N 𝑖 | and L𝑖 =
+
+{𝒐 1, . . . , 𝒐 𝑙 𝑖 } with 𝑙 𝑖 = |L 𝑖 |, we define the feasible velocity 0              
+
+> D(𝒒 𝑗 −𝒒 𝑖 𝜏 ,2𝑟 +𝜀𝑎 𝜏
+> )
+> 𝒘 𝑖 𝑗
+> 𝒏 𝑖 𝑗
+> 𝒚 𝑖 𝑗 ¯𝒖 𝑖 −¯𝒖 𝑗
+> VO 𝑖 |𝑗
+> (a) ¯𝒖 𝑖
+> 0
+> F𝑖
+> R𝑖
+> H𝑖 |𝑗
+> H𝑖 |𝑗 ′
+> H𝑖 |𝒐
+> (b)
+> Fig. 2. Construction of ORCA half-planes and the feasible velocity set.
+
+set of agent 𝑖 , illustrated in Fig. 2(b), as 
+
+F𝑖 = R𝑖 ∩
+
+Ù 
+
+> 𝑗 ∈ N 𝑖
+
+H𝑖 | 𝑗 ∩
+
+Ù
+
+> 𝒐 ∈ L 𝑖
+
+H𝑖 |𝑜 = {𝒖 : 𝑬 𝑖 𝒖 ≥ 𝒃 𝑖 },
+
+𝑬 𝑖 =
+
+
+
+𝑬 𝑅 𝑖 
+
+𝒏 T
+
+> 𝑖 𝑗 1
+
+...
+
+𝒏 T
+
+> 𝑖 𝑗 𝑚 𝑖
+
+𝒏 T
+
+> 𝑖 𝒐 1
+
+...
+
+𝒏 T
+
+> 𝑖 𝒐 𝑙 𝑖
+
+
+
+, 𝒃 𝑖 =
+
+
+
+𝒃 𝑅 𝑖 
+
+𝒏 𝑖 𝑗 1 · ( ¯𝒖 𝑖 + 12 𝒘 𝑖 𝑗 1 )
+
+...
+
+𝒏 𝑖 𝑗 𝑚 𝑖 · ( ¯𝒖 𝑖 + 12 𝒘 𝑖 𝑗 𝑚 𝑖 )
+
+𝒏 𝑖 𝒐 1 · ( ¯𝒖 𝑖 + 𝒘 𝑖 𝒐 1 )
+
+...
+
+𝒏 𝑖 𝒐 𝑙 𝑖 · ( ¯𝒖 𝑖 + 𝒘 𝑖 𝒐 𝑙 𝑖 )
+
+
+
+.
+
+(16) By construction, F𝑖 is a convex polygon depending solely on agent 𝑖 ’s own state, the positions and velocities of neighbors within sensing radius 𝑅 , and its own LiDAR returns, enabling fully distributed computation. It comprises 4 + 𝑚 𝑖 + 𝑙 𝑖 linear constraints with complexity 𝑂 (( 4 + 𝑚 𝑖 + 𝑙 𝑖 )2). For large-scale teams, constructing constraints only for the 𝑀 nearest neighbors keeps the constraint count independent of team size 
+
+𝑁 .
+
+C. Gauge Map 
+
+To facilitate policy optimization, FSC-PPO outputs a latent coordinate 𝒛 𝑖 ∈ B = (− 1, 1)2 in the open unit square and maps it onto the convex polygon F𝑖 via a gauge map 𝑔 𝑖 :
+
+B → F 𝑖 [17]. We first determine an interior center 𝒄 𝑖 ∈ int F𝑖 : shrinking every edge of F𝑖 inward by 𝜀 𝑐 yields F 𝜀 𝑖 = {𝒖 : 𝑬 𝑖 𝒖 ≥
+
+𝒃 𝑖 +𝜀 𝑐 1}, and we take the Euclidean projection of the previous control velocity onto this shrunken polygon, 𝒄 𝑖 = Π F 𝜀 𝑖 (𝒖 𝑖,𝑘 −1).When F𝑖 has nonzero area but F 𝜀 𝑖 is empty, 𝒄 𝑖 is set to the average of the vertices of F𝑖 , guaranteeing 𝒄 𝑖 ∈ int F𝑖 .Let 𝑠 𝑚 denote the signed distance from 𝒄 𝑖 to the 𝑚 -th constraint edge: 
+
+𝑠 𝑚 = 𝒏 𝑚 · 𝒄 𝑖 − 𝑏 𝑚 > 0, (17) where 𝒏 T 
+
+> 𝑚
+
+is the 𝑚 -th row of 𝑬 𝑖 and 𝑏 𝑚 is the 𝑚 -th entry of 
+
+𝒃 𝑖 .Define the gauge function 
+
+𝛾 𝑖 (𝒛 ) = max 
+
+> 𝑚
+
+−𝒏 𝑚 · 𝒛 
+
+𝑠 𝑚 
+
+. (18) PREPRINT 60    
+
+> 𝒛 𝑖
+> B
+> 𝑔 𝑖
+> 𝒄 𝑖
+> 𝒖 𝑖
+> F𝑖
+> (a) (b)
+> Fig. 3. Gauge map 𝑔 𝑖 .
+
+The gauge map is then given by 
+
+𝑔 𝑖 (𝒛 ) =
+
+
+
+𝒄 𝑖 + ∥𝒛 ∥∞
+
+𝛾 𝑖 (𝒛 ) 𝒛 , 𝒛 ≠ 0,
+
+𝒄 𝑖 , 𝒛 = 0,
+
+(19) where ∥𝒛 ∥∞ = max (| 𝑧 1 |, |𝑧 2 |) is the Minkowski functional of the square (− 1, 1)2, i.e., the ratio of the distance from the origin to 𝒛 over the distance from the origin to the square boundary along the same ray [17], [18]. 
+
+Lemma 1 (Gauge Map [17], [18]): If F𝑖 has nonzero area and 𝒄 𝑖 ∈ int F𝑖 , then 𝑔 𝑖 is a homeomorphism, i.e., a continuous bijection with continuous inverse, from B onto int F𝑖 , and satisfies 
+
+𝛾 𝑖 
+
+ 𝑔 𝑖 (𝒛 ) − 𝒄 𝑖 
+
+ = ∥𝒛 ∥∞, 𝒛 ∈ B . (20) Equation (20) shows that 𝑔 𝑖 maps every ray emanating from the origin in B to the co-directional ray emanating from 𝒄 𝑖 
+
+in F𝑖 , preserving the relative radial ratio to the boundary, as illustrated in Fig. 3. When agent 𝑖 has no active neighbor or obstacle constraints, 
+
+F𝑖 = R𝑖 ; thus, in open space, FSC-PPO shares the same action space as standard PPO, and smoothly contracts its action space to F𝑖 whenever constraints become active. 
+
+D. Handling Degenerate and Empty Feasible Velocity Sets 
+
+In multi-agent environments, F𝑖 depends on the states of neighboring agents and may have zero area [19]. We handle the degenerate and empty cases separately. 
+
+1) Degenerate Case: When F𝑖 is nonempty but has zero area, forming a line segment or a single point, we select 
+
+𝒖 𝑖 = Π F𝑖 (𝒖 𝑖,𝑘 −1), (21) i.e., the point in F𝑖 closest to the previous control velocity. 
+
+2) Empty Case: When F𝑖 = ∅, we choose the least-violating velocity within the one-step reachable set R𝑖 . The violation of a velocity 𝒖 with respect to a half-plane constraint is measured by its Euclidean distance dist (𝒖 , H ) , which equals zero when 
+
+𝒖 ∈ H . From (13) and (14), 
+
+dist (𝒖 , H𝑖 | 𝑗 ) =   − 𝒏 𝑖 𝑗 · ( 𝒖 − ¯𝒖 𝑖 − 12 𝒘 𝑖 𝑗 )+,
+
+dist (𝒖 , H𝑖 |𝑜 ) =   − 𝒏 𝑖𝑜 · ( 𝒖 − ¯𝒖 𝑖 − 𝒘 𝑖𝑜 )+, (22) 𝒐 𝑖 GAT ×2 MLP GRU FC tanh (N ( 𝝁 𝑖 , 𝝈 2           
+
+> 𝑖 ))𝒛 𝑖
+> 𝜋 𝜃
+> 𝒐 𝑖 GAT ×2∥MLP 1
+> 𝑁
+> Í𝑖 GRU FC 𝑉
+> 𝒚 𝑖
+> 𝑉 𝜓
+> Fig. 4. Policy and value network architectures.
+
+where (𝑥 )+ = max (𝑥, 0). Because neighboring agents can share avoidance responsibility whereas static obstacles cannot, we prioritize obstacle constraints by solving 
+
+𝒖 𝑖 = arg min 
+
+> 𝒖 ∈ R 𝑖
+
+
+
+𝜅 max 
+
+> 𝒐 ∈ L 𝑖
+
+dist (𝒖 , H𝑖 |𝑜 )+ max  
+
+> 𝑗 ∈ N 𝑖
+
+dist (𝒖 , H𝑖 | 𝑗 )
+
+
+
+,
+
+(23) with 𝜅 ≫ 1 ensuring strict priority for obstacle constraints. 
+
+E. Network Architecture and Training 
+
+The policy network organizes each agent’s local observation into a graph whose nodes represent the agent itself, neigh-boring agents, its goal, and LiDAR return points, with edges encoding relative states. The graph is processed by two graph attention (GAT) layers, followed by a fully connected (FC) layer and a gated recurrent unit (GRU) that outputs the mean and standard deviation of a Gaussian distribution; applying 
+
+tanh to a sample yields 𝒛 𝑖 ∈ B . All agents share a single set of policy parameters. The value network applies an identical graph encoder to each agent, concatenates the agent’s goal offset, velocity, remaining episode time, and a radial sampling of its feasible velocity set—denoted collectively by 𝒚 𝑖 —averages across the team, and passes the result through a GRU and an FC layer to estimate the team value. Fig. 4 illustrates the policy and value network architectures. We adopt the centralized training with decentralized ex-ecution (CTDE) paradigm [24]. The reward contains only the task reward 𝑟 𝑘 ; during training, the value network 𝑉 𝜓 
+
+computes advantages ˆ𝐴 𝑘 via generalized advantage estimation (GAE) [35], while at execution time each agent relies solely on its local observation. The rollout buffer stores latent coordi-nates 𝒛 𝑖,𝑘 and their log-probabilities under the tanh -squashed Gaussian distribution. Since 𝑔 𝑖 does not depend on the policy parameters 𝜃 for a given state, letting 𝜌 𝑖,𝑘 (𝜃 ) = 𝜋 𝜃 (𝒛 𝑖,𝑘 |
+
+𝒐 𝑖, ≤ 𝑘 )/ 𝜋 𝜃 old (𝒛 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 ) be the importance-sampling ratio, the standard PPO [36] clipped objective is optimized directly in 𝒛 𝑖,𝑘 -space [18]: 
+
+𝐿 (𝜃 ) = E𝑖,𝑘 
+
+h
+
+min  𝜌 𝑖,𝑘 (𝜃 ) ˆ𝐴 𝑘 , clip (𝜌 𝑖,𝑘 (𝜃 ), 1 − 𝜀, 1 + 𝜀 ) ˆ𝐴 𝑘 
+
+i
+
++ 𝑐 H E𝑖,𝑘 
+
+H ( 𝜋 𝜃 (· | 𝒐 𝑖, ≤ 𝑘 )) ,
+
+(24) where 𝜀 is the clipping parameter, H is the policy entropy, and 𝑐 H is the entropy coefficient. PREPRINT 7
+
+Algorithm 1 FSC-PPO 
+
+Input: dynamics 𝑓 and its velocity map 𝜙 ; ORCA time horizon 𝜏 ; margins 𝜀 𝑎 , 𝜀 𝑜 , 𝜀 𝑐 
+
+Output: policy parameters 𝜃  
+
+> 1:
+
+Initialize the policy parameters 𝜃 and the value-network parameters 𝜓  
+
+> 2:
+
+repeat  
+
+> 3:
+
+for each time step 𝑘 and each agent 𝑖 ∈ N in parallel 
+
+do  
+
+> 4:
+
+Compute R𝑖 , ¯𝒖 𝑖 , and 𝒒 𝑖,𝑘 from 𝒙 𝑖,𝑘 ⊲ Section IV-A  
+
+> 5:
+
+Build H𝑖 | 𝑗 for 𝑗 ∈ N 𝑖 and H𝑖 |𝑜 for 𝒐 ∈ L 𝑖 , and obtain F𝑖 ⊲ (13)–(16)  
+
+> 6:
+
+Sample 𝒛 𝑖 ∼ 𝜋 𝜃 (· | 𝒐 𝑖 ) 
+
+> 7:
+
+if F𝑖 has nonzero area then  
+
+> 8:
+
+Compute the center 𝒄 𝑖 from 𝒖 𝑖,𝑘 −1 and set 𝒖 𝑖,𝑘 =
+
+𝑔 𝑖 (𝒛 𝑖 ) ⊲ (17)–(19)  
+
+> 9:
+
+else if F𝑖 ≠ ∅ then  
+
+> 10:
+
+𝒖 𝑖,𝑘 = Π F𝑖 (𝒖 𝑖,𝑘 −1) ⊲ (21)  
+
+> 11:
+
+else  
+
+> 12:
+
+Set 𝒖 𝑖,𝑘 to the least-violating velocity in R𝑖 ⊲ (23)  
+
+> 13:
+
+end if  
+
+> 14:
+
+Solve 𝜙 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 ) = 𝒖 𝑖,𝑘 for 𝒂 𝑖,𝑘 ∈ A and apply it  
+
+> 15:
+
+Store  𝒐 𝑖 , 𝒛 𝑖 , log 𝜋 𝜃 (𝒛 𝑖 | 𝒐 𝑖 ), 𝑟 𝑘 
+
+ 
+
+> 16:
+
+end for  
+
+> 17:
+
+Estimate the advantages ˆ𝐴 𝑘 by generalized advantage estimation  
+
+> 18:
+
+Update 𝜃 by maximizing (24), and update 𝜓 by regres-sion on the returns  
+
+> 19:
+
+until the training budget is reached V. T HEORETICAL ANALYSIS 
+
+This section proves the equivalence of the optimization problem before and after introducing the gauge map, es-tablishes safety guarantees together with online monitoring criteria, and derives a suboptimality upper bound for the restricted policy class relative to the globally optimal policy of optimization problem (7). 
+
+A. Problem Equivalence Definition 2 (Policy Classes): Let Π𝑢 denote the class of decentralized policies 𝜋 𝑢 (𝒖 𝑖 | 𝒐 𝑖, ≤ 𝑘 ) such that 𝜋 𝑢 (int F𝑖 |
+
+𝒐 𝑖, ≤ 𝑘 ) = 1 whenever the feasible velocity set has nonzero area, i.e., int F𝑖 ≠ ∅, while in boundary states where F𝑖 is degenerate or empty, the executed velocity is deterministically assigned by the fallback rule (21) or (23). Let Π𝑧 denote the class of decentralized policies 𝜋 𝑧 (𝒛 𝑖 | 𝒐 𝑖, ≤ 𝑘 ) supported on 
+
+B = (− 1, 1)2.Directly selecting control velocities in Π𝑢 and selecting latent coordinates in Π𝑧 via FSC-PPO correspond to the following two optimization problems: 
+
+(𝑃 𝑢 ) max  
+
+> 𝜋 𝑢 ∈Π𝑢
+
+𝐽 (𝜋 𝑢 ), s.t. 𝒙 𝑖,𝑘 +1 = 𝑓  𝒙 𝑖,𝑘 , 𝜙 −1 (𝒖 𝑖,𝑘 ),
+
+(𝑃 𝑧 ) max  
+
+> 𝜋 𝑧 ∈Π𝑧
+
+𝐽 (𝜋 𝑧 ), s.t. 𝒙 𝑖,𝑘 +1 = 𝑓  𝒙 𝑖,𝑘 , 𝜙 −1 (𝑔 𝑖 (𝒛 𝑖,𝑘 )) .
+
+(25) 
+
+Theorem 1 (Problem Equivalence): For any 𝜋 𝑧 ∈ Π𝑧 , let 
+
+𝜋 𝑢 = (𝑔 𝑖 )#𝜋 𝑧 be the pushforward distribution of 𝒖 𝑖 = 𝑔 𝑖 (𝒛 𝑖 ),extended as the Dirac measure at the corresponding fallback velocity in degenerate or empty-set states. Then: 1) The mapping 𝜋 𝑧 ↦ → 𝜋 𝑢 is a surjection from Π𝑧 onto Π𝑢 ,and forms a bijection on all states where the feasible velocity set has nonzero area; 2) 𝜋 𝑧 and 𝜋 𝑢 induce identical closed-loop trajectory distri-butions, so that 𝐽 (𝜋 𝑧 ) = 𝐽 (𝜋 𝑢 );3) In states where F𝑖 has nonzero area, for any parame-terized policy 𝜋 𝜃 admitting a density and its induced policy 𝜋 𝑢, 𝜃 = (𝑔 𝑖 )#𝜋 𝜃 , the PPO importance-sampling ratio satisfies 
+
+𝜌 𝑘 (𝜃 ) = 𝜋 𝜃 (𝒛 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 )
+
+𝜋 𝜃 old (𝒛 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 ) = 𝜋 𝑢, 𝜃 (𝒖 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 )
+
+𝜋 𝑢, 𝜃 old (𝒖 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 ) a.e. Consequently, (𝑃 𝑧 ) and (𝑃 𝑢 ) are globally equivalent in their optimal solutions, and on all states with nonempty feasible-set interior, single-step PPO policy-gradient updates in latent space and control-velocity space are identical [18]. FSC-PPO computes policy entropy in 𝒛 𝑖 -space. By (19), the differential entropies of 𝒖 𝑖 and 𝒛 𝑖 satisfy [37] 
+
+H ( 𝒖 𝑖 ) = H ( 𝒛 𝑖 ) + 2 E
+
+h
+
+log ∥𝒛 𝑖 ∥∞
+
+𝛾 𝑖 (𝒛 𝑖 )
+
+i
+
+. (26) The second term on the right-hand side of (26) depends solely on the direction of 𝒛 𝑖 . Directly maximizing H ( 𝒖 𝑖 ) biases exploration toward wider directions of F𝑖 , whereas maximizing 
+
+H ( 𝒛 𝑖 ) in FSC-PPO promotes uniform directional exploration. 
+
+B. Safety Guarantees and Online Monitoring Criteria 
+
+This subsection first establishes continuous-time safety conditions for the agents, and then derives online safety monitoring criteria verifiable by each agent with zero extra computational overhead. 
+
+Lemma 2 (Action Feasibility): For any 𝜋 𝑢 ∈ Π𝑢 and any time step, 𝒖 𝑖 ∈ R 𝑖 and the inverted control input satisfies 
+
+𝒂 𝑖 = 𝜙 −1 (𝒖 𝑖 ) ∈ A .
+
+Proposition 1 (Inter-Agent Collision Avoidance): Under (2), if ∥𝒒 𝑖,𝑘 − 𝒒 𝑗,𝑘 ∥ ≥ 𝑅 𝑎 for all 𝑖 ≠ 𝑗 at decision step 𝑡 𝑘 , then for any 𝜋 𝑢 ∈ Π𝑢 and any 𝑖 ≠ 𝑗 , the continuous-time trajectories satisfy 
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 𝑅 𝑎 − Δ𝑡 (𝑒 𝑖 | 𝑗,𝑘 + 𝑒 𝑗 |𝑖,𝑘 ), 𝑡 ∈ [ 𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1],
+
+(27) where 
+
+𝑒 𝑖 | 𝑗,𝑘 = dist (𝒖 𝑖,𝑘 , H𝑖 | 𝑗,𝑘 ), 𝑒 𝑗 |𝑖,𝑘 = dist (𝒖 𝑗,𝑘 , H𝑗 |𝑖,𝑘 ) (28) are the reciprocal half-plane velocity violations [19] (set to 0
+
+when the pair lies outside sensing radius 𝑅 ). In particular: 1) When F𝑖,𝑘 ≠ ∅ and F𝑗,𝑘 ≠ ∅, Lemma 1 and (21) imply 
+
+𝑒 𝑖 | 𝑗,𝑘 = 𝑒 𝑗 |𝑖,𝑘 = 0, so ∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 𝑅 𝑎 > 2𝑟 holds throughout [𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1];2) When F𝑖,𝑘 = ∅ or F𝑗,𝑘 = ∅ (invoking fallback (23)), if the combined violation displacement does not exceed the safety margin, 
+
+Δ𝑡  𝑒 𝑖 | 𝑗,𝑘 + 𝑒 𝑗 |𝑖,𝑘 
+
+ ≤ 𝜀 𝑎 , (29) then 𝑅 𝑎 = 2𝑟 + 𝜀 𝑎 guarantees ∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 2𝑟 for all 𝑡 ∈ [ 𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1].PREPRINT 8
+
+Proposition 2 (Obstacle Collision Avoidance): Under (2) and the LiDAR boundary-coverage conditions (4), if 
+
+dist (𝒒 𝑖,𝑘 , O) ≥ 𝑟 at decision step 𝑡 𝑘 , then for every return point 𝒐 ∈ L 𝑖,𝑘 ,
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒐 ∥ ≥ 𝜌 𝑜 − Δ𝑡 𝑒 𝑖 |𝑜,𝑘 ≥ 𝜌 𝑜 − 𝜉 𝑖,𝑘 , 𝑡 ∈ [ 𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1],
+
+(30) where 
+
+𝑒 𝑖 |𝑜,𝑘 = dist (𝒖 𝑖,𝑘 , H𝑖 |𝑜,𝑘 ) (31) is the obstacle half-plane velocity violation, 𝐸 𝑜 𝑖,𝑘 =
+
+max 𝒐 ∈ L 𝑖,𝑘 𝑒 𝑖 |𝑜,𝑘 (0 if L𝑖,𝑘 = ∅), and 𝜉 𝑖,𝑘 = Δ𝑡 𝐸 𝑜 𝑖,𝑘 is the maximum one-step obstacle violation displacement. In particular: 1) When F𝑖,𝑘 ≠ ∅, we have 𝜉 𝑖,𝑘 = 0 and 
+
+dist ( 𝒑 𝑖 (𝑡 ), O) ≥ 𝑟, 𝑡 ∈ [ 𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1]; (32) 2) When F𝑖,𝑘 = ∅, if 0 ≤ 𝜉 𝑖,𝑘 ≤ 𝜀 𝑜 and every 𝒚 ∈ Γ𝑖 
+
+satisfies at least one of the tightened coverage conditions (a) ∃ 𝒐 ∈ L 𝑖,𝑘 : ∥ 𝒚 − 𝒐 ∥ ≤ 𝜀 𝑜 − 𝜉 𝑖,𝑘 ;
+
+(b) 𝒚 ∈ [ 𝒐 , 𝒐 ′] ⊆ 𝜕 O, 𝒐 , 𝒐 ′ ∈ L 𝑖,𝑘 ,
+
+∥𝒐 − 𝒐 ′ ∥ ≤ 2√︃ (𝜌 𝑜 − 𝜉 𝑖,𝑘 )2 − 𝑟 2,
+
+(33) then (32) continues to hold. By Propositions 1 and 2, while constructing F𝑖,𝑘 and solving (23), each agent outputs a zero-overhead online safety indicator: 
+
+𝒎 𝑖,𝑘 =
+
+
+
+1[F 𝑖,𝑘 ≠ ∅] , Δ𝑡 max  
+
+> 𝑗 ∈ N 𝑖
+
+𝑒 𝑖 | 𝑗,𝑘 , 𝜉 𝑖,𝑘 
+
+
+
+, (34) which directly classifies the current decision into three regimes:  
+
+> •
+
+Safe: the feasible set is nonempty, 1[F 𝑖,𝑘 ≠ ∅] = 1, so both violation displacements are 0. Whenever interacting neighbors also satisfy this condition, Propositions 1 and 2 guarantee a collision-free step and preserve the separation preconditions for the next step; for obstacle-free single integrators, this holds at all steps by Theorem 3 in Appendix B.  
+
+> •
+
+Margin-buffered safe: the feasible set is empty, 1[F 𝑖,𝑘 ≠
+
+∅] = 0, yet Δ𝑡 max 𝑗 ∈ N 𝑖 𝑒 𝑖 | 𝑗,𝑘 ≤ 𝜀 𝑎 /2 and 𝜉 𝑖,𝑘 ≤ 𝜀 𝑜 .By Propositions 1 and 2, the one-step motion remains protected by the safety margins (𝜀 𝑎 , 𝜀 𝑜 ). 
+
+> •
+
+Potential collision risk: the feasible set is empty, 
+
+1[F 𝑖,𝑘 ≠ ∅] = 0, with Δ𝑡 max 𝑗 ∈ N 𝑖 𝑒 𝑖 | 𝑗,𝑘 > 𝜀 𝑎 /2 or 
+
+𝜉 𝑖,𝑘 > 𝜀 𝑜 . The sufficient one-step safety condition fails, signaling potential collision risk. 
+
+C. Suboptimality Upper Bound 
+
+Because ORCA half-planes are sufficient rather than nec-essary for collision avoidance, Π𝑢 is a proper subset of the feasible policy set of optimization problem (7). 
+
+Proposition 3 (Conservatism of Π𝑢 ): Consider two single-integrator agents in an obstacle-free environment satisfy-ing (2), initialized at 𝒒 𝑖 = 0 and 𝒒 𝑗 = (𝑑, 0) with 𝑅 𝑎 < 𝑑 < 
+
+min {𝑅, 𝑅 𝑎 + 2𝜏 ¯𝑎 }. Choosing 𝒖 𝑖 = 𝒖 𝑗 = ( ¯𝑎, 0) maintains constant separation 𝑑 > 2𝑟 and satisfies all constraints of optimization problem (7), yet ( ¯𝑎, 0) ∉ F𝑖 and is therefore excluded from Π𝑢 .We next quantify the suboptimality gap induced by this restriction. For any feasible policy 𝜋 of optimization prob-lem (7), define its minimum clearance relative to the ORCA safety radii and the first goal-reaching step of agent 𝑖 as 
+
+𝜂 𝑎 (𝜋 ) = inf    
+
+> 𝑡 ≥0, 𝑖 ≠𝑗
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ − 𝑅 𝑎 ,𝜂 𝑜 (𝜋 ) = inf   
+
+> 𝑡 ≥0, 𝑖
+
+dist   𝒑 𝑖 (𝑡 ), O − 𝜌 𝑜 ,𝐾 𝑖 (𝜋 ) = min {𝑘 : ∥ 𝒑 𝑖,𝑘 − 𝒈 𝑖 ∥ ≤ 𝜖 }.
+
+(35) 
+
+Theorem 2 (Suboptimality Upper Bound): Let 𝜋 be a feasi-ble policy of optimization problem (7) starting from the initial condition (5) with strictly positive clearances 𝜂 𝑎 (𝜋 ) > 0 and 
+
+𝜂 𝑜 (𝜋 ) > 0. Define 
+
+𝜅 =
+
+(√2 𝜏 ¯𝑎, single integrator ,
+
+√2 𝜏 (𝑣 max + 𝛿 ), double integrator ,𝑚 = max 
+
+n
+
+2,
+
+j
+
+𝜅 max 
+
+ 2
+
+𝜂 𝑎 (𝜋 ) , 1
+
+𝜂 𝑜 (𝜋 )
+
+k 
+
++ 1
+
+o
+
+,
+
+(36) where 𝑣 max and 𝛿 are the per-component velocity bound and maximum one-step velocity increment of the double integrator as defined in Appendix A. Then there exists a policy ˜𝜋 ∈ Π𝑢 
+
+under which all agents follow the exact same geometric paths as under 𝜋 , and: 1) 𝐾 𝑖 ( ˜𝜋 ) ≤ 𝑚 𝐾 𝑖 (𝜋 );2) If agents remain at their goals after arrival under 𝜋 , then ignoring the finite episode horizon, the discounted goal reward 𝐺 𝑖 = 𝜆 goal 
+
+Í𝑘 ≥0 𝛾 𝑘 1∥ 𝒑 𝑖,𝑘 − 𝒈 𝑖 ∥ ≤ 𝜖  satisfies 
+
+𝐺 𝑖 ( ˜𝜋 ) ≥ 𝛾 (𝑚 −1) 𝐾 𝑖 ( 𝜋 ) 𝐺 𝑖 (𝜋 ).The gap between Π𝑢 and the globally feasible policy set of (7) stems from two sources: first, the spatial margins 𝜀 𝑎 , 𝜀 𝑜 
+
+exclude trajectories whose clearance falls below (𝑅 𝑎 , 𝜌 𝑜 ), such as passages narrower than 2𝜌 𝑜 ; second, the lookahead horizon 
+
+𝜏 introduces a slowdown factor that inflates arrival time by at most 𝑚 = O  𝜏 /min (𝜂 𝑎 , 𝜂 𝑜 ).VI. E XPERIMENTS 
+
+This section evaluates FSC-PPO from five perspectives: main benchmark comparison, feasible-set ablation, zero-shot scale generalization, runtime safety monitoring, and physics-based validation in Webots. 
+
+A. Experimental Setup 1) Environments: Experiments are conducted on the single-integrator and double-integrator environments [9]. The ex-plicit dynamics and inverse control formulas are given in Appendix A, and environment parameters are listed in Table S-V in Appendix C. The workspace is unbounded. During training, initial agent positions, goal positions, and randomly oriented rectangular obstacles are sampled inside a square region, with all agents starting at rest; LiDAR returns within distance 𝑅 − 0.1 m of the agent are used to construct obstacle constraints. PREPRINT 9                                                                                                                                                                                                                    
+
+> TABLE II COMPARISON RESULTS ON BOTH ENVIRONMENTS (𝑁 =8,8OBSTACLES ,256 SCENARIOS ,1024 STEPS PER EPISODE ). R ATES ARE IN %. P RIMARY SETTINGS OF FSC-PPO AND RL BASELINES REPORT MEAN ±STD OVER 3SEEDS ;REMAINING ENTRIES ARE SINGLE MODELS . F IRST -REACH STEP IS THE MEDIAN STEP AT WHICH GOAL -REACHING AGENTS FIRST ENTER THE GOAL REGION .Environment Method Safe Rate Reach Rate Success Rate Team Success First-Reach Step Return Single Integrator FSC-PPO 100 .0±0.094 .9±2.594 .9±2.569 .7±13 .679 .0±0.885 .8±2.4
+> InforMARL ( 5.0)99 .1±0.563 .3±0.262 .7±0.43.3±0.282 .3±2.148 .7±1.0
+> InforMARL ( 1.0)86 .073 .963 .33.977 62 .3
+> InforMARL ( 0.2)56 .9100 .056 .92.766 94 .9
+> InforMARL-Lagrangian ( 0.5)99 .8±0.259 .5±0.759 .4±0.62.6±0.793 .7±4.042 .6±0.6
+> InforMARL-Lagrangian ( 0.1)50 .8100 .050 .82.065 95 .3
+> InforMARL-Lagrangian ( 2.0)100 .059 .359 .32.793 41 .1
+> GCBF+ 99 .595 .595 .068 .0127 82 .4
+> ORCA 100 .091 .491 .452 .7125 78 .4
+> Double Integrator FSC-PPO 99 .7±0.198 .9±0.298 .6±0.390 .6±2.0129 .3±0.586 .4±0.8
+> InforMARL ( 5.0)99 .4±0.073 .3±1.172 .8±1.29.5±0.8142 .7±2.454 .7±1.8
+> InforMARL ( 1.0)96 .177 .874 .912 .1139 60 .6
+> InforMARL ( 0.2)65 .2100 .065 .29.8121 89 .6
+> InforMARL-Lagrangian ( 0.5)95 .2±5.073 .7±4.370 .4±0.76.2±2.2145 .0±7.054 .7±6.7
+> InforMARL-Lagrangian ( 0.1)50 .5100 .050 .52.0120 90 .0
+> InforMARL-Lagrangian ( 2.0)99 .353 .453 .20.8143 28 .5
+> GCBF+ 99 .797 .497 .282 .0167 81 .2
+> ORCA 99 .795 .795 .567 .6150 81 .9
+
+2) Task Reward: The team task reward is computed by (6) in Section III, where the nominal control input 𝒂 nom  
+
+> 𝑖,𝑘
+
+is given by a linear quadratic regulator (LQR) and the weights are set to 𝜆 nom = 𝜆 goal = 0.1 [9]. 
+
+3) Hyperparameters: Hyperparameters for FSC-PPO and all baselines are listed in Tables S-VI–S-IX in Appendix C. FSC-PPO uses the same hyperparameter set across both envi-ronments. 
+
+4) Implementation: FSC-PPO is implemented in JAX; feasible-velocity-set construction and the gauge map are com-piled jointly with the network forward pass and executed in parallel on a GPU. Experiments are run on an NVIDIA GeForce RTX 4090 D GPU and an Intel Core i7-13700 CPU. Each training update takes approximately 2.5–2.6 s on the double integrator and 2.1–2.4 s on the single integrator, corresponding to 5.5–5.9 h and 4.7–5.3 h for 8000 updates, respectively. During closed-loop inference for 𝑁 = 8 agents, FSC-PPO achieves a median latency of 2.47 –2.49 ms per step on CPU and 2.50 –2.55 ms on GPU, with P95 ≤ 3.41 ms, well within real-time control budgets. 
+
+B. Baselines 
+
+We compare FSC-PPO against four baseline methods: 
+
+1) InforMARL [3]: A graph-neural-network multi-agent PPO method that adds a [− 1, 0] collision penalty to (6) to learn avoidance, evaluated across multiple penalty weights listed in Table II and Appendix C to inspect the safety–completion trade-off. 
+
+2) InforMARL-Lagrangian [3], [7]: MAPPO-Lagrangian with the InforMARL graph architecture, formulating inter-agent and agent–obstacle avoidance as two cost constraints, likewise evaluated across multiple initial Lagrangian multipli-ers. 
+
+3) GCBF+ [9]: A method that jointly learns a graph control barrier function and control policy. We evaluate its publicly released pre-trained models trained on the identical benchmark setup. 
+
+4) ORCA [19]: A non-learning geometric baseline. For a controlled comparison, it uses the exact same feasible velocity set, safety margins, and empty-set fallback rule as FSC-PPO, selecting the velocity in the feasible set closest to the nominal controller’s velocity. All methods are evaluated on identical scenarios, task re-wards, and metrics. FSC-PPO, InforMARL, and InforMARL-Lagrangian are each trained for 8000 updates; FSC-PPO and the primary settings of both RL baselines are trained across 3
+
+random seeds, while the auxiliary trade-off settings use 1 seed each. 
+
+C. Evaluation Protocol and Metrics 1) Evaluation Protocol: Deterministic policies are evalu-ated on 256 random test scenarios of 1024 steps each. For multi-seed methods, we report the mean and standard deviation across seeds. 
+
+2) Metrics: Collisions and goal arrival follow the continuous-time definitions in Section III. We report:  
+
+> •
+
+Safe Rate: Fraction of agents incurring zero collisions over the episode.  
+
+> •
+
+Reach Rate: Fraction of agents within the 𝜖 -neighborhood of their goals at episode end.  
+
+> •
+
+Success Rate: Fraction of agents that are both safe and at their goals at episode end.  
+
+> •
+
+Team Success Rate: Fraction of scenarios in which all agents succeed simultaneously.  
+
+> •
+
+First-Reach Step: Median step at which goal-reaching agents first arrive within 𝜖 of their goals. PREPRINT 10 50 60 70 80 90 100                
+
+> Safety rate (%)
+> 50 60 70 80 90 100
+> Reach rate (%)
+> 0.2 1.0 5.0 0.1 0.5 2.0
+> Double integrator
+> 99 100 90 95 100 FSC-PPO GCBF+ ORCA Zoom
+> 50 60 70 80 90 100
+> Safety rate (%)
+> 50 60 70 80 90 100 0.2 1.0 5.0 0.1 0.5 2.0
+> Single integrator
+> 99 100 90 95 100 FSC-PPO GCBF+ ORCA Zoom
+> FSC-PPO InforMARL InforMARL-Lagrangian GCBF+ ORCA
+> Fig. 5. Safety–reach trade-off. Point labels indicate the penalty weight or initial multiplier. Error bars show one standard deviation. 50 100
+> Safety rate (%)
+
+Double integrator Single integrator   
+
+> 04k 8k
+
+Updates   
+
+> 050 100
+> Success rate (%)
+> 04k 8k
+
+Updates   
+
+> FSC-PPO InforMARL InforMARL-Lagrangian
+> Fig. 6. Evaluation curves during training.
+> •
+
+Return: Undiscounted cumulative sum of (6) over the episode. In addition, for FSC-PPO and ORCA, we record at ev-ery decision step the feasible-set status—nonempty interior, degenerate, or empty—and half-plane constraint violations to evaluate runtime safety monitoring. 
+
+D. Main Results 
+
+(1) FSC-PPO achieves superior task completion and sample efficiency while maintaining high safety. Table II and Fig. 5 present the quantitative comparison and safety– completion trade-off. In safety, FSC-PPO matches GCBF+ and ORCA on both dynamics and meets or exceeds every configuration of the RL baselines: all single-integrator seeds incur zero collisions, while the rare double-integrator colli-sions occur exclusively on empty-set fallback decisions. In task completion, no hyperparameter setting of the RL base-lines achieves high safety and high reach rate simultaneously, whereas FSC-PPO substantially raises both reach rate and team success rate without sacrificing safety, and surpasses GCBF+ on the double integrator. Fig. 6 compares the training curves of the learning-based methods. FSC-PPO exceeds the 8000 -update success rate of the RL baselines within roughly 1000 updates, demonstrat-ing markedly higher sample efficiency. Moreover, FSC-PPO maintains high safety throughout training, whereas penalty-and Lagrangian-based baselines must experience extensive collisions to gradually acquire avoidance behavior. On the single integrator, across-seed variance in team suc-cess stems mainly from boundary effects of the indicator goal reward in (6), while individual reach and safety rates remain consistently high across all seeds. 
+
+E. Ablation Study 
+
+(2) On the identical feasible velocity set, reinforcement learning preserves safety while substantially improving task completion and reducing stalling near obstacles. As shown in Table II, FSC-PPO achieves the same safe rate as ORCA—which uses the exact same feasible velocity set and fallback rule—yet markedly improves reach rate, team success rate, and first-reach steps. Counting stalled agents near obstacles at episode end, FSC-PPO sharply reduces stalling on both dynamics and achieves full team arrival across many scenarios where ORCA stalls. Fig. 7 contrasts trajectories of both methods in represen-tative scenarios. Because ORCA greedily projects a goal-directed nominal velocity onto the feasible set, agents easily stall behind obstacles; FSC-PPO instead selects velocities freely within the feasible set to initiate early detours. 
+
+F. Scale Generalization 
+
+For scale generalization, we evaluate obstacle-free 8 m×8 menvironments with 𝑁 ∈ { 8, 16 , 32 , 64 , 128 , 256 } agents across 
+
+32 scenarios per scale and 4096 steps per episode. All learned policies are transferred zero-shot from 𝑁 = 8 training. Both FSC-PPO and ORCA construct constraints using only the 𝑀 =
+
+32 nearest neighbors. PREPRINT 11 0 1 2 3 401234                 
+
+> Double integrator: ORCA
+> 0123401234
+> Double integrator: FSC-PPO
+> 0123401234
+> Single integrator: ORCA
+> 0123401234
+> Single integrator: FSC-PPO
+> Agents stalled under ORCA Other agents Start Goal Not at goal at the end Obstacle
+
+Fig. 7. ORCA and FSC-PPO trajectories in matched scenarios. Filled circles mark final positions. 050 100                 
+
+> Safety rate (%)
+> Double integrator
+> 050 100
+> Single integrator
+> 050 100
+> Reach rate (%)
+> 050 100
+> 816 32 64 128 256
+> Number of agents N
+> 050 100
+> Team success rate (%)
+> 816 32 64 128 256
+> Number of agents N
+> 050 100
+> FSC-PPO InforMARL InforMARL-Lagrangian GCBF+ ORCA
+
+Fig. 8. Zero-shot scale generalization. 
+
+(3) Policies trained by FSC-PPO on small teams general-ize zero-shot to much larger swarms. As illustrated in Fig. 8, on the double integrator FSC-PPO maintains complete safety and full team arrival across all scales up to 𝑁 = 256 , match-ing or outperforming every baseline while the RL baselines degrade rapidly as 𝑁 grows. On the single integrator, FSC-PPO, GCBF+, and ORCA all preserve complete safety; FSC-PPO significantly outperforms the RL baselines and ORCA in reach rate and team success rate at medium and large scales, performing on par with GCBF+ overall. Complete numerical results are reported in Appendix D. 
+
+G. Runtime Safety Monitoring 
+
+This subsection evaluates the online safety criteria of Sec-tion V-B during execution: at every decision step, each agent records whether F𝑖,𝑘 ≠ ∅ and, whenever empty-set fallback 
+
+F𝑖,𝑘 = ∅ is triggered, directly inspects its violation displace-ments Δ𝑡 𝑒 𝑖 | 𝑗,𝑘 and 𝜉 𝑖,𝑘 = Δ 𝑡 𝐸 𝑜 𝑖,𝑘 against the safety margins 
+
+(𝜀 𝑎 , 𝜀 𝑜 ).
+
+(4) Online safety monitoring achieves 100% detection of all collision events, and the learned policy markedly reduces feasible-set degeneracy and emptiness. As shown in Table III, on the single integrator FSC-PPO keeps its feasible velocity set nonempty across both the obstacle benchmark and the 𝑁 = 256 large-scale test with zero degenerate projections or empty-set fallbacks, corroborating Theorem 3 in Appendix B. On the double integrator, the vast majority of decisions remain nonempty, with degenerate-projection and empty-set-fallback rates roughly an order of magnitude lower than ORCA, indicating that the learned policy proactively avoids feasible-set contraction. For monitoring reliability, FSC-PPO incurs zero collisions whenever F𝑖,𝑘 ≠ ∅. Every collision event on the double integrator is 100% detected online at its onset via F𝑖,𝑘 = ∅,while the vast majority of transient empty-set fallbacks are safely absorbed by the least-violating rule (23) and the safety margins. Fig. 9 contrasts the real-time monitoring traces in a double-integrator test scenario. As the agent approaches an obstacle at high speed, FSC-PPO triggers only brief empty-set fallbacks whose online violation displacement stays well below the PREPRINT 12 
+
+TABLE III RUNTIME SAFETY MONITORING STATISTICS (M AIN PANEL : 𝑁 = 8, 8 OBSTACLES , 256 SCENARIOS , 1024 STEPS PER EPISODE ; P LUS 𝑁 = 256 
+
+SCALE -G ENERALIZATION EMPTY -S ET RATE ). FSC-PPO REPORTS MEAN ± STD OVER 3 SEEDS IN THE UPPER ROWS AND TOTALS OVER 3 SEEDS IN THE COLLISION -COUNT ROWS ; ORCA IS A SINGLE MODEL .Online Monitoring Metric Double Integrator Single Integrator FSC-PPO ORCA FSC-PPO ORCA Feasible-set non-empty rate ( F𝑖,𝑘 ≠ ∅) 99 .9925% ± 0.0003% 99 .9736% 100 .0% 100 .0% 
+
+Degenerate projection rate (21) (3.8 ± 0.7) × 10 −6 9.1 × 10 −5 0 6.5 × 10 −4
+
+Empty-set rate ( F𝑖,𝑘 = ∅, (23)) (7.5 ± 0.3) × 10 −5 2.6 × 10 −4 0 0
+
+Large-scale empty-set rate ( 𝑁 = 256 ) (5.4 ± 0.2) × 10 −4 6.2 × 10 −4 0 5.3 × 10 −4
+
+Max half-plane numerical residual when F𝑖,𝑘 ≠ ∅ (m/s) 1.9 × 10 −7 9.5 × 10 −7 0 9.2 × 10 −7
+
+Pairwise collisions when Prop. 1 holds 0/1,094 ,627 — 0/1,225 ,872 —Collisions under F𝑖,𝑘 ≠ ∅ 0 — 0 —Collisions under F𝑖,𝑘 = ∅ 12 — 0 —Empty-set detection rate of collisions 100 .0% — — —00.10.20.30.4                        
+
+> F𝑖,𝑘 =∅(𝑘 =31 ,32) Goal ( 𝑘 =126)
+> Area  | F 𝑖,𝑘  | (m 2/s2) FSC-PPO ORCA
+> 048Margin threshold 𝜀 𝑜 =8.0 mm 0.55 mm ( ≪𝜀 𝑜 )
+> Violation  𝜉 𝑖,𝑘  (mm)
+> 020 40 60 80 100 120 140 050 100 150 200
+> Collision region ( <0 mm)
+
+Time step 𝑘 
+
+> Clearance (mm)
+
+Fig. 9. Runtime safety monitoring for FSC-PPO and ORCA (scenario 105 ,agent 5). 
+
+safety margin 𝜀 𝑜 , confirming that the one-step motion remains margin-buffered with positive physical clearance; the policy then executes a tangential detour, restores the feasible-set area, and reaches its goal. By contrast, ORCA is continuously pulled toward the obstacle by the nominal controller, causing persistent feasible-set collapse, repeated empty-set fallbacks, and eventual stalling. 
+
+H. Physics-Based Validation in Webots 
+
+We evaluate zero-shot transfer of the double-integrator policy to 𝑁 = 8 Festo Robotino 3 omnidirectional mobile robots in Webots across 128 scenarios, where collisions are determined directly by Webots’ rigid-body contact detection excluding floor contacts; detailed simulator and controller settings are provided in Appendix E. 
+
+(5) FSC-PPO transfers zero-shot to physics-based Robotino 3 simulations and consistently outperforms (a) t = 0 s (b) t = 5 s (c) t = 11 s   
+
+> (d) t = 18 s (e) t = 40 s (f) t = 48 s
+
+Fig. 10. Zero-shot execution of FSC-PPO on 8 Robotino 3 mobile robots in Webots (scenario 59 ). Colored curves trace recent robot trajectories and concentric markers indicate assigned goals; all 8 robots navigate around obstacles without collision and reach their goals by 𝑡 = 48 s, as shown in the supplementary video. TABLE IV ZERO -S HOT TRANSFER RESULTS IN WEBOTS (𝑁 = 8 ROBOTINO 3ROBOTS , 8 OBSTACLES , 128 SCENARIOS ). R ATES ARE IN %. Method Safe Rate Reach Rate Success Rate Team Success FSC-PPO 96 .9 97 .0 93 .9 62 .5
+
+ORCA 94 .7 95 .6 90 .6 49 .2
+
+ORCA. As shown in Table IV, under rigid-body dynam-ics, wheel–floor contact, and discrete LiDAR sensing, FSC-PPO consistently outperforms ORCA across every metric, achieving higher safety, reach, and individual success rates, a substantially higher team success rate, and fewer empty-set fallback triggers. Fig. 10 illustrates a representative episode in which all eight robots smoothly negotiate inter-obstacle passages and mutual crossings with clear physical separation until every robot reaches its goal, as recorded in the 2×-speed supplementary video. VII. C ONCLUSION 
+
+This paper proposed Feasible-Set-Coordinate Proximal Pol-icy Optimization (FSC-PPO) for safe cooperative multi-agent PREPRINT 13 
+
+navigation under local observations. The method constructs a feasible velocity set online by intersecting each agent’s one-step reachable velocity set with distributed ORCA half-planes, applies a parameter-free gauge map to biject a fixed latent sampling space onto the interior of the feasible set so that standard PPO samples and updates directly within the safe region, and handles boundary cases via a degenerate/empty-set fallback mechanism. Theoretically, we proved problem equivalence before and after the mapping, established zero-overhead online safety monitoring criteria, and derived a sub-optimality upper bound for the restricted policy class. Experi-ments across distinct dynamics benchmarks, large-scale team scenarios, and physics-based Webots robot simulations demon-strate that FSC-PPO substantially improves task completion and sample efficiency while preserving high safety and zero-shot scalability. Future work will focus on two directions: first, developing distributed feasible-velocity-set constructions that remain provably nonempty and non-degenerate under general constrained dynamics; and second, extending the framework to three-dimensional spaces, non-holonomic robotic platforms, and complex scenes with non-cooperative dynamic obstacles. APPENDIX ASINGLE -I NTEGRATOR AND DOUBLE -I NTEGRATOR 
+
+DYNAMICS 
+
+The experiments employ single-integrator (ℓ = 0) and double-integrator (ℓ = 1) dynamics models, whose state updates, one-step reachable velocity sets, and inverse control maps are given below:  
+
+> •
+
+Single integrator ( ℓ = 0): The state is position 𝒙 𝑖,𝑘 =
+
+𝒑 𝑖,𝑘 , the control input 𝒂 𝑖,𝑘 ∈ A = [− ¯𝑎, ¯𝑎 ]2 is velocity directly, and the velocity map is 𝜙 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 ) = 𝒂 𝑖,𝑘 . The state updates as 
+
+𝒑 𝑖,𝑘 +1 = 𝒑 𝑖,𝑘 + Δ𝑡 𝒂 𝑖,𝑘 ,
+
+with displacement origin 𝒒 𝑖,𝑘 = 𝒑 𝑖,𝑘 and zero-action velocity ¯𝒖 𝑖 = 0. The componentwise velocity bounds are 𝒖 min  
+
+> 𝑖
+
+= − ¯𝑎 1 and 𝒖 max  
+
+> 𝑖
+
+= ¯𝑎 1, yielding the rectangular reachable set R𝑖 = [− ¯𝑎, ¯𝑎 ]2, maximum one-step displace-ment ¯𝑑 = √2 Δ𝑡 ¯𝑎 , and inverse control map 𝒂 𝑖,𝑘 = 𝒖 𝑖,𝑘 . 
+
+> •
+
+Double integrator (ℓ = 1): The state is 𝒙 𝑖,𝑘 =
+
+( 𝒑 𝑖,𝑘 , 𝒖 𝑖,𝑘 −1) (initialized with 𝒖 𝑖, −1 = 0), the control input 𝒂 𝑖,𝑘 ∈ A = [− ¯𝑎, ¯𝑎 ]2 is force, 𝑚 is mass, and 
+
+𝑣 max is the per-component speed limit. Position updates as 𝒑 𝑖,𝑘 +1 = 𝒑 𝑖,𝑘 + Δ𝑡 𝒖 𝑖,𝑘 −1, and the velocity map and update are 
+
+𝒖 𝑖,𝑘 = 𝜙 (𝒙 𝑖,𝑘 , 𝒂 𝑖,𝑘 )
+
+= clip  𝒖 𝑖,𝑘 −1 + Δ𝑡 𝒂 𝑖,𝑘 /𝑚, −𝑣 max , 𝑣 max 
+
+,
+
+where clip acts componentwise. The displacement origin is 𝒒 𝑖,𝑘 = 𝒑 𝑖,𝑘 + Δ𝑡 𝒖 𝑖,𝑘 −1 and the zero-action velocity is 
+
+¯𝒖 𝑖 = 𝒖 𝑖,𝑘 −1. Letting 𝛿 = Δ 𝑡 ¯𝑎 /𝑚 denote the maximum one-step velocity change per component, the velocity bounds are 
+
+𝒖 min  
+
+> 𝑖
+
+= max (𝒖 𝑖,𝑘 −1 − 𝛿 1, −𝑣 max 1),
+
+𝒖 max  
+
+> 𝑖
+
+= min (𝒖 𝑖,𝑘 −1 + 𝛿 1, 𝑣 max 1),
+
+forming the axis-aligned rectangle R𝑖 = [𝒖 min  
+
+> 𝑖
+
+, 𝒖 max  
+
+> 𝑖
+
+] with 
+
+¯𝑑 ≤ √2 Δ𝑡 𝑣 max . For any 𝒖 𝑖,𝑘 ∈ R 𝑖 , the inverse control input is 𝒂 𝑖,𝑘 = 𝑚 (𝒖 𝑖,𝑘 − 𝒖 𝑖,𝑘 −1)/ Δ𝑡 ∈ A .APPENDIX BPROOFS 
+
+A. Proof of Lemma 1 Proof: For any 𝜆 > 0, by (16) and (17), 𝒄 𝑖 + 𝒙 /𝜆 ∈ F 𝑖 
+
+holds if and only if 𝒏 𝑚 · 𝒙 /𝜆 ≥ − 𝑠 𝑚 , i.e., 𝜆 ≥ (− 𝒏 𝑚 · 𝒙 )/ 𝑠 𝑚 ,for every constraint row 𝑚 . Hence 𝛾 𝑖 in (18) is the Minkowski functional of F𝑖 − 𝒄 𝑖 [17], and 
+
+int F𝑖 = {𝒖 : 𝛾 𝑖 (𝒖 − 𝒄 𝑖 ) < 1}.
+
+Since F𝑖 − 𝒄 𝑖 is a bounded convex set containing the origin in its interior, 𝛾 𝑖 is continuous, positively homogeneous, and finite and positive on nonzero vectors. For 𝒛 ∈ B \ { 0}, (19) and positive homogeneity yield 
+
+𝛾 𝑖 (𝑔 𝑖 (𝒛 ) − 𝒄 𝑖 ) = ∥𝒛 ∥∞
+
+𝛾 𝑖 (𝒛 ) 𝛾 𝑖 (𝒛 ) = ∥𝒛 ∥∞,
+
+and both sides equal 0 at 𝒛 = 0, proving (20). Because ∥𝒛 ∥∞ <
+
+1 for 𝒛 ∈ B , 𝑔 𝑖 maps B into int F𝑖 . Its inverse is 
+
+𝑔 −1 
+
+> 𝑖
+
+(𝒖 ) = 𝛾 𝑖 (𝒖 − 𝒄 𝑖 )∥𝒖 − 𝒄 𝑖 ∥∞
+
+(𝒖 − 𝒄 𝑖 ), 𝒖 ≠ 𝒄 𝑖 ,𝑔 −1 
+
+> 𝑖
+
+(𝒄 𝑖 ) = 0.
+
+(S1) Direct substitution verifies 𝑔 𝑖 ◦ 𝑔 −1 
+
+> 𝑖
+
+= id and 𝑔 −1 
+
+> 𝑖
+
+◦ 𝑔 𝑖 = id .Because the radial scaling factors are bounded across all directions, both maps are continuous at the center as well, establishing a homeomorphism. 
+
+B. Proof of Theorem 1 Proof: Part 1: On states where F𝑖 has nonzero area, Lemma 1 implies that 𝑔 𝑖 and 𝑔 −1 
+
+> 𝑖
+
+are continuous, so the pushforward (𝑔 𝑖 )# is a bijection between probability measures on B and on int F𝑖 . On degenerate or empty-set states, 𝑔 𝑖 is extended as the constant fallback velocity from (21) or (23); every policy in Π𝑢 assigns the same velocity there, so any co-ordinate distribution maps to the corresponding Dirac measure. Thus the overall policy map is surjective. Part 2: Conditioned on identical local observation histo-ries, the pushforward definition guarantees identical control-velocity distributions at every state. By (25), the environment depends on the policy solely through this control velocity and the fixed inverse map 𝜙 −1, so 𝜋 𝑧 and 𝜋 𝑢 induce identical conditional state transitions. Inducting along the trajectory yields identical closed-loop trajectory distributions and hence 
+
+𝐽 (𝜋 𝑧 ) = 𝐽 (𝜋 𝑢 ). Combined with the surjectivity in Part 1, 
+
+(𝑃 𝑧 ) and (𝑃 𝑢 ) share the same global optimal value and corresponding optimal policies. Part 3: On states where F𝑖 has nonzero area, 𝑔 𝑖 is apiecewise smooth bijection independent of 𝜃 with a.e. nonzero Jacobian determinant (see (S3)), permitting the change-of-variables formula [18]: 
+
+𝜋 𝑢, 𝜃 (𝒖 𝑖,𝑘 | 𝒐 𝑖, ≤ 𝑘 ) = 𝜋 𝜃 
+
+ 𝑔 −1 
+
+> 𝑖
+
+(𝒖 𝑖,𝑘 ) | 𝒐 𝑖, ≤ 𝑘 
+
+ det 𝐷𝑔 −1 
+
+> 𝑖
+
+(𝒖 𝑖,𝑘 ) .
+
+(S2) PREPRINT 14 
+
+Because det 𝐷𝑔 −1 
+
+> 𝑖
+
+(𝒖 𝑖,𝑘 ) does not depend on 𝜃 , it cancels in the ratio of new to old policy densities, so 𝜌 𝑘 (𝜃 ) agrees almost everywhere. Given the same value estimates on the same sampled trajectory, both GAE advantages ˆ𝐴 𝑘 and the clipped surrogate objective coincide, making single-step PPO policy-gradient updates identical in latent space and control-velocity space. 
+
+C. Derivation of the Differential Entropy Identity Proof: Consider a state where F𝑖 has nonzero area and the relevant differential entropies and expectations exist. Let 
+
+𝛼 𝑖 (𝒛 ) = ∥𝒛 ∥∞/𝛾 𝑖 (𝒛 ), so that 𝑔 𝑖 (𝒛 ) = 𝒄 𝑖 + 𝛼 𝑖 (𝒛 )𝒛 . Since 𝛼 𝑖 is positively homogeneous of degree zero, ∇𝛼 𝑖 (𝒛 ) · 𝒛 = 0 at all points of differentiability. By the matrix determinant lemma, 
+
+det 𝐷𝑔 𝑖 (𝒛 ) = det  𝛼 𝑖 𝑰 2 + 𝒛 ∇𝛼 T
+
+> 𝑖
+
+
+
+= 𝛼 2
+
+> 𝑖
+
+
+
+1 + ∇𝛼 𝑖 · 𝒛 
+
+𝛼 𝑖 
+
+
+
+= 𝛼 2 
+
+> 𝑖
+
+. (S3) The piecewise boundaries and the origin have measure zero and do not affect the change of variables for distributions admitting densities. Substituting (S3) into the differential en-tropy transformation H ( 𝒖 𝑖 ) = H ( 𝒛 𝑖 )+ E log | det 𝐷𝑔 𝑖 (𝒛 𝑖 )| [37] gives (26). 
+
+D. Proof of Lemma 2 Proof: When F𝑖 has nonzero area, Lemma 1 gives 𝒖 𝑖 ∈
+
+int F𝑖 ; when F𝑖 is nonempty and degenerate, (21) gives 𝒖 𝑖 ∈F𝑖 . In both cases, 𝒖 𝑖 ∈ F 𝑖 ⊆ R 𝑖 . When F𝑖 = ∅, the optimization domain of (23) is R𝑖 . By the definition of R𝑖 in (10), the recovered input 𝒂 𝑖 = 𝜙 −1 (𝒖 𝑖 ) belongs to A.
+
+E. Proof of Proposition 1 Proof: Pairs of agents within sensing radius 𝑅 construct constraints symmetrically ( 𝑗 ∈ N𝑖 ⇐⇒ 𝑖 ∈ N𝑗 ). First consider such a pair at fixed step 𝑡 𝑘 , abbreviating 𝑒 𝑖 𝑗 = 𝑒 𝑖 | 𝑗,𝑘 ,
+
+𝑒 𝑗𝑖 = 𝑒 𝑗 |𝑖,𝑘 , 𝒒 𝑖 , 𝒒 𝑗 , and 𝒖 𝑖 , 𝒖 𝑗 . Define 
+
+𝒗 = 𝒖 𝑖 − 𝒖 𝑗 , 𝒚 𝑖 𝑗 = ¯𝒖 𝑖 − ¯𝒖 𝑗 + 𝒘 𝑖 𝑗 .
+
+By (13), (22), and (28), the signed residuals satisfy 
+
+𝒏 𝑖 𝑗 · ( 𝒖 𝑖 − ¯𝒖 𝑖 − 12 𝒘 𝑖 𝑗 ) ≥ − 𝑒 𝑖 𝑗 ,
+
+𝒏 𝑗𝑖 · ( 𝒖 𝑗 − ¯𝒖 𝑗 − 12 𝒘 𝑗𝑖 ) ≥ − 𝑒 𝑗𝑖 .
+
+Using 𝒘 𝑗𝑖 = −𝒘 𝑖 𝑗 and 𝒏 𝑗𝑖 = −𝒏 𝑖 𝑗 and summing the two inequalities gives 
+
+𝒏 𝑖 𝑗 · ( 𝒗 − 𝒚 𝑖 𝑗 ) ≥ −( 𝑒 𝑖 𝑗 + 𝑒 𝑗𝑖 ). (S4) Let 𝐸 = 𝑒 𝑖 𝑗 + 𝑒 𝑗𝑖 and define the auxiliary relative velocity 
+
+b𝒗 = 𝒗 + 𝐸 𝒏 𝑖 𝑗 , which satisfies 
+
+𝒏 𝑖 𝑗 · ( b𝒗 − 𝒚 𝑖 𝑗 ) ≥ 0.
+
+When ∥𝒒 𝑖 − 𝒒 𝑗 ∥ > 𝑅 𝑎 , this half-plane is a supporting half-space of the convex velocity obstacle, so b𝒗 lies outside the open velocity obstacle [19]. Combined with Δ𝑡 ≤ 𝜏 in (2), 
+
+∥𝒒 𝑖 − 𝒒 𝑗 + 𝑠 b𝒗 ∥ ≥ 𝑅 𝑎 , 0 ≤ 𝑠 ≤ Δ𝑡. 
+
+When ∥𝒒 𝑖 − 𝒒 𝑗 ∥ = 𝑅 𝑎 , the contact branch of Section IV-B sets the horizon to Δ𝑡 , whose velocity obstacle is the open half-plane {𝒗 ′ : 𝒗 ′ · ( 𝒒 𝑗 − 𝒒 𝑖 ) > 0}, and the same supporting-plane bound holds. By (9) and the triangle inequality, for any 
+
+𝑡 = 𝑡 𝑘 +ℓ + 𝑠 with 𝑠 ∈ [ 0, Δ𝑡 ],
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ = ∥𝒒 𝑖 − 𝒒 𝑗 + 𝑠 𝒗 ∥≥ ∥ 𝒒 𝑖 − 𝒒 𝑗 + 𝑠 b𝒗 ∥ − 𝑠 ∥𝒗 − b𝒗 ∥≥ 𝑅 𝑎 − 𝑠𝐸 ≥ 𝑅 𝑎 − Δ𝑡𝐸, 
+
+(S5) establishing (27). When both feasible velocity sets are nonempty, including degenerate cases, the mapped or projected velocities satisfy their respective half-planes, so 𝐸 = 0 and the separation remains at least 𝑅 𝑎 > 2𝑟 . When at least one agent uses the empty-set fallback and (29) holds, the lower bound is 
+
+𝑅 𝑎 − 𝜀 𝑎 = 2𝑟 .For any pair outside sensing radius 𝑅 at step 𝑡 𝑘 , ∥ 𝒑 𝑖,𝑘 −
+
+𝒑 𝑗,𝑘 ∥ > 𝑅 and no constraint is constructed, so 𝑒 𝑖 | 𝑗,𝑘 = 𝑒 𝑗 |𝑖,𝑘 =
+
+0. By Lemma 2, each agent moves by at most (ℓ + 1) ¯𝑑 from 
+
+𝑡 𝑘 to 𝑡 𝑘 +ℓ+1; together with 𝑅 ≥ 𝑅 𝑎 + 2(ℓ + 1) ¯𝑑 in (2), ∥ 𝒑 𝑖 (𝑡 ) − 
+
+𝒑 𝑗 (𝑡 )∥ > 𝑅 − 2(ℓ + 1) ¯𝑑 ≥ 𝑅 𝑎 for all 𝑡 ∈ [ 𝑡 𝑘 , 𝑡 𝑘 +ℓ+1], and in particular on [𝑡 𝑘 +ℓ , 𝑡 𝑘 +ℓ+1], so (27) holds as well. 
+
+F. Proof of Proposition 2 Proof: We first prove the return-point distance bound. Fix 
+
+𝒐 ∈ L 𝑖,𝑘 and let 𝑒 = 𝑒 𝑖 |𝑜,𝑘 . By (14), unit normality, and the violation definition, the auxiliary velocity 
+
+b𝒖 = 𝒖 𝑖,𝑘 + 𝑒 𝒏 𝑖𝑜,𝑘 
+
+belongs to H𝑖 |𝑜,𝑘 . By (4)(i), ∥𝒒 𝑖,𝑘 − 𝒐 ∥ > 𝜌 𝑜 . Because the return point is static and agent 𝑖 takes full avoidance responsibility, the ORCA supporting half-plane argument [19] gives 
+
+∥𝒒 𝑖,𝑘 + 𝑠 b𝒖 − 𝒐 ∥ ≥ 𝜌 𝑜 , 0 ≤ 𝑠 ≤ Δ𝑡. 
+
+By the triangle inequality, 
+
+∥𝒒 𝑖,𝑘 + 𝑠 𝒖 𝑖,𝑘 − 𝒐 ∥ ≥ 𝜌 𝑜 − 𝑠𝑒 ≥ 𝜌 𝑜 − Δ𝑡 𝑒 ≥ 𝜌 𝑜 − 𝜉 𝑖,𝑘 ,
+
+yielding (30). Next we establish collision avoidance with the true obstacle 
+
+O. When F𝑖,𝑘 ≠ ∅, all obstacle half-planes are satisfied so 
+
+𝜉 𝑖,𝑘 = 0, and (4)(ii) coincides with (33) at 𝜉 𝑖,𝑘 = 0. It therefore suffices to prove the claim uniformly under 0 ≤ 𝜉 𝑖,𝑘 ≤ 𝜀 𝑜 
+
+and (33). Let 𝐷 = 𝜌 𝑜 − 𝜉 𝑖,𝑘 ≥ 𝑟 . For any 𝒚 ∈ 𝜕 O, consider three cases: If 𝒚 ∉ Γ 𝑖 , since the one-step displacement is at most ¯𝑑 ,
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒚 ∥ ≥ ∥ 𝒒 𝑖,𝑘 − 𝒚 ∥ − ¯𝑑 > 𝑟. 
+
+If condition (a) holds, the return-point distance bound implies 
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒚 ∥ ≥ 𝐷 − ( 𝜀 𝑜 − 𝜉 𝑖,𝑘 ) = 𝑟. 
+
+If condition (b) holds, set 𝒐 as the origin and align the horizon-tal axis with [𝒐 , 𝒐 ′], letting Δ = ∥𝒐 − 𝒐 ′ ∥ and 𝒑 𝑖 (𝑡 ) = (𝑥, ℎ ). If 
+
+𝑥 ∉ [0, Δ], the distance to the segment equals the distance to PREPRINT 15 
+
+an endpoint, which is at least 𝐷 . If 𝑥 ∈ [ 0, Δ], both endpoints lie at distance at least 𝐷 , so 
+
+ℎ2 ≥ 𝐷 2 − min {𝑥 2, (Δ − 𝑥 )2 }≥ 𝐷 2 − Δ2
+
+4 ≥ 𝑟 2, (S6) where the last inequality follows from (33). Thus every bound-ary point of O remains at distance at least 𝑟 from 𝒑 𝑖 (𝑡 ). Since 
+
+𝑟 > 0, the displacement origin lies outside O, and the trajectory is continuous, it cannot cross 𝜕 O into O, establishing (32). If L𝑖,𝑘 = ∅, then 𝜉 𝑖,𝑘 = 0, and the boundary-coverage condition holds only when Γ𝑖 = ∅, which falls directly under the first case. The argument applies equally to degenerate nonempty sets and to empty-set fallbacks with zero obstacle violation, without requiring F𝑖,𝑘 itself to be nonempty. 
+
+G. Proof of Proposition 3 Proof: For the single integrator, 𝒑 𝑖 = 𝒒 𝑖 , and both zero-action velocities and the relative reference velocity are 0. Since 
+
+𝑑 < 𝑅 , we have 𝑗 ∈ N 𝑖 . Let 𝒆 = 𝒒 𝑗 − 𝒒 𝑖 = (𝑑, 0); because 
+
+𝑑 > 𝑅 𝑎 , the time horizon is 𝜏 and 
+
+VO 𝑖 | 𝑗 =
+
+Ø 
+
+> 𝑠 ∈ ( 0, 𝜏 ]
+
+D ( 𝒆 /𝑠, 𝑅 𝑎 /𝑠 ).
+
+The boundary point closest to the origin is (( 𝑑 − 𝑅 𝑎 )/ 𝜏, 0),giving 𝒘 𝑖 𝑗 = (( 𝑑 −𝑅 𝑎 )/ 𝜏, 0) and 𝒏 𝑖 𝑗 = (− 1, 0). Constraint (13) reduces to 𝑢 𝑥 ≤ ( 𝑑 − 𝑅 𝑎 )/( 2𝜏 ). Since 𝑑 < 𝑅 𝑎 + 2𝜏 ¯𝑎 , this upper bound is strictly less than ¯𝑎 , so ( ¯𝑎, 0) ∉ H𝑖 | 𝑗 and hence 
+
+( ¯𝑎, 0) ∉ F𝑖 . On the other hand, choosing identical velocities keeps the separation constant at 𝑑 > 𝑅 𝑎 > 2𝑟 , satisfying all constraints of optimization problem (7). 
+
+H. Proof of Theorem 2 Proof: Let 𝒖 𝑖,𝑘 be the control velocity of agent 𝑖 at step 
+
+𝑘 under 𝜋 , and abbreviate 𝜂 𝑎 = 𝜂 𝑎 (𝜋 ), 𝜂 𝑜 = 𝜂 𝑜 (𝜋 ).
+
+Construction. For the single integrator, define ˜𝜋 to output 
+
+˜𝒖 𝑖,𝑛 = 𝒖 𝑖,𝑘 /𝑚 at steps 𝑛 = 𝑚𝑘 + 𝑠 (𝑠 = 0, . . . , 𝑚 − 1), where 
+
+𝒖 𝑖,𝑘 is computed by 𝜋 from the observation at step 𝑚𝑘 . Since 
+
+˜𝒑 𝑖,𝑚𝑘 = 𝒑 𝑖,𝑘 , this observation matches that of 𝜋 at step 𝑘 , and 
+
+˜𝒑 𝑖 (𝑡 ) = 𝒑 𝑖 (𝑡 /𝑚 ) traces the exact same polyline. For the double integrator, position updates using the previous velocity: at 
+
+𝑘 = 0, ˜𝜋 computes 𝒖 𝑖, 0 from the initial state ( 𝒑 𝑖, 0, 0) at 𝑛 = 0;for 𝑘 ≥ 1, at step 𝑛 = 𝑚 (𝑘 −1) + 1 it observes ( 𝒑 𝑖,𝑘 , 𝒖 𝑖,𝑘 −1/𝑚 ),rescales the velocity feature by 𝑚 to compute 𝒖 𝑖,𝑘 via 𝜋 , and applies ˜𝒖 𝑖,𝑛 = 𝒖 𝑖,𝑘 /𝑚 for 𝑛 = 𝑚𝑘, . . . , 𝑚𝑘 + 𝑚 − 1. The result-ing trajectory follows the same polyline shifted by one step. Because ˜𝜋 uses only local observation histories and a substep counter, it remains a parameter-shared decentralized policy. Since all agents slow down synchronously, every displacement origin ˜𝒒 𝑖,𝑛 lies on the original trajectory at a common time, satisfying ∥ ˜𝒒 𝑖,𝑛 − ˜𝒒 𝑗,𝑛 ∥ ≥ 𝑅 𝑎 + 𝜂 𝑎 and dist ( ˜𝒒 𝑖,𝑛 , O) ≥ 𝜌 𝑜 + 𝜂 𝑜 .
+
+Dynamic feasibility. For the single integrator, ∥ ˜𝒖 𝑖,𝑛 ∥∞ ≤
+
+¯𝑎 /𝑚 . For the double integrator, ∥ ˜𝒖 𝑖,𝑛 ∥∞ ≤ 𝑣 max /𝑚 , and consecutive velocity changes are nonzero only at 𝑛 = 𝑚𝑘 ,where (𝒖 𝑖,𝑘 −𝒖 𝑖,𝑘 −1)/ 𝑚 has componentwise magnitude at most 
+
+𝛿 /𝑚 . Since 𝑚 ≥ 2, ˜𝒖 𝑖,𝑛 ∈ int R𝑖 . Setting (𝑉, Δ) = (0, ¯𝑎 ) for the single integrator and (𝑉, Δ) = (𝑣 max , 𝛿 ) for the double integrator gives 𝜅 = √2 𝜏 (𝑉 + Δ) and 
+
+∥ ˜𝒖 𝑖,𝑛 − ¯𝒖 𝑖 ∥ ≤ √2 Δ
+
+𝑚 , ∥ ¯𝒖 𝑖 ∥ ≤ √2 𝑉 𝑚 , (S7) using ¯𝒖 𝑖 = 0 (single integrator) and ¯𝒖 𝑖 = ˜𝒖 𝑖,𝑛 −1 (double integrator). 
+
+Inactive neighbor constraints. For 𝑗 ∈ N 𝑖 , 𝑑 = ∥ ˜𝒒 𝑗,𝑛 −
+
+˜𝒒 𝑖,𝑛 ∥ ≥ 𝑅 𝑎 + 𝜂 𝑎 > 𝑅 𝑎 , so the horizon is 𝜏 . By (11), 
+
+VO 𝑖 | 𝑗 = Ð𝑡 ∈ ( 0, 𝜏 ] D  ( ˜𝒒 𝑗 − ˜𝒒 𝑖 )/ 𝑡, 𝑅 𝑎 /𝑡 , whose distance from the origin is (𝑑 − 𝑅 𝑎 )/ 𝜏 . Letting 𝒗 𝑟 = ¯𝒖 𝑖 − ¯𝒖 𝑗 , (S7) yields 
+
+∥𝒗 𝑟 ∥ ≤ 2√2 𝑉 /𝑚 ≤ 2𝜅 /( 𝜏𝑚 ) < 𝜂 𝑎 /𝜏 , so 𝒗 𝑟 ∉ VO 𝑖 | 𝑗 ,
+
+𝒏 𝑖 𝑗 = −𝒘 𝑖 𝑗 /∥ 𝒘 𝑖 𝑗 ∥, and 
+
+∥𝒘 𝑖 𝑗 ∥ = dist (𝒗 𝑟 , VO 𝑖 | 𝑗 ) ≥ 𝑑 − 𝑅 𝑎 
+
+𝜏 − ∥ 𝒗 𝑟 ∥ ≥ 𝜂 𝑎 
+
+𝜏 − ∥ ¯𝒖 𝑖 ∥ − ∥ ¯𝒖 𝑗 ∥.
+
+(S8) Constraint (13) is equivalent to (− 𝒏 𝑖 𝑗 ) · ( 𝒖 − ¯𝒖 𝑖 ) ≤ 12 ∥𝒘 𝑖 𝑗 ∥.By (S7) and 𝑚 > 2𝜅 /𝜂 𝑎 ,
+
+∥ ˜𝒖 𝑖,𝑛 − ¯𝒖 𝑖 ∥+ 12
+
+ ∥ ¯𝒖 𝑖 ∥+∥ ¯𝒖 𝑗 ∥ ≤√2 (Δ + 𝑉 )
+
+𝑚 = 𝜅 𝜏𝑚 < 𝜂 𝑎 
+
+2𝜏 , (S9) so ˜𝒖 𝑖,𝑛 strictly satisfies (13). 
+
+Inactive obstacle constraints. Since every 𝒐 ∈ L 𝑖 lies on 
+
+𝜕 O, ∥𝒐 − ˜𝒒 𝑖,𝑛 ∥ ≥ 𝜌 𝑜 + 𝜂 𝑜 . Analogously, for (14) the relative reference velocity is ¯𝒖 𝑖 , 𝒏 𝑖𝑜 = −𝒘 𝑖𝑜 /∥ 𝒘 𝑖𝑜 ∥, ∥𝒘 𝑖𝑜 ∥ ≥ 𝜂 𝑜 /𝜏 −∥ ¯𝒖 𝑖 ∥, and (14) is equivalent to (− 𝒏 𝑖𝑜 ) · ( 𝒖 − ¯𝒖 𝑖 ) ≤ ∥ 𝒘 𝑖𝑜 ∥.By (S7) and 𝑚 > 𝜅 /𝜂 𝑜 , ∥ ˜𝒖 𝑖,𝑛 − ¯𝒖 𝑖 ∥ + ∥ ¯𝒖 𝑖 ∥ ≤ 𝜅 /( 𝜏𝑚 ) < 𝜂 𝑜 /𝜏 ,so ˜𝒖 𝑖,𝑛 strictly satisfies (14). 
+
+Membership in Π𝑢 . Combining the above, ˜𝒖 𝑖,𝑛 strictly satisfies every constraint defining F𝑖 , so ˜𝒖 𝑖,𝑛 ∈ int F𝑖 , F𝑖 has nonzero area, and ˜𝜋 ∈ Π𝑢 .
+
+Arrival time and return. If 𝐾 𝑖 (𝜋 ) = 0, then ˜𝒑 𝑖, 0 = 𝒑 𝑖, 0 and 
+
+𝐾 𝑖 ( ˜𝜋 ) = 0 = 𝑚𝐾 𝑖 (𝜋 ). If 𝐾 𝑖 (𝜋 ) ≥ 1, then ˜𝒑 𝑖,𝑚𝐾 𝑖 = 𝒑 𝑖,𝐾 𝑖 for the single integrator and ˜𝒑 𝑖,𝑚 (𝐾 𝑖 −1)+ 1 = 𝒑 𝑖,𝐾 𝑖 for the double integrator (where 𝑚 (𝐾 𝑖 − 1) + 1 < 𝑚𝐾 𝑖 since 𝑚 ≥ 2); hence 
+
+𝐾 𝑖 ( ˜𝜋 ) ≤ 𝑚𝐾 𝑖 (𝜋 ) in all cases. If agent 𝑖 remains inside the convex 𝜖 -ball around 𝒈 𝑖 for all 𝑘 ≥ 𝐾 𝑖 under 𝜋 , the slowed polyline also remains inside this ball from at latest step 𝑚𝐾 𝑖 
+
+onward, giving 𝐺 𝑖 ( ˜𝜋 ) ≥ 𝜆 goal 𝛾 𝑚𝐾 𝑖 /( 1 − 𝛾 ) = 𝛾 (𝑚 −1) 𝐾 𝑖 𝐺 𝑖 (𝜋 ).
+
+I. Persistent Non-Emptiness for Obstacle-Free Single Integra-tors Theorem 3 (Single Integrator): For single-integrator dynam-ics in an obstacle-free environment satisfying (2) and (5), under any sequence of policy outputs the feasible velocity set F𝑖,𝑘 is nonempty for all agents and all steps 𝑘 , and 
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 𝑅 𝑎 holds for all 𝑡 ≥ 0 and all 𝑖 ≠ 𝑗 .
+
+Proof: For the single integrator, ℓ = 0, 𝒒 𝑖 = 𝒑 𝑖 , and 
+
+¯𝒖 𝑖 = 0 ∈ R 𝑖 . We proceed by induction on 𝑘 . At 𝑘 = 0, (5) ensures pairwise separation at least 𝑅 𝑎 . Assume the separation is at least 𝑅 𝑎 at step 𝑡 𝑘 , and fix 𝑗 ∈ N 𝑖 with 𝒆 = 𝒒 𝑗 − 𝒒 𝑖 .Case 1: ∥𝒆 ∥ > 𝑅 𝑎 . The relative reference velocity 0
+
+lies outside VO 𝑖 | 𝑗 , 𝒘 𝑖 𝑗 points from 0 to VO 𝑖 | 𝑗 , and 𝒏 𝑖 𝑗 =
+
+−𝒘 𝑖 𝑗 /∥ 𝒘 𝑖 𝑗 ∥. Evaluating the left-hand side of (13) at 𝒖 = 0
+
+yields 12 ∥𝒘 𝑖 𝑗 ∥ > 0, so 0 ∈ H 𝑖 | 𝑗 .Case 2: ∥𝒆 ∥ = 𝑅 𝑎 . The horizon is Δ𝑡 , the velocity obstacle is the open half-plane {𝒗 : 𝒗 · 𝒆 > 0} with 0 on its boundary, PREPRINT 16 
+
+TABLE S-V ENVIRONMENT PARAMETERS 
+
+Parameter Symbol Single Integrator Double Integrator Agent radius 𝑟 0.05 m 0.05 mSensing radius 𝑅 0.5 m 0.5 mNumber of LiDAR rays 𝑛 𝑟 32 32 
+
+Time step Δ𝑡 0.03 s 0.03 sControl input 𝒂 Velocity Force Control input bound ¯𝑎 1 m/s 1
+
+Mass 𝑚 — 0.1
+
+Per-component speed limit 𝑣 max — 0.5 m/s Max one-step velocity change 
+
+𝛿 — 0.3 m/s Goal tolerance 𝜖 0.1 m 0.1 mNumber of agents 𝑁 8 8
+
+Number of obstacles — 8 8
+
+Region side length — 4 m 4 mObstacle side length — [0.1, 0.6] m [0.1, 0.5] mEpisode length 𝑇 256 256 
+
+𝒘 𝑖 𝑗 = 0, and 𝒏 𝑖 𝑗 = −𝒆 /𝑅 𝑎 . Constraint (13) becomes 𝒖 · 𝒆 ≤ 0,which 0 also satisfies. Hence 0 ∈ F𝑖,𝑘 for all 𝑖 , so every feasible velocity set is nonempty. By the zero-violation case of Proposition 1, 
+
+∥ 𝒑 𝑖 (𝑡 ) − 𝒑 𝑗 (𝑡 )∥ ≥ 𝑅 𝑎 for all 𝑡 ∈ [ 𝑡 𝑘 , 𝑡 𝑘 +1], completing the induction. 
+
+Remark 1: When obstacle constraints are additionally present and satisfy (4)(i), namely ∥𝒒 𝑖,𝑘 − 𝒐 ∥ > 𝜌 𝑜 , the origin likewise lies outside VO 𝑖 |𝑜 ; substituting 𝒖 = 0 into (14) yields 𝒏 𝑖𝑜 · (− 𝒘 𝑖𝑜 ) = ∥𝒘 𝑖𝑜 ∥ > 0, so 0 ∈ H𝑖 |𝑜 and the single-integrator feasible velocity set remains nonempty. By contrast, for the double integrator the zero-action velocity is the current velocity ¯𝒖 𝑖 = 𝒖 𝑖,𝑘 −1 rather than 0, and one-step ve-locity changes are bounded by the acceleration limit 𝛿 . When conflicting avoidance directions from multiple neighbors or obstacles exceed the braking boundary of R𝑖 , F𝑖 can become transiently empty and invoke fallback (23). APPENDIX CHYPERPARAMETER SETTINGS 
+
+Table S-V lists the environment parameters. Table S-VI lists the feasible-velocity-set and gauge-map parameters shared by FSC-PPO and ORCA. Table S-VII lists the network and training hyperparameters of FSC-PPO. Table S-VIII lists the hyperparameters of InforMARL and InforMARL-Lagrangian, and Table S-IX summarizes the training configuration of the pre-trained GCBF+ models. APPENDIX DCOMPLETE SCALE GENERALIZATION RESULTS 
+
+Tables S-X and S-XI present the complete scale generaliza-tion results for Section VI-F, including all configurations of both RL baselines. APPENDIX EWEBOTS PHYSICS -B ASED VALIDATION SETUP 
+
+The physics-based validation in Section VI-H is built in Webots R2025a using 𝑁 = 8 official Festo Robotino 3
+
+TABLE S-VI FEASIBLE VELOCITY SET AND GAUGE MAP PARAMETERS (S HARED BY 
+
+FSC-PPO AND ORCA) Parameter Symbol Value ORCA time horizon 𝜏 0.35 sInter-agent safety margin 𝜀 𝑎 3 mm Return-point disc radius 𝜀 𝑜 8 mm Minimum center-to-edge distance 𝜀 𝑐 0.01 m/s Return points selected per scan 𝑛 𝑜 8
+
+Number of retained scans 𝐻 4
+
+Return-point deduplication threshold — 2 mm Obstacle constraint priority weight 𝜅 100 
+
+Nearest neighbors constrained (scale tests) 𝑀 32 
+
+TABLE S-VII NETWORK AND TRAINING HYPERPARAMETERS OF FSC-PPO Parameter Value GAT layers / attention heads 2 / 3
+
+GAT hidden widths 32 , 64 
+
+Hidden width (FC, GRU) 64 
+
+Value-network radial directions 𝐾 16 
+
+𝛾 / GAE parameter 0.99 / 0.95 
+
+PPO clip parameter 𝜀 0.2
+
+Entropy coefficient 𝑐 H 0.01 
+
+Value loss coefficient 0.5
+
+Learning rate (policy / value) 3 × 10 −4 / 10 −3
+
+Optimizer Adam Max gradient norm 2.0
+
+PPO epochs / minibatch size 2 / 2048 
+
+Truncated BPTT length 16 
+
+Parallel environments / rollout steps per env 128 / 128 
+
+Environment steps per update 16384 
+
+Total training updates 8000 
+
+TABLE S-VIII HYPERPARAMETERS OF INFOR MARL AND INFOR MARL-L AGRANGIAN 
+
+Parameter InforMARL InforMARL-Lagrangian GNN layers (policy / value) 2 / 2 2 / 2
+
+GNN layers (cost value) — 1
+
+Hidden width (FC, GRU) 64 64 
+
+𝛾 / GAE parameter 0.99 / 0.95 0.99 / 0.95 
+
+PPO clip parameter 𝜀 0.25 0.25 
+
+Entropy coefficient 𝑐 H 0.01 0.01 
+
+Learning rate (policy / value) 3 × 10 −4 / 10 −3 3 × 10 −4 / 10 −3
+
+Learning rate (cost value) — 10 −3
+
+Optimizer Adam Adam Max gradient norm 2.0 2.0
+
+PPO epochs / minibatch size 1 / 16384 1 / 16384 
+
+Truncated BPTT length 16 16 
+
+Parallel environments / rollout steps per env 
+
+128 / 256 128 / 256 
+
+Environment steps per update 32768 32768 
+
+Total training updates 8000 8000 
+
+Collision reward weight 5.0 (also 1.0, 0.2) 0
+
+Initial Lagrangian multiplier — 0.5 (also 0.1, 2.0)Multiplier learning rate — 10 −7
+
+omnidirectional mobile robots with a collision chassis diam-eter of 0.453 m operating among 8 rectangular obstacles. To accommodate full-size Robotino 3 chassis while preserving identical velocity units, the 4 m×4 m double-integrator bench-mark arena is uniformly scaled 5× to 20 m × 20 m, and the control period is proportionally scaled from 30 ms to 150 ms. PREPRINT 17                                            
+
+> TABLE S-IX TRAINING CONFIGURATION OF PRE -T RAINED GCBF+ M ODELS
+> Parameter Single Integrator Double Integrator Number of training agents 88
+> GNN layers 11
+> Learning rate (policy / barrier) 10 −5/10 −510 −5/10 −5
+> Batch size / buffer size 256 /512 256 /512
+> Lookahead steps for safety labeling 132
+> Barrier coefficient 𝛼 1.01.0
+> Loss weights (control / unsafe) 10 −4/110 −4/1
+> Loss weights (safe / barrier derivative)
+> 1/0.01 1/0.01
+> Max gradient norm 2.02.0
+> Parallel environments 16 16
+> Training steps 1000 1000
+
+Webots advances rigid-body inertia, wheel–floor contact, and motor dynamics at a 10 ms physics step with a wheel motor acceleration limit of 25 rad/s 2.The double-integrator FSC-PPO policy is deployed zero-shot without retraining or fine-tuning. At each control step, each robot reads its native 360 ◦, 32 -beam onboard Webots LiDAR for obstacle sensing together with Supervisor ground-truth team poses and velocities, computes a safe planar target velocity capped at 1 m/s, and tracks it through a low-level velocity-feedback controller and three-wheel omnidirectional inverse kinematics. Both FSC-PPO and ORCA are evaluated under the same physical interface on the first 128 scenar-ios of the main benchmark panel, with 1024 control steps per episode. Collisions are determined directly by Webots’ rigid-body contact detection, counting robot–robot and robot– obstacle physical contacts while excluding floor contacts. PREPRINT 18 
+
+TABLE S-X SCALE GENERALIZATION RESULTS ON THE DOUBLE INTEGRATOR (O BSTACLE -F REE , 8 M × 8 M REGION , 32 SCENARIOS PER SCALE , 4096 STEPS PER 
+
+EPISODE ). R ATES ARE IN %; MULTI -SEED METHODS REPORT MEAN ± STD OVER 3 SEEDS , AND OTHERS ARE SINGLE MODELS .
+
+Method Metric 𝑁 = 8 𝑁 = 16 𝑁 = 32 𝑁 = 64 𝑁 = 128 𝑁 = 256 
+
+FSC-PPO Safe Rate 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0
+
+Reach Rate 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0
+
+Team Success 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0
+
+InforMARL ( 5.0) Safe Rate 99 .7 ± 0.4 99 .3 ± 0.5 97 .1 ± 0.2 90 .2 ± 1.3 67 .8 ± 3.9 24 .5 ± 5.7
+
+Reach Rate 99 .1 ± 0.7 96 .5 ± 0.7 90 .6 ± 1.3 78 .3 ± 1.9 56 .0 ± 0.9 22 .6 ± 3.9
+
+Team Success 92 .7 ± 5.9 60 .4 ± 10 .6 2.1 ± 1.5 0.0 ± 0.0 0.0 ± 0.0 0.0 ± 0.0
+
+InforMARL ( 1.0) Safe Rate 99 .2 96 .7 91 .0 80 .3 46 .6 12 .4
+
+Reach Rate 99 .2 98 .0 93 .0 82 .9 60 .2 25 .2
+
+Team Success 93 .8 53 .1 3.1 0.0 0.0 0.0
+
+InforMARL ( 0.2) Safe Rate 91 .8 79 .7 62 .0 34 .1 12 .7 3.0
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Team Success 71 .9 18 .8 0.0 0.0 0.0 0.0
+
+InforMARL-Lagrangian ( 0.5) Safe Rate 99 .5 ± 0.4 97 .8 ± 1.3 94 .2 ± 2.4 82 .9 ± 9.3 52 .0 ± 16 .4 16 .2 ± 8.2
+
+Reach Rate 97 .1 ± 3.8 94 .3 ± 5.7 89 .1 ± 8.4 80 .5 ± 11 .1 64 .4 ± 12 .6 36 .8 ± 11 .1
+
+Team Success 81 .2 ± 22 .1 50 .0 ± 29 .4 6.2 ± 5.1 0.0 ± 0.0 0.0 ± 0.0 0.0 ± 0.0
+
+InforMARL-Lagrangian ( 0.1) Safe Rate 84 .8 68 .0 45 .0 22 .3 8.4 2.1
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Team Success 56 .2 9.4 0.0 0.0 0.0 0.0
+
+InforMARL-Lagrangian ( 2.0) Safe Rate 99 .2 96 .5 91 .9 81 .3 55 .6 23 .9
+
+Reach Rate 59 .8 52 .1 46 .7 40 .4 30 .2 16 .8
+
+Team Success 3.1 0.0 0.0 0.0 0.0 0.0
+
+GCBF+ Safe Rate 100 .0 100 .0 100 .0 100 .0 99 .9 99 .5
+
+Reach Rate 100 .0 100 .0 99 .6 99 .0 97 .9 92 .6
+
+Team Success 100 .0 100 .0 93 .8 68 .8 12 .5 0.0
+
+ORCA Safe Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Team Success 100 .0 100 .0 100 .0 100 .0 100 .0 96 .9
+
+TABLE S-XI SCALE GENERALIZATION RESULTS ON THE SINGLE INTEGRATOR (O BSTACLE -F REE , 8 M × 8 M REGION , 32 SCENARIOS PER SCALE , 4096 STEPS PER 
+
+EPISODE ). R ATES ARE IN %; MULTI -SEED METHODS REPORT MEAN ± STD OVER 3 SEEDS , AND OTHERS ARE SINGLE MODELS .
+
+Method Metric 𝑁 = 8 𝑁 = 16 𝑁 = 32 𝑁 = 64 𝑁 = 128 𝑁 = 256 
+
+FSC-PPO Safe Rate 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0 100 .0 ± 0.0
+
+Reach Rate 100 .0 ± 0.0 99 .7 ± 0.4 99 .7 ± 0.4 99 .2 ± 1.1 98 .3 ± 2.3 97 .1 ± 3.5
+
+Team Success 100 .0 ± 0.0 95 .8 ± 5.9 92 .7 ± 10 .3 75 .0 ± 33 .2 61 .5 ± 43 .6 42 .7 ± 33 .3
+
+InforMARL ( 5.0) Safe Rate 100 .0 ± 0.0 98 .6 ± 0.8 95 .1 ± 0.9 85 .7 ± 3.9 57 .7 ± 7.8 19 .0 ± 4.9
+
+Reach Rate 99 .5 ± 0.2 97 .7 ± 0.4 92 .4 ± 0.5 80 .6 ± 1.1 64 .2 ± 1.1 35 .9 ± 4.1
+
+Team Success 95 .8 ± 1.5 58 .3 ± 2.9 2.1 ± 1.5 0.0 ± 0.0 0.0 ± 0.0 0.0 ± 0.0
+
+InforMARL ( 1.0) Safe Rate 98 .0 93 .8 82 .7 62 .7 33 .4 10 .7
+
+Reach Rate 100 .0 99 .8 98 .5 94 .7 85 .8 73 .0
+
+Team Success 93 .8 62 .5 6.2 0.0 0.0 0.0
+
+InforMARL ( 0.2) Safe Rate 87 .5 74 .4 53 .8 31 .8 11 .1 3.1
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Team Success 59 .4 15 .6 0.0 0.0 0.0 0.0
+
+InforMARL-Lagrangian ( 0.5) Safe Rate 100 .0 ± 0.0 99 .7 ± 0.2 99 .4 ± 0.4 98 .1 ± 1.0 86 .4 ± 10 .4 45 .8 ± 17 .0
+
+Reach Rate 99 .3 ± 0.2 96 .7 ± 0.6 90 .2 ± 0.6 76 .5 ± 0.7 54 .2 ± 0.7 30 .4 ± 1.0
+
+Team Success 96 .9 ± 0.0 61 .5 ± 3.9 1.0 ± 1.5 0.0 ± 0.0 0.0 ± 0.0 0.0 ± 0.0
+
+InforMARL-Lagrangian ( 0.1) Safe Rate 86 .7 71 .5 49 .8 26 .9 8.9 2.6
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Team Success 53 .1 3.1 0.0 0.0 0.0 0.0
+
+InforMARL-Lagrangian ( 2.0) Safe Rate 100 .0 100 .0 100 .0 99 .9 97 .4 62 .4
+
+Reach Rate 99 .2 96 .9 90 .5 74 .9 46 .9 17 .7
+
+Team Success 93 .8 59 .4 0.0 0.0 0.0 0.0
+
+GCBF+ Safe Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Reach Rate 100 .0 100 .0 100 .0 100 .0 99 .7 99 .3
+
+Team Success 100 .0 100 .0 100 .0 100 .0 68 .8 21 .9
+
+ORCA Safe Rate 100 .0 100 .0 100 .0 100 .0 100 .0 100 .0
+
+Reach Rate 100 .0 100 .0 98 .7 98 .3 95 .6 82 .9
+
+Team Success 100 .0 100 .0 84 .4 65 .6 9.4 0.0PREPRINT 19 
+
+REFERENCES [1] Y. F. Chen, M. Liu, M. Everett, and J. P. How, “Decentralized non-communicating multiagent collision avoidance with deep reinforcement learning,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2017, pp. 285–292. [2] T. Fan, P. Long, W. Liu, and J. Pan, “Distributed multi-robot collision avoidance via deep reinforcement learning for navigation in complex scenarios,” Int. J. Robot. Res. , vol. 39, no. 7, pp. 856–892, 2020. [3] S. Nayak, K. Choi, W. Ding, S. Dolan, K. Gopalakrishnan, and H. Balakrishnan, “Scalable multi-agent reinforcement learning through intelligent information aggregation,” in Proc. 40th Int. Conf. Mach. Learn. (ICML) , ser. Proceedings of Machine Learning Research, vol. 202, 2023, pp. 25 817–25 833. [Online]. Available: https://proceedings.mlr.press/v202/nayak23a.html [4] M. Hua, X. Qi, D. Chen, K. Jiang, Z. E. Liu, H. Sun, Q. Zhou, and H. Xu, “Multi-agent reinforcement learning for connected and automated vehicles control: Recent advancements and future prospects,” IEEE Trans. Autom. Sci. Eng. , vol. 22, pp. 16 266–16 286, 2025. [5] P. Long, T. Fan, X. Liao, W. Liu, H. Zhang, and J. Pan, “Towards optimally decentralized multi-robot collision avoidance via deep rein-forcement learning,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) ,2018, pp. 6252–6259. [6] J. Achiam, D. Held, A. Tamar, and P. Abbeel, “Constrained policy optimization,” in Proc. 34th Int. Conf. Mach. Learn. (ICML) , ser. Proceedings of Machine Learning Research, vol. 70, 2017, pp. 22–31. [Online]. Available: https://proceedings.mlr.press/v70/achiam17a.html [7] S. Gu, J. G. Kuba, Y. Chen, Y. Du, L. Yang, A. Knoll, and Y. Yang, “Safe multi-agent reinforcement learning for multi-robot control,” Artif. Intell. , vol. 319, p. 103905, 2023. [8] S. Zhang, K. Garg, and C. Fan, “Neural graph control barrier functions guided distributed collision-avoidance multi-agent control,” in Proc. 7th Conf. Robot Learn. (CoRL) , ser. Proceedings of Machine Learning Research, vol. 229, 2023, pp. 2373–2392. [Online]. Available: https://proceedings.mlr.press/v229/zhang23h.html [9] S. Zhang, O. So, K. Garg, and C. Fan, “GCBF+: A neural graph control barrier function framework for distributed safe multiagent control,” IEEE Trans. Robot. , vol. 41, pp. 1533–1552, 2025. [10] C. Dawson, S. Gao, and C. Fan, “Safe control with learned certificates: A survey of neural Lyapunov, barrier, and contraction methods for robotics and control,” IEEE Trans. Robot. , vol. 39, no. 3, pp. 1749–1767, 2023. [11] T.-H. Pham, G. De Magistris, and R. Tachibana, “OptLayer – practical constrained optimization for deep reinforcement learning in the real world,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2018, pp. 6236– 6243. [12] R. Cheng, G. Orosz, R. M. Murray, and J. W. Burdick, “End-to-end safe reinforcement learning through barrier functions for safety-critical continuous control tasks,” in Proc. AAAI Conf. Artif. Intell. , vol. 33, no. 1, 2019, pp. 3387–3395. [13] M. Alshiekh, R. Bloem, R. Ehlers, B. Könighofer, S. Niekum, and U. Topcu, “Safe reinforcement learning via shielding,” in Proc. AAAI Conf. Artif. Intell. , vol. 32, no. 1, 2018. [14] J. Qin, J. Qin, J. Qiu, Q. Liu, M. Li, and Q. Ma, “SRL-ORCA: A socially aware multi-agent mapless navigation algorithm in complex dynamic scenes,” IEEE Robot. Autom. Lett. , vol. 9, no. 1, pp. 143–150, 2024. [15] H. Markgraf, S. Sawant, H. Krasowski, L. Schäfer, S. Gros, and M. Althoff, “Safe reinforcement learning using action projection: Safe-guard the policy or the environment?” Trans. Mach. Learn. Res. , 2026. [Online]. Available: https://openreview.net/forum?id=DDrGSEYxGU [16] J. Tordesillas, V. Klemm, J. P. How, and M. Hutter, “RAYEN: Impo-sition of hard convex constraints on neural networks,” arXiv preprint arXiv:2307.08336 , 2023. [17] D. Tabas and B. Zhang, “Computationally efficient safe reinforcement learning for power systems,” in Proc. Amer. Control Conf. (ACC) , 2022, pp. 3303–3310. [18] R. Stolz, H. Krasowski, J. Thumm, M. Eichelbeck, P. Gassert, and M. Althoff, “Excluding the irrelevant: Focusing reinforcement learning through continuous action masking,” in Advances in Neural Information Processing Systems , vol. 37, 2024, pp. 95 067–95 094. [19] J. van den Berg, S. J. Guy, M. Lin, and D. Manocha, “Reciprocal 𝑛 -body collision avoidance,” in Robotics Research: The 14th International Symposium ISRR , ser. Springer Tracts in Advanced Robotics. Springer, 2011, pp. 3–19. [20] Z. Qin, K. Zhang, Y. Chen, J. Chen, and C. Fan, “Learning safe multi-agent control with decentralized neural barrier certificates,” in 
+
+Proc. Int. Conf. Learn. Represent. (ICLR) , 2021. [Online]. Available: https://openreview.net/forum?id=P6_q1BRxY8Q [21] S. Zhang, O. So, M. Black, and C. Fan, “Discrete GCBF proximal policy optimization for multi-agent safe optimal control,” in Proc. Int. Conf. Learn. Represent. (ICLR) , 2025. [Online]. Available: https://openreview.net/forum?id=1X1R7P6yzt [22] A. P. Vinod, S. Safaoui, A. Chakrabarty, R. Quirynen, N. Yoshikawa, and S. Di Cairano, “Safe multi-agent motion planning via filtered reinforcement learning,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) ,2022, pp. 7270–7276. [23] M. Everett, Y. F. Chen, and J. P. How, “Motion planning among dynamic, decision-making agents with deep reinforcement learning,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS) , 2018, pp. 3052–3059. [24] C. Yu, A. Velu, E. Vinitsky, J. Gao, Y. Wang, A. Bayen, and Y. Wu, “The surprising effectiveness of PPO in cooperative multi-agent games,” in Advances in Neural Information Processing Systems , vol. 35, 2022, pp. 24 611–24 624. [25] R. Han, S. Chen, S. Wang, Z. Zhang, R. Gao, Q. Hao, and J. Pan, “Reinforcement learned distributed multi-robot navigation with recipro-cal velocity obstacle shaped rewards,” IEEE Robot. Autom. Lett. , vol. 7, no. 3, pp. 5896–5903, 2022. [26] A. D. Ames, S. Coogan, M. Egerstedt, G. Notomista, K. Sreenath, and P. Tabuada, “Control barrier functions: Theory and applications,” in Proc. 18th Eur. Control Conf. (ECC) , 2019, pp. 3420–3431. [27] J. van den Berg, M. Lin, and D. Manocha, “Reciprocal velocity obstacles for real-time multi-agent navigation,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2008, pp. 1928–1935. [28] J. van den Berg, J. Snape, S. J. Guy, and D. Manocha, “Reciprocal collision avoidance with acceleration-velocity obstacles,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2011, pp. 3475–3482. [29] J. Alonso-Mora, A. Breitenmoser, M. Rufli, P. Beardsley, and R. Sieg-wart, “Optimal reciprocal collision avoidance for multiple non-holonomic robots,” in Distributed Autonomous Robotic Systems , ser. Springer Tracts in Advanced Robotics. Springer, 2013, pp. 203–216. [30] J. Godoy, T. Chen, S. J. Guy, I. Karamouzas, and M. Gini, “ALAN: Adaptive learning for multi-agent navigation,” Auton. Robots , vol. 42, no. 8, pp. 1543–1562, 2018. [31] H. Krasowski, J. Thumm, M. Müller, L. Schäfer, X. Wang, and M. Althoff, “Provably safe reinforcement learning: Conceptual analysis, survey, and benchmarking,” Trans. Mach. Learn. Res. , 2023. [Online]. Available: https://openreview.net/forum?id=mcN0ezbnzO [32] L. Wang, A. D. Ames, and M. Egerstedt, “Safety barrier certificates for collisions-free multirobot systems,” IEEE Trans. Robot. , vol. 33, no. 3, pp. 661–674, 2017. [33] M. Theile, L. Dirnberger, R. Trumpp, M. Caccamo, and A. L. Sangiovanni-Vincentelli, “Action mapping for reinforcement learning in continuous environments with constraints,” Reinforcement Learning Journal , vol. 6, pp. 343–363, 2025. [Online]. Available: https: //rlj.cs.umass.edu/2025/papers/Paper27.html [34] J. van den Berg, S. J. Guy, J. Snape, M. C. Lin, and D. Manocha, “RVO2 Library: Reciprocal collision avoidance for real-time multi-agent simulation,” [Online]. Available: https://gamma.cs.unc.edu/RVO2/, accessed: Oct. 11, 2026. [35] J. Schulman, P. Moritz, S. Levine, M. I. Jordan, and P. Abbeel, “High-dimensional continuous control using generalized advantage estimation,” in Proc. Int. Conf. Learn. Represent. (ICLR) , 2016. [Online]. Available: https://arxiv.org/abs/1506.02438 [36] J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, “Prox-imal policy optimization algorithms,” arXiv preprint arXiv:1707.06347 ,2017. [37] T. M. Cover and J. A. Thomas, Elements of Information Theory , 2nd ed. Wiley-Interscience, 2006.

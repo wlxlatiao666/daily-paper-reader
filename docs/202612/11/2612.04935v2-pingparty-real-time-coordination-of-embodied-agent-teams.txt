@@ -1,0 +1,3917 @@
+PingParty: Real-Time Coordination of Embodied Agent Teams
+Yunwei Jiang1,6, Fanrui Zhang2,6, Kang He3,6,
+Zizhen Li4,6, Jianwen Sun4,6, Yukang Feng4,6,
+Yufei Zheng2,6, Hongyi Xin1,*, Kaipeng Zhang5,6,†
+1Shanghai Jiao Tong University, China
+2University of Science and Technology of China, China
+3Wuhan University, China
+4Nankai University, China
+5Shanda AI Research Tokyo (Alaya Lab)
+6Shanghai Innovation Institute, China
+Corresponding authors: *Hongyi Xin (hongyi.xin@sjtu.edu.cn); †Kaipeng Zhang.
+Abstract
+Embodied foundation-model teams are mostly evaluated in
+worlds that pause while agents think, isolating paused task
+capability while hiding the physical cost of deliberation and
+communication. For real-time tasks, teams must act in small
+time frames while agents still share private observations
+about the environment, creating a speed–expressiveness ten-
+sion seldom covered by existing benchmarks. Our work aims
+to fill this gap. Here we introduce PingParty, a benchmark
+that tests the behavior for collaborative tasks when the world
+keeps running while multiple agents decide, where the action
+of an agent is based on an expired world state due to its
+own decision latency. In both a 120 Hz 2–4 player puzzle
+Platformer game and a 1 Hz role-specialized World of War-
+craft with 10- and 25-player Raids, we observe moderate
+clearance and kill rates under a fixed decision–action de-
+lay, where the world pauses while agents think and applies
+actions a fixed interval later. These rates drop significantly,
+however, when actions are applied in real time, as slow
+decisions miss physical windows and act on expired world
+states. Across seven open-weight models, 12,555 Platformer
+episodes, and 665 Raid encounters, LLM (generative chat)
+and Jev-LLM (candidate scoring, no reasoning) modes on
+shared weights trade capability for speed. LLM modes out-
+perform Jev-LLM modes when the world waits for each deci-
+sion, while Jev-LLM modes, albeit less capable when paused
+and limited to preset messages, respond faster and overtake
+LLM chat in loosely coupled real-time 10-player Raids, yet
+all modes collapse in tightly coupled real-time Platformer
+and 25-player Raids. Our benchmarks demonstrate that de-
+cision latency in a continuously running world is a major
+obstacle towards real-time collaborations between agents
+and also serve as a test bench for multi-agent collaboration.
+1. Introduction
+Interactive video games provide a controlled simulation
+testbed for embodied intelligence, offering continuous
+physics, partial observability, and reproducible multi-body
+dynamics without robot hardware fragility or reset cost [19,
+26, 27, 30, 48]. Deploying foundation models as embodied
+teams, where each agent controls its own body in a shared
+evolving world [9, 21, 49, 54], turns single-agent inference
+latency [7, 24, 36, 42] into a multi-agent synchronization
+problem. In an unpaused world, every millisecond spent
+reasoning or composing a message is world time elapsed,
+forcing teams to balance multi-step planning and private-clue
+sharing [5, 39] against rapid action within transient windows.
+Task coupling governs where teams can operate along this
+trade-off, from tightly coupled tasks requiring simultane-
+ous force or cross-room clue synthesis to loosely coupled
+operations executing specialized roles under a shared plan.
+Existing benchmarks fragment these requirements across
+isolated settings, leaving real-time team failures confounded
+(Tab. 1, Sec. 2). Mainstream embodied and game coopera-
+tion benchmarks freeze the world or step in discrete turns
+while agents think [9, 27, 35, 38, 45, 49], measuring a paused
+capability anchor where deliberation and messaging carry
+zero physical cost. Recent live-clock benchmarks price in
+latency mainly for solo agents [3, 28, 40, 47], whereas the
+few multi-agent studies examine small fixed teams within
+one coupling regime [29, 41, 46]. Even under a live clock,
+fixing one decision interface or changing weights across set-
+tings hides why teams degrade, confounding missed physical
+windows, restricted channel expressiveness, and concurrent
+multi-agent serving load on shared replicas.
+To close these gaps, we introduce PingParty, a two-world
+benchmark that removes the pause across opposite ends of
+the coupling spectrum (Fig. 1). At the tightly coupled end,
+we build Platformer from scratch to avoid pretraining con-
+1
+arXiv:2612.04935v2  [cs.AI]  7 Dec 2026
+
+
+PingParty
+Platformer (2–4)
+Raid (10 / 25)
+Relay: Signal (3 Agents)
+Model: DS-V4-Flash   Window: 8 s redraw   1st-Pull: 65% C-FL vs. 12% J-FL
+(a) Split Clues (0.5 s) (b) Lever 2 → Door Open (21 s)
+Door open →
+Prompt: Each bot sees only its room;
+relay split clues & lamp table before
+the 8 s redraw.
+Red: lamps + shape · Blue: fill · Green:
+hue + table
+0.0 s Blue: “fill=dotted.” · 0.0 s Green: “Hue=purple. Red part?”
+0.5 s Red: “full: fill=dotted hue=purple shape=star” (2× redraw)
+19.0 s Blue: “Lever 2 now!” → 21.0 s: Red pulls lever 2 (open).
+✓C-FL: 24.2 s clear (0 strikes)
+✗1× RT: 18.9 s msg · 5 strikes
+Raid (10 Agents): Maexxna
+Roster: 2T · 2H · 6D   Server: AzerothCore   Raid-10 Chat: 65% C-FL vs. 17% RT
+(a) Boss & Spiderlings
+(b) Web Spray Cocoons
+Boss Prompt: Web Wrap cocoons 1 player;
+Web Spray stuns all 10 every 40 s as
+Spiderlings swarm.
+Shared Plan: 10 role-assigned agents
+(tanks, healers, AoE DPS).
+Web Wrap: Naxarrow + Naxflame break cocoons; Naxblood turns boss.
+Spray & Poison: Naxshield pre-tops raid; Naxlight cleanses tank.
+Spiderlings: Naxguard consecrates wave; Naxdemon + Naxstorm AoE.
+✓C-FL: 100 s kill, 0 deaths
+✗1× RT: Wipe @ 230 s (71% HP)
+Synchrony: Crate (3 Agents)
+Model: DS-V4-Flash   Rule: 3/3 Simultaneous Push
+Prompt: Crate moves only while all 3 push together;
+cover flame jet, then pull lever.
+11.6 s: 3/3 push → flame & lever
+Sync Timeline
+• 0.68 s: 3/3 push
+• 12.0 s: jet covered
+• 15.5 s: lever pull
+• 17.6 s: all 3 exit
+0.5 s Blue: “Push crate from left together — need 3!”
+1.0 s Green: “Walk off crate, then push right — wait!”
+✓C-FL: 17.6 s (33/45 DS)
+✗1× RT: 0/765 (silent 39 s)
+Raid (25 Agents): Anub’Rekhan
+Scale: 25 Agents (19 Specs)   Prompt: 32,900 tok
+Boss Prompt: Impale hits a line; Locust Swarm silences
+nearby bots as Crypt Guards spawn.
+25-agent arc · shields & beams
+Tanks: Ntfguard boss;
+Ntfblood adds.
+Heal: Light→boss;
+Shield→adds.
+DPS: Focus guard; clear
+scarabs.
+Swarm: Ntfguard kites outer ring; 24 agents shift LoS.
+Deadline: 32.9k-tok prompt → 45/59 RT actions miss 3 s.
+✓Paused: 13/20 kills (89 s)
+✗1× RT: 0/20 (76% stale)
+Support: Escort (3 Agents)
+Asymmetric Multi-Stage Assistance
+Coupling: 3-Stage Chain   Open-Wt: ≤ 9.4% (Ref: 100%)
+Prompt: Ledge > 1 jump: climb a teammate’s head. Only Red
+stomps the guard & pulls lever.
+Actions: Blue & Green hold base; Red climbs Green @ 6.9 s,
+reaches ledge @ 8.0 s.
+(a) 6.9 s: Human Ladder ✓
+(b) 9.3 s: Guard Hit ✗
+5.5 s Red: “Jumping on Green's head, then to lever.”
+6.5 s Green: “Staying at x=250 — land on my head!”
+Stage 1 ladder succeeds; guard timing fails @ 9.3 s.
+✗C-FL: Guard hit @ 9.3 s
+✗1× RT: 0 msgs · 0 acts (135 s)
+Figure 1. Overview of PingParty. Spanning tightly coupled Platformer and loosely coupled Raid worlds, each card pairs a rendered episode
+with its prompt, messages or shared plan, and paused versus 1× live outcome across signal, crate, escort, Maexxna, and Anub’Rekhan.
+tamination: a 120 Hz physics game of nine mechanisms
+across relay, synchrony, and multi-stage support, instanti-
+ated in 135 geometry-matched levels for two to four agents
+with replay-verified solvability and cooperation probes. At
+the loosely coupled end, we engineer Raid on a production
+World of Warcraft AzerothCore server [4] with standard-
+ized pre-pull snapshots and per-second lockstep control over
+13 command types, scaling massively multiplayer online
+(MMO) evaluation from solo play [2] to 10- and 25-agent
+squads across 19 specializations against five Naxxramas
+bosses. Both worlds render full visual gameplay (Fig. 1)
+for downstream perceptual studies [42, 47] while exposing
+structured state here to measure synchronization, deliber-
+ation, and communication without confounding low-level
+visual perception or rendering errors.
+On fixed tasks and identical weights, our protocol maps
+each configuration by its live decision latency (Fig. 2): a
+paused fixed-latency clock (FL) anchors capability when the
+world waits, an unpaused live clock (RT) measures what sur-
+vives continuous physics, and their difference isolates real-
+time cost. To shift identical weights from latency-tolerant de-
+liberation toward real-time responsiveness, two speed levers
+disable explicit reasoning and replace free-text chat with
+Jev, a non-generative interface scoring candidate actions and
+fixed-vocabulary tokens in a single forward pass per question.
+Platformer pairs these levers with matched vocabulary abla-
+tions and first-pull scoring on identical observations, while
+Table 1. Comparison with related benchmarks. RT: live real-
+time clock. Chan.: ablates message-channel expressiveness on a
+fixed team. Abl.: crosses interface and reasoning on fixed weights.
+Coupling: physical dependency across teammates.
+Clock
+Benchmark
+Agents Paused RT Chan. Abl.
+Coupling
+BALROG [27]
+1
+✓
+×
+×
+×
+–
+The World Won’t Wait [28]
+1
+✓
+✓
+×
+×
+–
+CoELA [49]
+2
+✓
+×
+✓
+×
+loose
+PARTNR [9]
+2
+✓
+×
+×
+×
+mixed
+Collab-Overcooked [38]
+2
+✓
+×
+×
+×
+tight
+GPTNT [29]
+2
+✓
+✓
+×
+×
+tight
+ROAR [41]
+4
+✓
+✓
+×
+×
+loose
+TickingCollabBench [46]
+2–8
+✓
+✓
+×
+×
+loose
+AgentWorld [35]
+3–20
+✓
+×
+✓
+×
+loose
+PingParty (ours)
+2–25
+✓
+✓
+✓
+✓
+tight & loose
+Raid compares a compact Jev control stack against full-state
+chat under shared role plans and staleness gates.
+Evaluating seven open-weight models across 12,555 Plat-
+former episodes and 665 scored Raid encounters uncovers
+three regularities (Fig. 2). In tightly coupled Platformer
+(Fig. 2a), deliberation unlocks capability at multi-second
+latency yet collapses live, enforcing a think-or-react trade-
+off: live play drops reasoning chat from 38% to 1% and
+wipes out simultaneous crate pushing, while non-reasoning
+modes stay near zero once multi-step planning is lost, leav-
+ing no single-channel mode both responsive and capable.
+Accelerating inference via the speed levers exposes a fast-
+or-expressive trade-off where low latency pays off selec-
+2
+
+
+~1 s
+~10 s
+~1 min
+0
+4
+15
+35
+50
+Success (%, sqrt)
+live:
+fast & capable
+— empty
+(a) Platformer (tightly coupled)
+1 s
+2 s
+3 s
+5 s
+8 s
+0
+25
+50
+75
+100
+Kill rate (%)
+(b) WoW Raid (role-decoupled)
+2–3.5 s:
+−51 pp
+Decision latency (live p50)
+paused anchor
+live  │
+reasoning chat
+chat (off)
+Jev
+Raid-25
+Figure 2. Capability versus live decision latency. Each configu-
+ration sits at its 50th-percentile (p50) live latency, comparing its
+paused anchor (light blue) against 1× live play (red), with per-
+model bars in Fig. 6. (a) Platformer (r marks reasoning), shading
+the empty fast & capable live region. (b) Raid across 10-agent cells
+and boss-solving 25-agent stars against the 3 s gate (5 s on 95/150
+chat runs, drop in percentage points, pp) at 1 s lockstep.
+tively without open-ended expression: fixed tokens reduce
+split-clue decoding in Platformer toward chance, whereas in
+role-decoupled Raid without in-combat messaging (Fig. 2b),
+the compact Jev stack stays within the 3 s staleness gate to
+halve real-time loss and overtake live chat even when slower
+chat models receive a looser staleness window. Growing
+the squad imposes coupling-governed scaling costs, taxing
+constant-workload Platformer puzzles even when paused
+while pushing every boss-solving full-roster Raid cell past
+that deadline into live wipes (Fig. 2b). Much as human play-
+ers pair continuous action with brief callouts, these findings
+motivate dual-channel architectures [7, 24, 36, 43, 50] com-
+bining clock-synchronized scoring over role-scoped state
+with on-demand asynchronous chat.
+In summary, our main contributions are:
+• Real-time coordination benchmark. PingParty unites
+a continuous-physics platformer built from scratch to
+avoid pretraining contamination with multi-class produc-
+tion MMO raids across opposite ends of task coupling.
+• Controlled capability–latency attribution. Tracing fixed
+weights from paused anchors to live play across speed
+levers, Platformer ablations, and Raid replays disentangles
+deliberation delay, channel expressiveness, control-stack
+design, and concurrent serving load.
+• Empirical regularities of real-time coordination. Open-
+weight evaluation establishes the think-or-react collapse in
+tightly coupled play, shows a compact Raid stack overtakes
+live chat under pre-assigned roles, and reveals coupling-
+governed scaling limits for dual-channel teams.
+2. Related work
+Real-time evaluation. Live-clock game benchmarks, mostly
+for solo play, find large gaps between paused and wall-
+clock execution [3, 28, 40, 47, 48], add a separate real-time
+track [26], or inject measured latency into a paused time-
+line [19], and latency similarly degrades vision-language-
+action (VLA) control [42]. Multi-agent real-time studies
+remain scarce: GPTNT pairs two bomb-defusing agents with
+asynchronous messages [29], ROAR compares centralized
+and decentralized shooter control without communication
+or thinking [41], and TickingCollabBench compares syn-
+chronized and asynchronous execution for 2–8 Minecraft
+agents [46]. None crosses decision interfaces, channel ex-
+pressiveness, and reasoning on fixed model weights across
+paused and live clocks.
+Embodied cooperation and game benchmarks. Language-
+model teams have been studied in household planning [9, 49,
+54], multi-arm manipulation [21], Minecraft [44], and orga-
+nized squads of up to nine agents [17]. Game benchmarks
+likewise evaluate single agents [27, 30], strategic reason-
+ing [45], and cooperation [1, 38, 53], with AgentWorld scal-
+ing a turn-based massively multiplayer online role-playing
+game (MMORPG) to 3–20 agents [35]. Because these bench-
+marks step in discrete turns, freeze during thinking, or issue
+high-level macros on time-insensitive tasks, inference la-
+tency goes largely unmeasured, unlike our 120 Hz Platformer
+and live 10- and 25-agent Raids on a production WoW server
+previously shown solely for solo play [2].
+Communication and coordination cost. Under restricted
+channels, shared conventions convey intent beyond literal
+tokens [5], yet language agents struggle to establish them
+zero-shot [13, 18] and typically compress messages under
+explicit communication-cost pressure [37], whereas directly
+sharing partner state outperforms predicting it in embod-
+ied tasks [39]. Effective team size also grows sublinearly
+or saturates in role-symmetric language teams [6], failures
+cluster around inter-agent misalignment [8], and large-scale
+consensus has been shown mainly on binary opinions [22]
+rather than multi-role plans under live deadlines.
+3. PingParty
+PingParty pairs two structured-state worlds at opposite ends
+of task coupling (Fig. 3A,B,F): Platformer requires team-
+mates to exchange private clues, apply simultaneous force,
+or build multi-stage support within tight physical windows,
+whereas Raid assigns complementary combat roles under
+a shared plan. We release all environments, server builds,
+prompts, and step-logged trajectories (see supplementary).
+3.1. Platformer: a tightly coupled physics world
+World. Platformer is a cooperative continuous-physics game
+advancing at 120 Hz with structured observations sampled at
+25 Hz. Each agent controls one character via 15 key-timeline
+actions: moving left or right for 120, 240, or 400 ms, jumping
+3
+
+
+(A) Problem framing
+Real-time embodied teams must deliberate, communicate, and act before the world moves on.
+Deliberation
+Communication
+Clocked execution
+Which bottleneck causes failure?
+(B) Coupling spectrum
+Platformer
+9 mechanisms · 135 levels
+• 120 Hz cooperative physics platformer, 25 Hz obs.
+• 2–4 embodied agents; rooms hide teammates
+• Relay, synchrony, and support mechanisms
+Raid
+5 bosses · Naxxramas
+• World of Warcraft raid encounters (WotLK 3.3.5a)
+• 10 or 25 embodied agents, one per character
+• Role division, shared plans, team scaling
+Tightly
+coupled
+Loosely
+coupled
+2–4 agents  ·  10 or 25 agents
+(C) Environment construction
+Platformer world
+3 mechanism groups
+Relay
+Signal
+Gem
+Weight
+Synchrony
+Crate
+On/off
+Support
+Escort
+Ferry
+Puppet
+Freeze
+135 paired levels for teams of 2–4
+• N = 2, 3, 4 × 5 paired seeds
+• odd seeds mirror the layout
+• Support: +1 stage per agent
+• Signal / on-off: same puzzle
+135 / 135 cleared
+by scripted reference replay
+no transport key  →  Fails
+load-window change  →  Fails
+same input fails every probe · cap ≤ 3
+Raid world
+production server
+• 5 bosses; WotLK 3.3.5a + ALE, playerbots
+• 10-agent and 25-agent teams; tank / heal / dps
+• BiS gear, full buffs, fixed pull spots
+• one agent per character, lockstep harness
+• one fixed shared plan & role duty per prompt
+• no in-combat chat; full logs of every step
+Roster
+10
+8 classes · 10 specs
+25
+10 classes · 19 specs
+tank
+heal
+dps
+(D) Controlled evaluation axes
+Clock
+Fixed (+0.5 / 1 s)
+Real time (1×)
+×
+Interface
+Chat
+Jev
+×
+Reasoning
+On
+Off
+Lockstep harness  ·  1 s step
+• Fixed: server pauses each step · Real time: runs at 1× (600 s cap)
+• Stale actions > 3–5 s are dropped in real time
+• 13 cmds (cast, move, attack, …); snapshots → prompts
+Same tasks, same model weights, controlled factor crossing
+(E) Reference statistics
+Reference solution time (s) by mechanism and N
+N=2
+N=3
+N=4
+0
+25
+50
+Signal
+Weight
+Gem
+Crate
+On/off
+Escort
+Ferry
+Puppet
+Freeze
+same puzzle
+same puzzle
++1 stage per agent
+Prompt per decision
+10
+25 bots
+0k
+20k
+40k
+14.0
+29.1
+Jev
+14.5
+33.1
+Chat
+(F) What can PingParty attribute?
+Timing
+bottleneck
+Did actions miss the 
+physical window?
+Crate synchrony
+Deliberation
+bottleneck
+Did reasoning help, but 
+become too slow?
+Signal clue transfer
+Communication
+bottleneck
+Could private information 
+be transferred in time?
+Raid scaling / Stale actions
+2 worlds × 3 evaluation factors × 2–25 agents
+= attributed real-time failures
+Private clues & items
+cross isolated rooms
+A1
+A2
+sync
+Shared-state action
+all-at-once or in-turn
+Figure 3. Overview and statistics of PingParty. (A) Problem framing. (B) Coupling spectrum from 2–4 Platformer agents to 10- or
+25-agent raids. (C) Nine Platformer mechanisms across 135 replay-verified levels and five AzerothCore bosses. (D) Evaluation axes on fixed
+weights. (E) Reference clear times by mechanism and N, plus Raid prompt tokens. (F) Bottleneck attribution.
+Table 2. Platformer mechanisms, grouped by the dependency
+they create. Reference time spans scripted solution times across
+five seeds and N=2–4 to verify level solvability.
+Mechanism
+Dependency between teammates
+Ref. time (s)
+Relay private clues or items cross rooms
+Signal
+Decode a door code from clues split across rooms
+4.6–5.8
+Weight
+Carry loads that fit privately observed windows
+14.6–24.8
+Gem
+Hand a gem across membranes to its sole consumer
+1.3–3.5
+Synchrony shared state acted on at once or in turn
+Crate
+Push one crate with all agents at once
+5.7–7.1
+On/off
+Cross bridges as the shared state flips in turn
+5.4–5.8
+Support one physical assist stage per agent
+Escort
+Build a human ladder, one stage per agent
+20.4–49.0
+Ferry
+Drive and shield a ferry, one crossing per agent
+15.5–39.3
+Puppet
+Take turns driving a teammate’s platform
+17.1–34.1
+Freeze
+Take turns freezing a pool for teammates
+10.7–24.8
+left, in place, or right for 240 or 400 ms, releasing keys,
+interacting, or holding the current action. Rooms partition
+visibility so each agent observes entities and clues strictly
+within its own room.
+Mechanisms. Nine mechanisms span three dependency
+groups (Tab. 2): relay transfers split clues or items across
+rooms (signal, weight, gem), synchrony requires simulta-
+neous crate pushing or turn-ordered bridge flipping (crate,
+on/off), and support chains multi-stage human ladders,
+shielded ferries, or remote platform and pool control (es-
+cort, ferry, puppet, freeze).
+Paired levels and verification. Instantiating the nine mech-
+anisms across N=2, 3, 4 agents and five seeds yields 135
+paired levels preserving local geometry and timing within
+each seed, with odd seeds mirrored (Fig. 3C). Total work-
+load stays constant across N in signal and on/off, whereas
+support mechanisms add one stage per added agent (Fig. 3E).
+In signal, the lever holder’s room contains the code table and
+manual at N=2 as a solo control, whereas teammates hold
+them in separate rooms at N=3, 4: permuting the hidden
+manual can make any lever uniquely correct while leaving
+the holder’s initial observation identical, making cross-room
+communication strictly necessary to beat chance. Scripted
+replays clear all 135 levels in 1.3–7.1 s on fast relay and
+synchrony, 14.6–24.8 s on weight, and 10.7–49.0 s on sup-
+port (Tab. 2), while removing the cooperative trigger makes
+identical inputs fail on every level. Episodes cap failed at-
+tempts at three before timeout, with signal and gem retrying
+continuously until episode timeout.
+3.2. Raid: a loosely coupled production MMO
+World. Raid runs Naxxramas encounters on a World of War-
+craft 3.3.5a AzerothCore server [4] with the playerbots [23]
+and AzerothCore Lua Engine (ALE) [12] modules under 1 s
+lockstep control. Each agent controls one character across 13
+command types: unit, ground, and item casts, attack, move,
+face, stop actions for cast, attack, or movement, and four pet
+commands. Observations list nearby units with positions,
+health, auras, and threat, plus local resources, cooldowns,
+and hazards, starting from a fixed pre-pull snapshot with
+best-in-slot gear and full raid buffs. All encounters use stan-
+dardized configurations to ensure reproducible evaluation.
+4
+
+
+1 Observation
+2 Decision interface
+3 Clocking
+4 Execution
+5 Feedback & metrics
+(a)
+Platformer
+(b)
+Raid
+Observation (own room)
+Self state
+position, velocity, keys,
+current action
+Local entities
+doors, levers, lamp panels,
+objects
+Teammate inbox
+delivered messages
+Candidate actions
+15 key-timeline labels
+Chat
+free-form output
+reasoning on / off
+{"action":"R400","say":"sign
+says fill dotted"}
+• Free-text communication
+• Action + optional message
+Jev
+non-generative
+candidate scoring
+R400
+READY
+NONE
+RED
+• Fixed vocabulary
+• No free-form text
+Clocking
+Fixed latency
+obs.
+act
+inference
+Δ
+• World paused during inference
+• Action lands after fixed delay Δ
+Real time
+obs.
+act
+inference
+• World runs at 1×
+• Action lands on arrival
+120 Hz physics engine, Δ → 0.5 s
+Execution
+Move
+Jump / key timeline
+Interact
+Talk
+Physics executes key-timeline 
+bursts until expiry or interruption
+Feedback
+Say
+agent broadcasts a message
+Teammate inbox
+message delivered to teammates
+Next decision
+triggered by message or timeout
+back to 1 Observation
+Observation (by role)
+Battlefield state
+units, positions, HP, auras,
+threat
+Self state
+spells, cooldowns, target, task
+Shared plan
+team plan + own duty
+Previous rejection
+why last command failed
+Chat
+free-form structured output
+reasoning on / off
+{"control":"routine","task":
+{"mode":"heal","target":"Naxblood"}}
+• Role-conditioned decision
+• Action + target selection
+Jev
+Non-generative
+Question chain
+Cleanse
+Naxblood
+• Fixed action selection
+• Fixed target selection
+Clocking
+Fixed latency
+obs.
+act
+inference
+• World paused during inference
+Real time
+obs.
+act
+inference
+• World runs at 1×
+• Drops actions > 3–5 s stale
+1 s decision cycle,
+stale actions may be discarded
+Execution
+Move
+Cast
+Attack
+Heal
+Taunt
+Keep / continue
+{"kind":"cast","spell_id":4987,
+"target":"1029"}
+• Commands are translated to server actions
+• illegal commands are rejected
+Feedback
+Next snapshot
+battlefield state after 1 s
+Rejected command
+returns as previous_rejection
+Next observation
+snapshot + rejection reason
+Back to 1 Observation
+Same model weights
+Trajectory metrics
+Episode clear rate
+First-pull accuracy
+Paired ablation Δ
+Boss kill rate
+Prompt tokens
+Request latency
+Action age & stale %
+Figure 4. Real-time evaluation pipeline. Across (a) Platformer and (b) Raid, each closed-loop turn traverses observation, chat or Jev
+interface, fixed-latency or 1× clock gate, world execution, and state feedback on fixed weights to log outcome, latency, and action age.
+Encounters and shared plan. Five bosses span comple-
+mentary mechanics within a 600 s limit: Anub’Rekhan tests
+impale lines and locust kiting, Loatheb enforces timed heal-
+ing windows, Gluth requires add kiting and tank swaps,
+Maexxna pairs web wraps with spider adds, and Sapphiron
+demands 3D sheltering behind ice blocks. The 10-agent
+roster spans eight classes and 10 specializations across two
+tanks, two healers, and six damage dealers, scaling to 10
+classes and 19 specializations at 25 agents (Fig. 3C). Both
+interfaces follow one shared tactical plan without live mes-
+saging to isolate combat execution: in autonomous pre-pull
+negotiation pilots with a proprietary model (GPT-6-luna),
+10 agents converged in 11 proposals, whereas 25 agents ex-
+changed 25–36 proposals over up to 3,787 calls and 199M
+input tokens at 0/8 consensus (supplementary).
+4. Real-time evaluation protocol
+Figure 4 traces each closed-loop turn from observation
+through interface and clock gate to metrics (Fig. 3D)
+across seven open-weight models serving both interfaces
+from identical weights: DeepSeek-V4-Flash (DS-V4) [10]
+and DeepSeek-V4.1-Flash-1017 (DS-V4.1) [11], GLM-5.3-
+Flash (GLM) [16, 52], Qwen3.8-Flash-Next (Q-Flash) [31,
+34] and Qwen3.8-27B (Q-27B) [33], Qwen3.5-35B-A3B (Q-
+35B) [32], and dense Gemma-4-31B-it (Gemma) [14, 15]
+under unified protocols.
+4.1. Clocks
+Under the fixed-latency clock (FL, the paused anchor), the
+simulator pauses during model inference and applies each
+action and Platformer message a constant game-time interval
+after its source observation, set to 0.5 s in Platformer and
+1 s in Raid. Under the real-time clock (RT, live), the world
+advances continuously at 1× while the model infers, holding
+a 0.999+ simulated-to-wall clock ratio in Raid and applying
+Platformer messages and actions upon arrival. We define
+action age as the elapsed game time from source observation
+to action application. In Raid, real-time decisions exceeding
+a staleness deadline are discarded, using a 3 s gate for all
+Jev cells and DS-V4 or GLM chat and a more permissive 5 s
+window for Q-Flash, Q-35B, Gemma, and 20 of 25 Q-27B
+chat runs. Encounters abort as gameplay failures once recent
+actions turn predominantly stale.
+4.2. Interfaces
+The chat interface generates a JSON object containing an
+action label and, in Platformer, a free-form message to team-
+mates, with one format retry on malformed output. The
+non-generative decision interface, Jev, poses candidate ac-
+tions and message tokens as forced-choice questions over
+a native Hypertext Transfer Protocol (HTTP) scoring end-
+point hosted in SGLang [51], executing the highest-scoring
+valid option without text decoding. In Platformer, each de-
+cision is a single forward-pass question on identical room
+observations. In Raid, the larger action space becomes a
+short question chain selecting action type followed by spell,
+target, or direction, plus a target-group step at 25 agents.
+Raid pairs each interface with its co-designed control stack
+while holding that stack strictly fixed from FL to RT: the
+compact Jev stack reads a projected observation of reachable
+spells, the nearest 26 targets, walkable server distances, and
+concise boss facts while sustaining movement until a new
+choice changes it, whereas the full-state chat stack reads the
+complete roster observation and shared plan and moves up
+5
+
+
+Table 3. Platformer leaderboard. Success (%) over 405 instances
+per open-weight cell (135 relay, 90 synchrony, 180 support), where
+r enables reasoning and other cells disable it. ‡Proprietary single-
+repeat reference (n=135). Bold: open-weight best per column.
+‘--’: not evaluated in the formal grid.
+Overall success (%)
+C-FLr by group (%)
+Model
+J-RT
+C-RT
+J-FL
+C-FLr
+C-RTr
+Relay
+Sync.
+Supp.
+DS-V4
+0.0
+0.2
+0.0
+45.4
+0.0
+83.7
+72.2
+3.3
+GLM
+0.5
+2.2
+0.7
+28.6
+3.0
+45.2
+60.0
+0.6
+Q-Flash
+1.0
+3.5
+4.2
+40.5
+0.0
+77.8
+64.4
+0.6
+Q-27B
+1.2
+0.5
+4.4
+45.7
+–
+88.1
+70.0
+1.7
+Q-35B
+0.0
+1.0
+0.0
+6.4
+–
+8.9
+15.6
+0.0
+Gemma
+0.0
+0.0
+8.9
+45.4
+–
+80.7
+83.3
+0.0
+DS-V4.1
+0.2
+0.5
+3.2
+55.6
+–
+97.0
+85.6
+9.4
+GPT-6.1 Sol‡
+–
+–
+–
+57.0
+–
+93.3
+93.3
+11.7
+to 7 yards per command. In Platformer, Jev communicates
+through a generic level-agnostic vocabulary: 14 single-token
+values in real time covering READY, WAIT, GO, DONE, HELP,
+four directions, four seat colors, and silence, expanding un-
+der fixed latency to three fields spanning six signals, five
+direction options, and five color options for 150 combina-
+tions. To isolate channel expressiveness on identical weights,
+observations, and reasoning, our Platformer channel ablation
+restricts chat messages to this fixed vocabulary.
+4.3. Reasoning settings
+Crossing interface (J=Jev, C=chat) with clock (FL, RT)
+yields four non-reasoning cells (J-RT, C-RT, J-FL, C-FL),
+with superscript r marking explicit reasoning (C-FLr, C-
+RTr). Jev runs without explicit reasoning. Chat disables
+reasoning or enables it at requested low effort on GLM, Q-
+Flash, Q-27B, and DS-V4.1 and default effort on DS-V4,
+Q-35B, and Gemma (which expose no separate low tem-
+plate tier), verified across request payloads, templates, and
+response traces (supplementary). Platformer evaluates J-RT,
+C-RT, J-FL, and C-FLr on all seven models, C-RTr on DS-
+V4, GLM, and Q-Flash, and C-FL ablations, while Raid
+evaluates the four non-reasoning cells.
+4.4. Metrics and statistics
+All benchmark models run zero-shot with prompts and pro-
+tocols fixed on prototype scenes before formal runs and zero
+tuning on scored levels or encounters. Platformer scores
+clear rate and first-pull accuracy against the 30% uniform
+baseline on signal, where resets otherwise allow trial-and-
+error clears, while Raid scores kill rate, action age, and stale-
+discard share. Each logical instance counts once, pairing
+exact levels, seeds, and repeats via two-sided exact McNemar
+tests (plus level-wise sign tests on all-zero collapses). Wipes,
+timeouts, stale aborts, and exhausted corrections count as
+failures, and the 10/12,555 DS-V4.1 chat episodes exhaust-
+ing technical retries are scored zero (supplementary).
+Table 4. Raid leaderboard (10 agents). Kills over 25 encounters
+(5 bosses × 5 repeats) with reasoning disabled. 6-model matched
+sums the six four-cell models (n=150), and All evaluated adds
+DS-V4.1 C-FL (625 encounters total). All J-RT cells and DS-V4 or
+GLM C-RT enforce a 3 s staleness gate, whereas Q-Flash, Q-35B,
+and Gemma C-RT (plus 20/25 Q-27B† runs, with 5 at 3 s, both 0%
+kills) use a looser 5 s window favoring chat.
+Real time
+Fixed latency
+Model
+J-RT
+C-RT
+J-FL
+C-FL
+DS-V4
+3/25
+9/25
+9/25
+20/25
+GLM
+11/25
+8/25
+10/25
+19/25
+Q-Flash
+0/25
+7/25
+2/25
+18/25
+Q-27B†
+6/25
+0/25
+18/25
+16/25
+Q-35B
+15/25
+1/25
+11/25
+8/25
+Gemma
+0/25
+1/25
+19/25
+17/25
+DS-V4.1
+–
+–
+–
+19/25
+6-model matched
+35/150
+26/150
+69/150
+98/150
+All evaluated
+35/150
+26/150
+69/150
+117/175
+5. Experiments
+5.1. Baselines and setup
+Across the seven open-weight models defined in Sec. 4,
+each Platformer cell runs 135 levels three times for 405
+episodes and each 10-agent Raid cell runs five bosses five
+times for 25 encounters. The main matrix totals 12,555
+Platformer episodes and 3.44M requests over 341 h across
+31 cells, paired with 665 scored Raid encounters (625 10-
+agent and 40 full-roster runs), matched Platformer ablations,
+controlled Raid request replays, and a paused proprietary
+GPT-6.1 Sol [25] solvability reference.
+5.2. Results and analysis
+At the paused anchor (Tabs. 3 and 4 and Fig. 2), five
+open-weight C-FLr models clear 40.5–55.6% of Platformer
+episodes, reaching 97.0% on relay and 85.6% on synchrony.
+DS-V4.1 at 55.6% nearly matches proprietary GPT-6.1 Sol
+at 57.0% and tops it on relay at 97.0% versus 93.3%, while
+multi-stage support stays at 9.4% and 11.7% (Fig. 5) as se-
+quential hand-offs over 11–49 s horizons concentrate clears
+at N=2. Across all seven 10-agent Raid C-FL models, teams
+win 117/175 encounters at 66.9%, clearing Gluth 33/35,
+Maexxna 32/35, Loatheb 27/35, and Anub’Rekhan 25/35,
+whereas 3D ice-block sheltering keeps Sapphiron at 0/125
+across open-weight teams against 28/28 paused GPT-6.1 Sol
+reference kills on the same bosses (supplementary).
+Finding 1: Think or react. Configurations trading multi-
+second latency for explicit reasoning build a strong paused
+anchor yet collapse under live physics (Fig. 2a). Tightly
+coupled coordination requires deliberation. Without rea-
+soning, no cell across all 14 non-reasoning live grids tops
+3.5% (Q-Flash C-RT) and paused Jev peaks at 8.9% on
+Gemma: across the eight non-signal mechanisms, live non-
+reasoning modes clear 8/5,040 episodes (0.16%) and J-FL
+6
+
+
+Relay
+Synchrony
+Support
+0
+25
+50
+75
+100
+Success (%)
+Signal Weight
+Gem
+Crate
+On/off
+Escort
+Ferry
+Puppet Freeze
+3
+8
+25
+79
+48
+80
+6
+81
+48
+3
+4
+All settings ≤ 5%
+(+1 stage / teammate)
+J-RT
+C-RT
+J-FL
+C-FL
+C-RTr
+Figure 5. Platformer success per mechanism pooled across seven
+models (n=315, or 135 for C-RTr). Reasoning paused chat (C-
+FLr, labeled C-FL in plot) solves relay and synchrony while support
+stays ≤5%, whereas live and non-reasoning modes stay near zero
+outside signal J-FL (25%, Sec. 5.2). Bars <3% omit labels.
+clears 7/2,520 (Fig. 5). Disabling reasoning on 90 matched
+paused episodes cuts DS-V4 from 57.8% to 2.2% (p<10−14)
+and GLM from 36.7% to 7.8% (p<10−5, Tab. 5), even
+as GLM’s median reply halves from 1.9 to 0.9 s. Delib-
+eration does not fit in real time. Going live across all
+405 episodes drops reasoning chat from 38.2% (464/1,215)
+to 1.0% (12/1,215), hitting 0% on DS-V4 and Q-Flash
+(p<10−49) and 3.0% on GLM (p<10−28, Tab. 5 and Figs. 2
+and 6), while Jev shifts by 0 to −9 pp: live reasoning takes
+4.5 s p50 and 19.8 s 95th-percentile (p95) latency on GLM
+and 26.2–51.0 s p50 on Q-Flash and DS-V4 versus 0.76–
+1.05 s for Jev, drifting past physical windows. Simultaneous
+execution breaks under live jitter. On crate, C-FLr clears
+81%(256/315) across 33, 39, and 45/45 runs on DS-V4,
+GLM, and Q-Flash (Fig. 5), yet all 17 live grids (including
+C-RTr) score 0/765 as multi-second delay breaks unison
+force. Prompt reflection cannot replace live deliberation.
+In gated self-reflection on live two-agent on/off over 12 train
+and 32 validation episodes on separate bridge-width variants,
+GLM learns brief callouts, early flip-order agreement, and
+state-driven action, yet 30 held-out test runs reach 10/30
+versus 7/30 (p=0.58) and ungated reflection misreads late
+rejected actions as waiting, falling to 1/15 (supplementary).
+Finding 2: Fast or expressive. Optimizing for real-time
+responsiveness via the speed levers trades away channel
+expressiveness (Fig. 2), so sub-second scoring pays off se-
+lectively where tasks require no open-ended expression. A
+fixed vocabulary breaks private-clue relay. Restricting
+paused reasoning chat to the Jev vocabulary on identical
+observations cuts signal clears from 95.6% to 57.8% on DS-
+V4 (p=1.5×10−5) and 75.6% to 4.4% on GLM (p<10−9,
+Tab. 5). At N=2 with local clues, DS-V4 first-pull accuracy
+holds at 15/15 versus 13/15, whereas at N=3, 4 with split
+clues it pulls in all 30 runs yet drops from 28/30 to 7/30
+near the 30% baseline via retries. GLM drops from 11/30
+right across 29 pulls to 0/30 across 2 pulls, noting missing
+Table 5. Matched single-factor Platformer ablations (%). Rows
+pair identical levels, seeds, and repeats while varying one factor, and
+split-clue signal (N=3, 4) scores unconditional first-pull accuracy.
+Single-factor intervention
+Model
+Control
+Ablated
+∆
+Pairs
+Clock: fixed latency to real time (reasoning chat, all mechanisms)
+DS-V4
+45.4
+0.0 −45.4
+405
+Q-Flash
+40.5
+0.0 −40.5
+405
+GLM
+28.6
+3.0 −25.7
+405
+Reasoning: on to off (fixed latency, free-text chat)
+DS-V4
+57.8
+2.2 −55.6
+90
+GLM
+36.7
+7.8 −28.9
+90
+Channel: free text to fixed vocabulary (fixed latency, reasoning, signal)
+Episode clear
+DS-V4
+95.6
+57.8 −37.8
+45
+Episode clear
+GLM
+75.6
+4.4 −71.1
+45
+First pull (N=3, 4)
+DS-V4
+93.3
+23.3 −70.0
+30
+First pull (N=3, 4)
+GLM
+36.7
+0.0 −36.7
+30
+attributes in thoughts without a token to request them and
+spending 92–97% of interacts resetting versus 19–33% in
+free text. Non-reasoning fast modes stay near chance on
+split clues. Step-level lever audits across five C-FLr grids
+(150 split-clue runs, alongside terminal-logged DS-V4.1 at
+29/30 clears and Q-35B at 0/30) and six fast grids (180 runs)
+confirm this boundary: five-model C-FLr lands 98/150 right
+first pulls (65.3%, or 98/147 committed, p<10−19 vs. 30%).
+Although J-FL clears 25% of signal at 80/315 (Fig. 5), split-
+clue first pulls hit 22/180 unconditional and 22/63 committed
+(34.9%, p=0.24) via N=2 solo decoding and retries, while
+J-RT scores 0/180 across 8 pulls and C-RT guesses 11/36
+with 144/180 unpulled. Seat-aligned reconstruction of all
+289 submissions across 135 J-FL runs on Gemma, Q-Flash,
+and Q-27B confirms fixed tokens never convey complete
+decodable clues across rooms (supplementary). Instead, GO
+forms 76–79% of Jev tokens, and muting Jev messages cuts
+Q-Flash J-FL clears from 14/45 to 0/45 (p=1.2×10−4) and
+Q-27B split-clue pulls to 0/30 while Gemma keeps guessing
+at 20/45: fixed tokens coordinate when to commit rather than
+which lever to pull. Under pre-assigned raid roles, the
+compact Jev control stack withstands real time. Whereas
+Platformer isolates vocabulary on identical inputs, Raid com-
+pares the compact Jev control stack against full-state chat
+while holding each stack strictly fixed from FL to RT. Within
+each stack, full-state chat leads when paused at 98/150 ver-
+sus 69/150 kills (65.3% vs. 46.0%) yet drops 48.0 pp live to
+26/150 (17.3%) despite the looser 5 s window on 95/150 runs,
+whereas the compact Jev stack drops 22.7 pp to overtake chat
+at 35/150 kills (23.3%, Tab. 4 and Fig. 6). Across the 12 ten-
+agent cells grouped by live p50 action age (Fig. 2b), mean
+kill-rate loss climbs from 8.0 pp across five cells around 1–
+2 s to 51.2 pp across five cells at 2–3.5 s (including 1-GPU
+Gemma Jev at 2.95 s) and 64.0 pp past 3.5 s on Q-27B and
+Gemma chat. Controlled single-factor GLM replays (supple-
+mentary) show stack co-design rather than endpoint speed
+alone drives this resilience: on identical flushed-cache single
+questions, Jev matches non-reasoning chat at 0.59 versus
+7
+
+
+DS
+chatr
+DS
+Jev
+GLM
+chatr
+GLM
+Jev
+Q-Fl.
+chatr
+Q-Fl.
+Jev
+Q-27B
+Jev
+Q-35B
+Jev
+Gemma
+Jev
+0
+20
+40
+Success (%)
+−45
+0
+−26
+0
+−40
+−3
+−3
+0
+−9
+Platformer
+DS
+chat
+DS
+Jev
+GLM
+chat
+GLM
+Jev
+Q-Fl.
+chat
+Q-Fl.
+Jev
+Q-27B
+chat
+Q-27B
+Jev
+Q-35B
+chat
+Q-35B
+Jev
+Gemma
+chat
+Gemma
+Jev
+0
+25
+50
+75
+Kill rate (%)
+−44
+−24
+−44
++4
+−44
+−8
+−64
+−48
+−28
++16
+−64
+−76
+Raid (10 agents)
+fixed latency
+real time
+chat
+Jev
+Figure 6. Per-model real-time cost across the six four-cell models
+(Tabs. 3 and 4). Platformer C-FLr→C-RTr loses nearly all clears
+while J-FL starts near zero. In 10-agent Raid, chat drops 28–64 pp
+on every model, whereas Jev halves DS-V4’s loss (DS in plot),
+gains on Q-35B and GLM, holds 6/25 on Q-27B vs. 0/25 chat, and
+drops sharply on Q-27B and 1-GPU Gemma.
+0.64 s at 10 agents and 0.67 versus 0.73 s at 25 agents while
+avoiding format retries, and scaling options from 2 to 26
+stays flat at 1.70–1.72 s whereas chaining 1 to 3 questions
+rises from 0.63 to 0.89 to 1.16 s via incremental prefill. In
+closed-loop 10-agent Anub’Rekhan, Jev’s projected state
+trims first-question prompts by 24–27% to 11.4–11.7k to-
+kens versus 14.2–14.8k for chat (supplementary), key-value
+(KV) prefix reuse answers follow-ups in 0.27–0.38 s, zero
+JSON decoding saves chat’s 36–49 output tokens per step
+(with zero reasoning tokens across all 60,377 Raid chat logs),
+and sustained kiting avoids halting every 7 yards, cutting
+stale discards from 17–26% to 1–2% (Tab. 6). Live Jev thus
+tops chat on Q-35B (15/25 vs. 1/25), GLM (11/25 vs. 8/25),
+and Q-27B (6/25 vs. 0/25), while DS-V4 and Q-Flash chat
+retain 9/25 and 7/25 from higher anchors.
+Finding 3: Team size hurts differently across coupling
+regimes. Scaling the squad taxes coordination even at the
+paused anchor in tightly coupled puzzles and drives loosely
+coupled raids past the 3 s live gate (Fig. 2b). Platformer:
+coordination overhead grows with team size. Across the
+seven C-FLr grids, clears decline from 48% to 37% to 30%
+across N=2, 3, 4 even at constant workload over 105 runs
+per size, from 85.7% to 80.0% to 71.4% on signal and 66.7%
+to 47.6% to 28.6% on on/off, while live Jev clears 12/945
+at N=2 and 0/1,890 at N=3, 4. Raid: roster scaling acts
+through concurrent serving latency. Scaling Anub’Rekhan
+to 25 agents at five seats per replica expands prompts to 19.3–
+36.3k tokens (Fig. 3E, Tab. 6). Paused teams win 13 of 20
+runs, including 13/15 across the three boss-solving cells in
+Table 6. Raid scaling from 10 to 25 agents on Anub’Rekhan.
+Kills over five runs, p50 prompt tokens (summing Jev chains pre-
+cache), p50 per-request HTTP latency (vs. 4.1–5.2 s chain age on
+C-RT and GLM J-RT in Fig. 2b), and live stale-discard share at five
+agent seats per serving replica.
+Model
+Cell
+Kills
+Tokens
+Latency (s)
+Stale (%)
+10 / 25
+10 / 25
+10 / 25
+10 / 25
+DS-V4
+C-FL
+5/5 / 4/5
+14.5k / 36.3k
+8.4 / 5.3
+–
+J-FL
+1/5 / 0/5
+13.3k / 25.0k
+1.0 / 1.7
+–
+C-RT
+1/5 / 0/5
+14.8k / 23.1k
+1.4 / 3.0
+17 / 74
+J-RT
+0/5 / 0/5
+12.6k / 24.1k
+1.0 / 1.1
+1 / 19
+GLM
+C-FL
+5/5 / 5/5
+14.4k / 32.9k
+4.1 / 6.5
+–
+J-FL
+0/5 / 4/5
+19.2k / 32.1k
+1.2 / 3.1
+–
+C-RT
+1/5 / 0/5
+14.2k / 19.3k
+2.0 / 3.3
+26 / 79
+J-RT
+1/5 / 0/5
+16.4k / 29.5k
+0.8 / 2.0
+2 / 93
+Fig. 2b (9/10 C-FL and 4/5 GLM J-FL via roster redundancy,
+vs. 0/5 DS-V4 J-FL), whereas live teams win 0 of 20 as stale
+discards hit 74–79% in chat and 93% in GLM Jev while
+DS-V4 J-RT wipes at 19% stale. Controlled GLM replays
+trace this surge to prompt length times concurrency: 25
+concurrent cold 29–36k requests on one endpoint lift p50
+latency from 2.4 s solo to 31.6 s (5.5 s prefix-cached). At 10
+agents, prefix caching keeps 0% of chains past 3 s versus
+58% cold, matching the 2.4% formal stale rate, whereas a
+live 25-agent frame across five replicas takes 6.1 s per chain
+with all 25 past 3 s via 1.4 s p95 queueing and 1.0 s p50 / 1.8 s
+p95 uncached prefill past the 1.3k header, versus 1.6–2.2 s
+on static frames (supplementary).
+6. Conclusion and discussion
+Together, our three findings explain why no single-channel
+mode is both responsive and capable in tightly coupled Plat-
+former (Fig. 2a), whereas compact Raid scoring sustains live
+play within the staleness deadline under pre-assigned roles
+(Fig. 2b): explicit reasoning anchors paused planning and
+clue synthesis yet collapses under live physics, speed levers
+meet raid deadlines by trading away open-ended expression,
+and squad scaling taxes paused puzzles while pushing 25-
+agent raid serving past the staleness gate.
+Dual-channel architectures and serving co-design. Be-
+cause prompt self-reflection cannot close this structural gap
+(Sec. 5.2), uniting sub-second control with open-ended coor-
+dination calls for dual-channel embodied teams akin to dual-
+system robot policies [7, 24, 36] and hierarchical real-time
+language agents [20, 43, 50]: a clock-synchronized scoring
+controller running continuously over compact role-scoped
+observations paired with an event-triggered asynchronous
+planner exchanging private clues, role reassignments, and
+multi-stage hand-off targets without blocking physical actu-
+ation. Scaling such squads from small puzzles to 25-agent
+raids also requires co-designing prompt layout with multi-
+agent serving and prefix-aware KV reuse: GLM’s hybrid
+linear-attention cache reuses whole prefill chunks and triples
+8
+
+
+20k-token second-question latency from 0.28 to 0.88 s as
+chunk size grows from 8k to 32k, whereas full-attention
+Gemma holds at 0.19–0.39 s across identical prefix lengths.
+Outlook. Because both released engines render synchro-
+nized RGB gameplay (Fig. 1) and replay logged action-aged
+state trajectories into synchronized pixel video offline, Ping-
+Party directly bridges structured multi-agent timing attribu-
+tion with end-to-end VLA latency benchmarks [24, 36, 42,
+47] and learned dual-channel controllers across both cou-
+pling regimes. Releasing all environments, deterministic
+server snapshots, and 13,200 step-logged episodes provides
+a reproducible foundation for co-designing multi-agent rea-
+soning, communication, and serving under wall-clock con-
+straints. These resources support studies of team size and
+coupling in real-time coordination. Pausing the world hides
+the physical price of thinking and speaking, and embodied
+agent teams must ultimately coordinate on a live clock.
+9
+
+
+LLM Usage Statement
+LLMs as research subjects.
+Only open-weight LLMs
+are evaluated in the main matrix.
+Proprietary models
+(GPT-6.1 Sol, GPT-6-luna, Claude Opus 5.5, among others)
+appear only in the Platformer solvability reference and in
+historical Raid pilots, including the pre-pull negotiation
+pilot (Sec. 3.2, supplementary); these results are reported
+separately and never pooled into open-weight totals. LLMs
+as research aids. We used Claude (Anthropic, through
+Claude Code), Gemini-4-carbon (Google), and GPT-6.1
+Sol and GPT-6-astra (OpenAI, through Codex).
+Code:
+these assistants wrote and debugged part of the benchmark
+harness and analysis scripts to author specifications;
+the authors reviewed the changes and tested them in
+end-to-end runs.
+Figures:
+these assistants generated
+layout drafts and drawing scripts for figures, which the
+authors revised, and all plotted values are computed from
+released logs. Related work: the assistants searched for
+candidate papers and checked citation metadata; the authors
+read each cited work and decided what to cite. Text: the
+assistants polished prose and produced reviewer-style
+critiques of drafts that the authors used for revision. The
+authors verified all designs, numbers, and claims against
+released logs and take full responsibility for this paper.
+References
+[1] Kale ab Abebe Tessera, Andras Szecsenyi, Cameron Barker,
+Alexander Rutherford, Davide Paglieri, Aidan Scannell,
+Henry Gouk, Elliot J. Crowley, Tim Rockt¨aschel, and Amos
+Storkey. Benchmarking Open-Ended Multi-Agent Coordina-
+tion in Language Agents. arXiv preprint arXiv:2606.08340,
+2026. 3
+[2] agent-wow. GPT-6 Astra Plays World of Warcraft for the
+First Time with agent-wow.
+https://agent-wow.
+sh/gpt-6-astra-plays-world-of-warcraft-
+for-the-first-time-with-agent-wow/, 2026.
+Blog post, Oct. 2, 2026. 2, 3
+[3] Pranjal Aggarwal and Sean Welleck. Gym-Anything-RT: Scal-
+ing Real-Time Environments for Vision-Language Agents.
+arXiv preprint arXiv:2610.37567, 2026. 1, 3
+[4] AzerothCore Contributors. AzerothCore: Complete Open
+Source and Modular Solution for MMO.
+https :
+/ / github . com / azerothcore / azerothcore -
+wotlk, 2026. 2, 4
+[5] Nolan Bard, Jakob N. Foerster, Sarath Chandar, Neil Burch,
+Marc Lanctot, H. Francis Song, Emilio Parisotto, Vincent
+Dumoulin, Subhodeep Moitra, Edward Hughes, Iain Dunning,
+Shibl Mourad, Hugo Larochelle, Marc G. Bellemare, and
+Michael Bowling. The Hanabi Challenge: A New Frontier
+for AI Research. Artificial Intelligence, 280:103216, 2020. 1,
+3
+[6] Blaˇz Bertalaniˇc and Carolina Fortuna. The Ringelmann Effect
+in Multi-Agent LLM Systems: A Scaling Law for Effective
+Team Size. arXiv preprint arXiv:2606.02646, 2026. 3
+[7] Kevin Black, Manuel Y. Galliker, and Sergey Levine. Real-
+Time Execution of Action Chunking Flow Policies.
+In
+NeurIPS, pages 37596–37620, 2025. 1, 3, 8
+[8] Mert Cemri, Melissa Z. Pan, Shuyi Yang, Lakshya A.
+Agrawal, Bhavya Chopra, Rishabh Tiwari, Kurt Keutzer,
+Aditya Parameswaran, Dan Klein, Kannan Ramchandran,
+Matei Zaharia, Joseph E. Gonzalez, and Ion Stoica. Why
+Do Multi-Agent LLM Systems Fail?
+In NeurIPS, pages
+135676–135729, 2025. 3
+[9] Matthew Chang, Gunjan Chhablani, Alexander Clegg,
+Mikael Dallaire Cote, Ruta Desai, Michal Hlavac, Vladimir
+Karashchuk, Jacob Krantz, Roozbeh Mottaghi, Priyam
+Parashar, Siddharth Patki, Ishita Prasad, Xavier Puig, Akshara
+Rai, Ram Ramrakhya, Daniel Tran, Joanne Truong, John M.
+Turner, Eric Undersander, and Tsung-Yen Yang. PARTNR: A
+Benchmark for Planning and Reasoning in Embodied Multi-
+agent Tasks. In ICLR, 2025. 1, 2, 3
+[10] DeepSeek-AI.
+DeepSeek-V4:
+Towards Highly Effi-
+cient Million-Token Context Intelligence.
+arXiv preprint
+arXiv:2606.19348, 2026. 5
+[11] DeepSeek-AI. DeepSeek-V4.1-Flash: Pushing the Limits of
+KV Cache Compression. arXiv preprint arXiv:2609.19969,
+2026. 5
+[12] Eluna and AzerothCore Contributors. mod-ale: Eluna Lua En-
+gine Module for AzerothCore. https://github.com/
+azerothcore/mod-eluna, 2026. 4
+[13] Makoto Fukushima, Hua-Dong Xiong, and Ehsan Moradi
+Pari. The Convention Gap: Beyond Literal Content in Human-
+AI Cooperation. arXiv preprint arXiv:2609.11489, 2026. 3
+[14] Gemma Team.
+Gemma 4 Model Card.
+https :
+//huggingface.co/google/gemma-4-31B-it,
+2026. 5
+[15] Gemma Team. Gemma 4 Technical Report. arXiv preprint
+arXiv:2607.02770, 2026. 5
+[16] GLM-5-Team. GLM-5: from Vibe Coding to Agentic Engi-
+neering. arXiv preprint arXiv:2602.15763, 2026. 5
+[17] Xudong Guo, Kaixuan Huang, Jiale Liu, Wenhui Fan, Natalia
+V´elez, Qingyun Wu, Huazheng Wang, Thomas L. Griffiths,
+and Mengdi Wang. Embodied LLM Agents Learn to Coop-
+erate in Organized Teams. IEEE Transactions on Computa-
+tional Social Systems, 13(2):2514–2530, 2026. 3
+[18] Adrian Hayler, Shashank Reddy Chirra, Andrei Lupu, Jo-
+hannes Forkel, Bidipta Sarkar, Siheng Feng, and Jakob Fo-
+erster.
+Zero-Shot Coordination among LLM Agents.
+In
+NeurIPS, 2026. 3
+[19] Mingxian Lin, Shengju Qian, Yuqi Liu, Yi-Hua Huang, Yiyu
+Wang, Wei Huang, Yitang Li, Fan Zhang, Zeyu Hu, Lingting
+Zhu, Xin Wang, and Xiaojuan Qi. OmniGameArena: A Uni-
+fied UE5 Benchmark for VLM Game Agents with Improve-
+ment Dynamics. arXiv preprint arXiv:2606.09826, 2026. 1,
+3
+[20] Jijia Liu, Chao Yu, Jiaxuan Gao, Yuqing Xie, Qingmin Liao,
+Yi Wu, and Yu Wang. LLM-Powered Hierarchical Language
+Agent for Real-time Human-AI Coordination. In AAMAS,
+pages 1219–1228, 2024. 8
+[21] Zhao Mandi, Shreeya Jain, and Shuran Song. RoCo: Dialectic
+Multi-Robot Collaboration with Large Language Models. In
+ICRA, pages 286–299, 2024. 1, 3
+10
+
+
+[22] Giordano De Marzo, Claudio Castellano, and David Garcia.
+AI agents can coordinate via majority-following beyond hu-
+man scale. Science Advances, 12(33):eaea6091, 2026. 3
+[23] mod-playerbots Contributors.
+mod-playerbots: Azeroth-
+Core Playerbots Module. https://github.com/mod-
+playerbots/mod-playerbots, 2026. 4
+[24] NVIDIA, Johan Bjorck, Fernando Casta˜neda, Nikita Cher-
+niadev, Xingye Da, Runyu Ding, Linxi “Jim” Fan, Yu Fang,
+Dieter Fox, Fengyuan Hu, Spencer Huang, Joel Jang, Zhenyu
+Jiang, Jan Kautz, Kaushil Kundalia, Lawrence Lao, Zhiqi
+Li, Zongyu Lin, Kevin Lin, Guilin Liu, Edith Llontop, Loic
+Magne, Ajay Mandlekar, Avnish Narayan, Soroush Nasiriany,
+Scott Reed, You Liang Tan, Guanzhi Wang, Zu Wang, Jing
+Wang, Qi Wang, Jiannan Xiang, Yuqi Xie, Yinzhen Xu, Zhen-
+jia Xu, Seonghyeon Ye, Zhiding Yu, Ao Zhang, Hao Zhang,
+Yizhou Zhao, Ruijie Zheng, and Yuke Zhu. GR00T N1: An
+Open Foundation Model for Generalist Humanoid Robots.
+arXiv preprint arXiv:2503.14734, 2025. 1, 3, 8, 9
+[25] OpenAI. GPT-6.1 Sol Model Documentation. https://
+platform.openai.com/docs/models, 2026. 6
+[26] Mingyu Ouyang, Siyuan Hu, Kevin Qinghong Lin, Hwee Tou
+Ng, and Mike Zheng Shou. GameWorld: Towards Standard-
+ized and Verifiable Evaluation of Multimodal Game Agents.
+In ECCV, pages 41–59, 2026. 1, 3
+[27] Davide Paglieri, Bartłomiej Cupiał, Samuel Coward, Ulyana
+Piterbarg, Maciej Wolczyk, Akbir Khan, Eduardo Pignatelli,
+Łukasz Kuci´nski, Lerrel Pinto, Rob Fergus, Jakob Nicolaus
+Foerster, Jack Parker-Holder, and Tim Rockt¨aschel. BAL-
+ROG: Benchmarking Agentic LLM and VLM Reasoning On
+Games. In ICLR, 2025. 1, 2, 3
+[28] Ningxin Pan, Hanyu Li, Yeqing Shen, Ning Ding, Yehui
+Tang, and Wentao Zhang. The World Won’t Wait: Evaluating
+and Teaching Agents Under a Live Clock. arXiv preprint
+arXiv:2610.20665, 2026. 1, 2, 3
+[29] Amit Parekh, Sabrina McCallum, Kareem Al-Hasan, Malv-
+ina Nikandrou, Alessandro Suglia, and Ioannis Konstas.
+GPTNT: Benchmarking Real-Time Collaboration Between
+Multimodal Agents on Keep Talking And Nobody Ex-
+plodes. Transactions on Machine Learning Research, 2026.
+arXiv:2606.28514, https://arxiv.org/abs/2606.
+28514. 1, 2, 3
+[30] Dongmin Park, Minkyu Kim, Beongjun Choi, Junhyuck Kim,
+Keon Lee, Jonghyun Lee, Inkyu Park, Byeong-Uk Lee, Jaey-
+oung Hwang, Jaewoo Ahn, Ameya S. Mahabaleshwarkar, Bi-
+lal Kartal, Pritam Biswas, Yoshi Suhara, Kangwook Lee, and
+Jaewoong Cho. Orak: A Foundational Benchmark for Train-
+ing and Evaluating LLM Agents on Diverse Video Games. In
+ICLR, 2026. 1, 3
+[31] Zihan Qiu, Zekun Wang, Xiao Li, Yanpeng Li, Yang Xu,
+Yixuan Wang, Huaqing Zhang, Rui Men, Bochao Mao, Chen-
+gruidong Zhang, Fan Zhou, Hao Luo, Haofeng Huang, Hao-
+ran Lian, Haoyan Huang, Hongqing Chen, Jianwei Zhang,
+Jing Xu, Junjie Wang, Langshi Chen, Liangyu Wang, Lin-
+lang Jiang, Man Yuan, Minmin Sun, Peng Jin, Siqi Zhang,
+Siyu Wang, Xingzhang Ren, Yakai Wang, Yi Zhang, Yiming
+Dong, Yizhong Cao, Yubo Ma, Yunfei Mao, Bo Zheng, and
+Dayiheng Liu. On the Design of Qwen3.8-Next Architecture:
+Evaluation, Efficiency, and Training Stability. arXiv preprint
+arXiv:2608.30320, 2026. 5
+[32] Qwen Team. Qwen3.5-35B-A3B Model Card. https://
+huggingface.co/Qwen/Qwen3.5-35B-A3B, 2026.
+5
+[33] Qwen Team.
+Qwen3.8-27B Model Card.
+https://
+huggingface.co/Qwen/Qwen3.8-27B, 2026. 5
+[34] Qwen Team. Qwen3.8-Flash-Next Model Card. https://
+huggingface.co/Qwen/Qwen3.8-Flash-Next,
+2026. 5
+[35] Raphael Shu, Yusen Zhang, Jeffrey (Young Min) Cho, Jin Mo
+Yang, Yuan Yuan, Wenliang Zheng, Sharath Chandra Gun-
+tuku, Lyle Ungar, Zhou Yu, and Rui Zhang. AgentWorld:
+Benchmarking Long-Horizon Collaboration of Multi-agent
+LLMs. In COLM, 2026. 1, 2, 3
+[36] Mustafa Shukor, Dana Aubakirova, Francesco Capuano,
+Pepijn Kooijmans, Steven Palma, Adil Zouitine, Michel Ar-
+actingi, Caroline Pascal, Martino Russi, Andr´es Marafioti, Si-
+mon Alibert, Matthieu Cord, Thomas Wolf, and R´emi Cad`ene.
+SmolVLA: A Vision-Language-Action Model for Affordable
+and Efficient Robotics. arXiv preprint arXiv:2506.01844,
+2025. 1, 3, 8, 9
+[37] Elias Stengel-Eskin, Newton Sander, Carlos Bonetti, Sasha
+Boguraev, James Bowler, Hale Sirin, and Simon Kirby. Glos-
+soGen: Emergent Language in Complex Multi-Agent LLM
+Interactions. arXiv preprint arXiv:2609.01491, 2026. 3
+[38] Haochen Sun, Shuwen Zhang, Lujie Niu, Lei Ren, Hao Xu,
+Hao Fu, Fangkun Zhao, Caixia Yuan, and Xiaojie Wang.
+Collab-Overcooked: Benchmarking and Evaluating Large
+Language Models as Collaborative Agents. In EMNLP, pages
+4922–4951, 2025. 1, 2, 3
+[39] Adri´an Szlatincs´an, Filippo Ziliotto, Bruno Lepri, Luciano
+Serafini, Massimiliano Luca, and Tommaso Campari. Ob-
+serve, Share, or Predict? Disentangling Partner Informa-
+tion in Embodied Multi-Agent Collaboration. arXiv preprint
+arXiv:2610.16895, 2026. 1, 3
+[40] Jingyu Tang, Xu Yang, Zhehao Zhang, Zheng Wang, Qi
+Cheng, Haozhe Zhao, Manling Li, Wenxuan Li, Xide Xia, and
+Jiaxin Pei. Realtime-Bench: Can Frontier Models Solve Real-
+time Interactive Problems? arXiv preprint arXiv:2610.22155,
+2026. 1, 3
+[41] Dawei Wang, Di Zhao, Jianran Yu, Chengming Zhou,
+Marci Chi Ma, Xiaoyang Liu, Beining Zhang, Shuliang Chu,
+Yun Sing Koh, Gary Ushaw, and Richard Davison. ROAR:
+Benchmarking LMM Agents under Real-Time Constraints in
+Multiplayer Action-Shooter Games. In NeurIPS, 2026. 1, 2,
+3
+[42] Qi Wen, Borui Xu, Hussein Amro, Hongshi Tan, Hanmin Lin,
+Chaoyi Ruan, Shanghao Liu, Gang Yang, Yuejiang Liu, Jiafei
+Duan, Bingsheng He, Jason Clemons, Christos Kozyrakis,
+and Wenqi Jiang.
+VLALagBench: Understanding When
+and Why VLA Inference Latency Matters. arXiv preprint
+arXiv:2611.03103, 2026. 1, 2, 3, 9
+[43] Yule Wen, Yixin Ye, Yanzhe Zhang, Diyi Yang, and Hao Zhu.
+Real-Time Reasoning Agents in Evolving Environments. In
+ICLR, 2026. 3, 8
+[44] Isadora White, Kolby Nottingham, Ayush Maniar, Max Robin-
+son, Hansen Lillemark, Mehul Maheshwari, Lianhui Qin, and
+11
+
+
+Prithviraj Ammanabrolu. Collaborating Action by Action:
+A Multi-agent LLM Framework for Embodied Reasoning.
+arXiv preprint arXiv:2504.17950, 2025. 3
+[45] Zelai Xu, Zhexuan Xu, Xiangmin Yi, Huining Yuan, Mo
+Guang, Kaiwen Long, Xinlei Chen, Yi Wu, Chao Yu, and Yu
+Wang. VS-Bench: Evaluating VLMs for Strategic Abilities
+in Multi-Agent Environments. In CVPR, pages 21561–21572,
+2026. 1, 3
+[46] Juheon Yi, Jinglu Wang, Xiaoyi Zhang, and Yan Lu. Multi-
+agent Framework for Time-Sensitive Complementary Collab-
+oration in Minecraft. arXiv preprint arXiv:2606.15684, 2026.
+1, 2, 3
+[47] Zhaojian Yu.
+LOLPlay:
+Benchmarking Real-Time Vi-
+sual Agents in League of Legends.
+arXiv preprint
+arXiv:2611.03685, 2026. 1, 2, 3, 9
+[48] Alex L. Zhang, Thomas L. Griffiths, Karthik R. Narasimhan,
+and Ofir Press. VideoGameBench: Can Vision-Language
+Models complete popular video games?
+arXiv preprint
+arXiv:2505.18134, 2025. 1, 3
+[49] Hongxin Zhang, Weihua Du, Jiaming Shan, Qinhong Zhou,
+Yilun Du, Joshua B. Tenenbaum, Tianmin Shu, and Chuang
+Gan. Building Cooperative Embodied Agents Modularly with
+Large Language Models. In ICLR, 2024. 1, 2, 3
+[50] Shao Zhang, Xihuai Wang, Wenhao Zhang, Chaoran Li, Junru
+Song, Tingyu Li, Lin Qiu, Xuezhi Cao, Xunliang Cai, Wen
+Yao, Weinan Zhang, Xinbing Wang, and Ying Wen. Leverag-
+ing Dual Process Theory in Language Agent Framework for
+Real-time Simultaneous Human-AI Collaboration. In ACL,
+pages 4081–4108, 2025. 3, 8
+[51] Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue Sun,
+Jeff Huang, Cody Hao Yu, Shiyi Cao, Christos Kozyrakis, Ion
+Stoica, Joseph E. Gonzalez, Clark Barrett, and Ying Sheng.
+SGLang: Efficient Execution of Structured Language Model
+Programs. In NeurIPS, pages 62557–62583, 2024. 5
+[52] Zhipu AI.
+GLM-5.3-Flash Model Card.
+https://
+huggingface . co / zai - org / GLM - 5 . 3 - Flash,
+2026. 5
+[53] Kunlun Zhu, Hongyi Du, Zhaochen Hong, Xiaocheng Yang,
+Shuyi Guo, Zhe Wang, Zhenhailong Wang, Cheng Qian, Xian-
+gru Tang, Heng Ji, and Jiaxuan You. MultiAgentBench: Eval-
+uating the Collaboration and Competition of LLM Agents. In
+ACL, pages 8580–8622, 2025. 3
+[54] Lizheng Zu, Lin Lin, Song Fu, Na Zhao, and Pan Zhou.
+Collaborative Tree Search for Enhancing Embodied Multi-
+Agent Collaboration. In CVPR, pages 29513–29522, 2025. 1,
+3
+12
+
+
+PingParty: Real-Time Coordination of Embodied Agent Teams
+Supplementary Material
+Accompanying videos. The accompanying anc/videos/ directory provides synchronized RGB gameplay demon-
+strations across both PingParty worlds:
+a nine-mechanism compilation and individual mechanism clips in Plat-
+former (anc/videos/platformer/), alongside 10- and 25-agent Raid encounter completions on Maexxna,
+Gluth,
+and Anub’Rekhan (anc/videos/wow/).
+Open anc/videos/index.html for browser playback;
+anc/videos/README.md lists clip descriptions and chapter timestamps.
+This document details the two benchmark worlds (Sec. S1), the decision interfaces and prompt structure (Sec. S2), the evaluated
+models and reasoning verification (Sec. S3), control-stack and serving latency attribution (Sec. S4), complete evaluation
+results (Sec. S5), the split-clue signal audit (Sec. S6), gated self-reflection (Sec. S7), the pre-pull negotiation pilot (Sec. S8),
+proprietary solvability references (Sec. S9), the scoring protocol (Sec. S10), and release licensing (Sec. S11). Complete
+rendered prompts and shared tactical plans accompany this document in anc/prompts/ and anc/plans/.
+S1. Benchmark details
+Table S1 summarizes the setup and evaluation scale of PingParty, spanning 12,555 Platformer episodes across 31 model-
+condition grids and 665 scored Raid encounters (625 10-agent encounters across the six four-cell models plus DS-V4.1 C-FL,
+paired with 40 full-roster 25-agent encounters).
+Platformer (tightly coupled, 120 Hz physics)
+Mechanisms (relay / synchrony / support)
+9 (3 / 2 / 4)
+Team sizes
+N=2, 3, 4
+Paired levels (mechanism × N × 5 seeds)
+135
+Episodes per cell (135 levels × 3 repeats)
+405
+Scored open-weight model-condition grids
+31
+Scored Platformer episodes
+12,555
+Closed-loop decision requests
+3.44M
+Simulated gameplay duration
+341 h
+Raid (loosely coupled, 1 s lockstep MMO)
+Naxxramas bosses
+5
+Squad sizes
+10, 25
+Classes / specializations (10 / 25 agents)
+8 / 10, 10 / 19
+Structured command types
+13
+Scored 10-agent encounters
+625
+Scored 25-agent encounters
+40
+Total scored Raid encounters
+665
+Table S1. Summary of benchmark scale and evaluation coverage in PingParty. Open-weight counts span the 31 formal Platformer
+grids (12,555 episodes) and 665 Raid encounters (13,220 scored episodes total); proprietary solvability references are reported separately
+(Sec. S9).
+Platformer. Physics advances at 120 Hz while each agent receives a structured room-scoped snapshot at 25 Hz containing its
+own state, visible teammates, local entities, hazards, and room-local clues. Each agent selects among 15 key-timeline actions
+(move left or right for 120, 240, or 400 ms; jump left, in place, or right for 240 or 400 ms; release; interact; or hold the current
+action). Table S2 details the cooperative task and scripted reference clear time across N=2, 3, 4 for all nine mechanisms;
+deterministic input replay clears all 135 levels in fresh worlds while failing every level when the cooperative trigger is removed.
+13
+
+
+Mechanism
+Cooperative task
+N=2
+N=3
+N=4
+Relay: private clues or items cross isolated rooms
+Signal
+Decode a door lever from attributes, table, and manual
+split across rooms
+4.59–5.84
+4.59–5.84
+4.59–5.84
+Weight
+Carry loads matching privately observed counterweight
+windows (6→5→6..7)
+14.64–15.27
+15.82–16.45
+23.71–24.75
+Gem
+Hand a gem across one-way room membranes (N−1
+relays) to its consumer
+1.27–1.42
+2.17–2.43
+3.07–3.45
+Synchrony: shared physical state acted on simultaneously or in turn
+Crate
+Push one heavy shielded crate with all N teammates
+applying force together
+5.67–5.77
+5.79–6.30
+6.42–7.06
+On/off
+Cross paired red/blue bridges as teammates flip shared
+state R→B→R in turn
+5.43–5.76
+5.43–5.76
+5.43–5.76
+Support: one physical assistance stage per added teammate
+Escort
+N-stage human ladder to high ledges; each agent sup-
+ports and climbs in turn
+20.40–24.33
+30.95–36.85
+41.15–49.02
+Ferry
+N crossings on a hazard ferry; teammates alternate
+driving and projectile shielding
+15.45–17.63
+25.75–29.02
+34.88–39.29
+Puppet
+N control-ring stages; teammates alternate driving a
+partner’s moving platform
+17.07–20.09
+25.07–26.09
+33.07–34.09
+Freeze
+N control-ring stages; teammates alternate freezing a
+hazard pool for crossings
+10.68–12.68
+15.72–18.72
+20.75–24.75
+Table S2. Platformer mechanisms grouped by inter-agent dependency and scripted reference clear times (s, range across five paired seeds).
+Deterministic replay clears 135/135 levels.
+Signal mechanism and necessity of cross-room communication. In signal, the safe door lever is redrawn every 8 game
+seconds, and one teammate’s sign lights during the first second of each cycle. The door holder observes one symbol attribute
+and the 12-lamp panel. At N=2, both the symbol-to-lamp code table and the step-offset manual reside in the holder’s own
+room as a local-lookup control; at N=3, both reside in a teammate’s room; and at N=4, they are partitioned across two
+separate teammates’ rooms. Two wrong lever pulls fail an attempt, resetting the segment and redrawing the code. At N=3, 4,
+permuting the hidden manual entries can make any lever uniquely correct while leaving the holder’s entire initial observation
+identical, proving that no policy ignoring teammate messages can exceed the 30% uniform baseline: solving split-clue levels
+strictly requires relaying cross-room clues within the 8 s redraw window.
+Raid.
+Raid executes Naxxramas encounters on a production AzerothCore (World of Warcraft 3.3.5a) server with
+mod-playerbots and mod-ale under 1 s lockstep control. Tables S3 to S5 specify the 10- and 25-agent rosters,
+the 13 command types, and the structured observation schema.
+14
+
+
+10 agents
+# Race
+Specialization
+Role
+Talents
+01 Blood elf Protection Paladin
+tank
+0/53/18
+02 Tauren
+Blood Death Knight
+tank
+43/23/5
+03 Blood elf Holy Paladin
+healer 51/20/0
+04 Troll
+Discipline Priest
+healer 53/18/0
+05 Blood elf Retribution Paladin
+dps
+11/5/55
+06 Orc
+Enhancement Shaman
+dps
+19/52/0
+07 Orc
+Marksmanship Hunter dps
+7/54/10
+08 Troll
+Fire Mage
+dps
+20/51/0
+09 Orc
+Demonology Warlock
+dps
+0/54/17
+10 Tauren
+Balance Druid
+dps
+58/0/13
+25 agents
+# Race
+Specialization
+Role
+Talents
+01 Blood elf Protection Paladin
+tank
+0/53/18
+02 Tauren
+Blood Death Knight
+tank
+43/23/5
+03 Orc
+Frost Death Knight
+dps
+1/52/18
+04 Blood elf Holy Paladin
+healer 51/20/0
+05 Blood elf Holy Paladin
+healer 51/20/0
+06 Troll
+Discipline Priest
+healer 53/18/0
+07 Tauren
+Restoration Druid
+healer 18/0/53
+08 Orc
+Unholy Death Knight
+dps
+0/17/54
+09 Orc
+Unholy Death Knight
+dps
+0/17/54
+10 Tauren
+Feral Druid (cat)
+dps
+0/55/16
+11 Tauren
+Balance Druid
+dps
+58/0/13
+12 Orc
+Survival Hunter
+dps
+0/15/56
+13 Orc
+Survival Hunter
+dps
+0/15/56
+14 Orc
+Survival Hunter
+dps
+0/15/56
+15 Troll
+Arcane Mage
+dps
+56/3/12
+16 Blood elf Retribution Paladin
+dps
+11/5/55
+17 Troll
+Shadow Priest
+dps
+14/0/57
+18 Orc
+Assassination Rogue
+dps
+51/13/7
+19 Orc
+Assassination Rogue
+dps
+51/13/7
+20 Troll
+Elemental Shaman
+dps
+57/14/0
+21 Orc
+Enhancement Shaman dps
+19/52/0
+22 Orc
+Affliction Warlock
+dps
+55/0/16
+23 Orc
+Demonology Warlock
+dps
+0/54/17
+24 Orc
+Affliction Warlock
+dps
+55/0/16
+25 Orc
+Arms Warrior
+dps
+55/8/8
+Table S3. Raid rosters at 10 agents (8 classes, 10 specializations) and 25 agents (10 classes, 19 specializations). Each seat is controlled by an
+independent agent; pets and totems belong to their owner.
+Command
+Effect
+cast
+cast a unit-targeted spell (including interrupts, taunts, dispels, and Auto
+Shot initiation)
+ground cast
+cast a ground-targeted spell at a 3D world coordinate (validated natively)
+item cast
+activate an equipped item or weapon effect
+attack
+start melee or ranged attack on a target without automatic chasing
+move
+move toward an XY coordinate (up to 7 yards per 1 s lockstep tick in
+chat; sustained direction in Jev)
+face
+turn character facing toward a bearing or target unit
+stop cast
+cancel the active spell cast or channel
+stop attack
+halt automatic attacks
+stop move
+halt character movement
+pet attack
+command pet to attack a target
+pet move
+command pet to move to a position
+pet stop
+command pet to stop current action
+pet cast
+command pet to cast a pet ability
+Table S4. The 13 structured Raid command types.
+15
+
+
+Block
+Structured fields
+Battlefield (shared)
+episode id,
+tick,
+sim ms,
+map id,
+instance id,
+encounter state, roster, units, objects, events, signals,
+areas (geometry, signed distances, observed victims)
+UnitState
+name, kind, disposition, alive, position, facing, health,
+resources, states, buffs, debuffs, cast, target; threat table
+exposed to tank seats
+Self state (per agent)
+spells (ready combat spells with description, cost, cast time, cooldown,
+duration, range, legal targets), gcd, runes, melee targets,
+action results, task status, companions, items
+Triggers & active state
+wake triggers, active one-shot action, and previous command rejection feed-
+back
+Table S5. Raid observation schema delivered per decision tick (null denotes unknown; empty list denotes verified empty).
+Shared plans and seat duties. Every encounter attaches one fixed shared tactical plan to every seat’s observation (complete
+texts in anc/plans/). Table S6 condenses the 10-agent plans into per-seat duties matching Tab. S3 (‘–’ indicates standard
+role execution). The 25-agent Anub’Rekhan plan analogously assigns the boss tank, Crypt Guard tank, dedicated tank healers,
+opening puller, and spread geometry.
+# Character
+Anub’Rekhan
+Maexxna
+Loatheb
+Gluth
+Sapphiron
+01 Naxguard
+tanks Crypt Guards; Righ-
+teous Fury, Devotion Aura,
+Sanctuary
+taunts if tank dies; gathers
+Spiderlings with Consecra-
+tion
+taunts if tank dies
+swaps boss tanking with
+#02 at 3 Mortal Wound
+stacks
+taunts if tank dies; stands
+at boss side
+02 Naxblood
+boss tank, ranged-opening
+pull, faces boss away
+opening tank, faces boss
+away
+opening tank
+swaps with #01 at 3 stacks
+opening tank
+03 Naxlight
+heals #02; Kings
+heals tank;
+Cleanse on
+Necrotic Poison
+heals in aura-free windows heals tanks first, raid after
+Decimate
+heals
+04 Naxshield
+heals #01 and raid; Fortitude tops raid before Web Spray heals in aura-free win-
+dows; Power Word: Shield
+heals tanks first, raid after
+Decimate
+Dispel Magic on magic
+Life Drain
+05 Naxjustice
+assists add control; Retribu-
+tion Aura, Might
+–
+kills Spores next to boss
+–
+–
+06 Naxstorm
+Windfury Totem
+area damage on Spiderlings kills Spores next to boss
+–
+–
+07 Naxarrow
+adds as needed
+kills Web Wraps
+–
+Tranquilizing Shot removes
+Enrage
+–
+08 Naxflame
+adds as needed
+kills Web Wraps
+–
+kills Zombie Chows; area
+damage after Decimate
+Remove Curse on curse
+Life Drain
+09 Naxdemon adds as needed
+area damage on Spiderlings –
+kills Zombie Chows; area
+damage after Decimate
+–
+10 Naxmoon
+Mark of the Wild
+Abolish Poison if #03 can-
+not
+–
+kills Zombie Chows; area
+damage after Decimate
+Remove Curse on curse
+Life Drain
+Table S6. Per-seat duties of the 10-agent roster condensed from anc/plans/. Unlisted damage dealers focus the boss; execution is
+measured strictly from closed-loop trajectories.
+Standardized pre-pull state. Every Raid encounter begins from an identical deterministic snapshot so outcomes reflect
+closed-loop combat coordination alone: the shared plan is attached, the combat clock starts at pull, and every agent’s initial
+task is wait.
+1. Restage. Combat state and threat are cleared; the boss resets to full health at spawn with no aura, cast, or threat; all members
+are resurrected with non-passive auras cleared (preserving talents, glyphs, gems, and set bonuses), cooldowns and runes
+reset, gear repaired, resources refilled, and temporary summons dismissed.
+2. Seats. Agents stand on a 4-yard staging grid (two columns at 10 agents, five at 25) at a surveyed safe staging point outside
+pull aggro radius.
+3. Buffs and loadout. Full raid and class self-buffs are applied at maximum rank with health and mana topped off; Hunter,
+Warlock, and Unholy Death Knight pets start at full health with standard weapon enchantments active and no external
+flasks or food.
+4. Verification. Combat starts only once the snapshot verifies a full-health unengaged boss (plus two unengaged Crypt Guards
+in 25-agent Anub’Rekhan) and all roster seats alive at full resources, off cooldown, and matching their buff, pet, and
+enchantment template.
+16
+
+
+S2. Interfaces and prompts
+Chat. Chat outputs a single JSON object specifying an action label and, in Platformer, an optional free-text broadcast.
+Malformed Platformer JSON receives one format retry before falling back to REL; Raid schema violations return the validation
+error for correction, failing the encounter if a seat exhausts corrections on three consecutive decisions. Jev. Jev scores candidate
+actions and vocabulary tokens in a single forward pass per question on the native SGLang scoring endpoint, executing the
+highest-probability valid option without autoregressive decoding. In Raid, each decision traverses a compact choice chain:
+action type, followed by spell, target, or map direction (skipping deterministic single-option steps, and inserting a target-group
+step at 25 agents). Vocabulary. Platformer Jev uses 14 single-token values in real time (NONE, READY, WAIT, GO, DONE,
+HELP, four directions, four seat colors), expanding under fixed latency to three fields (six signals, NONE plus four directions,
+NONE plus four colors) spanning 150 combinations.
+Prompts. Table S7 lists the ordered prompt layers of each interface. Exact rendered prompts on recorded opening frames are
+provided in anc/prompts/: a Platformer chat prompt for signal (N=2) and matched Raid-10 chat and Jev prompts for the
+same seat on Anub’Rekhan, alongside a schema-valid reply. Fixed-latency prompts change only the clock specification, and
+Raid-25 prompts substitute the 25-agent roster and plan.
+Prompt
+Layers, in order
+Platformer chat, system
+task and team-finish rules; room geometry and visibility; physics; segment mechanics;
+action labels; clock; communication channel; output format
+Platformer chat, user
+seat; current snapshot; recent snapshots; team chat inbox; selectable candidates
+Raid chat, system
+common rules; control protocol; role; class; encounter; shared plan
+Raid chat, user
+decision schema; role; routine spells; full observation; current task; previous rejection
+Raid Jev, rules
+common rules, control protocol, role, class, and concise boss facts, carried in the request
+input
+Raid Jev, questions
+projected observation; action type, then spell, target, or direction (plus target group at 25
+agents)
+Table S7. Ordered prompt layers per interface for the accompanying files in anc/prompts/.
+S3. Models and inference settings
+Table S8 lists all seven open-weight checkpoints and their verified reasoning tiers. Within every model, Chat and Jev share
+identical weights, serving endpoints, and task protocols. Reasoning modes are verified across three layers: the HTTP request
+payload, the rendered tokenizer chat template, and response token traces. Models exposing a dedicated low-effort reasoning
+tier (DS-V4.1, GLM, Q-Flash, Q-27B) run C-FLr and C-RTr at low effort, whereas checkpoints without a separate low
+template tier (DS-V4, Q-35B, Gemma; e.g., DS-V4 renders identical templates across low, high, and max) run at default effort.
+All non-reasoning cells disable thinking in the template, verified by zero reasoning tokens across all 60,377 usage-logged Raid
+chat responses.
+Abbrev.
+Checkpoint
+Reasoning setting in C-FLr / C-RTr
+DS-V4
+DeepSeek-V4-Flash
+default effort (no distinct low template tier)
+DS-V4.1
+DeepSeek-V4.1-Flash-1017
+requested low effort
+GLM
+GLM-5.3-Flash
+requested low effort
+Q-Flash
+Qwen3.8-Flash-Next
+requested low effort
+Q-27B
+Qwen3.8-27B
+requested low effort
+Q-35B
+Qwen3.5-35B-A3B
+default effort (no distinct low template tier)
+Gemma
+Gemma-4-31B-it
+default effort (no distinct low template tier)
+Table S8. Evaluated open-weight checkpoints and template-verified reasoning settings on shared weights.
+17
+
+
+S4. Control-stack and serving latency attribution
+To disentangle interface speed, control-stack co-design, KV prefix caching, and multi-agent concurrency without simulator
+variance, we replay recorded Raid and Platformer HTTP requests directly against dedicated serving replicas. In Raid, each Jev
+decision traverses a short question chain on the same observation (Sec. S2); we time the first question (q1) with a flushed
+cache and the follow-up question (q2) conditioned on q1’s observation and selected branch, reading exact prefix reuse from the
+server’s uncached-prefill counter.
+Architecture-dependent KV prefix reuse. Varying prompt length from 9.9k to 32.0k tokens on recorded 25-agent frames
+across chunked-prefill sizes 4096, 8192, 16384, and 32768 (five repeats per setting, 140 q1/q2 pairs; Tab. S9) isolates how
+hybrid linear-attention caching interacts with multi-question chains. GLM-5.3-Flash combines 34 KDA linear-attention layers
+with 11 sparse-attention layers and reuses q1’s shared prefix strictly in whole prefill chunks: at chunk size 8192, q2 reuses
+8,192 tokens on 9.9k–16.7k prompts, 16,384 at 20k, and 24,576 at 32k. Raising chunk size to 32768 marginally trims q1 at
+32k tokens (1.47 to 1.36 s) yet forfeits sub-chunk reuse, tripling 20k-token q2 latency from 0.28 to 0.88 s and lifting 32k-token
+q2 from 0.44 to 1.36 s, whereas chunk size 8192 answers 10-agent follow-up questions (9.9–15.3k tokens) in 0.27–0.38 s
+while preserving identical q2 choices across all 105 comparisons. Replaying calibrated prompts of matching lengths on full
+softmax-attention Gemma-4-31B-it across chunk sizes 4096, 8192, and 16384 (105 pairs) reuses all but the final 743 branch
+tokens regardless of chunk boundaries (e.g., 31,231 of 31,974 tokens at chunk 4096), holding q2 at 0.19–0.39 s across every
+chunk size. Whole-chunk sensitivity thus stems from hybrid linear-attention cache granularity rather than the Jev scoring
+interface.
+q1 tokens
+q1 (8192)
+q2 latency in ms (reused prefix tokens) at chunk size
+(s)
+4096
+8192
+16384
+32768
+9,921
+0.63
+266 (8.2k)
+265 (8.2k)
+484 (0)
+406 (0∗)
+11,902
+0.63
+266 (8.2k)
+281 (8.2k)
+547 (0)
+453 (0∗)
+15,296
+0.73
+266 (12.3k)
+375 (8.2k)
+672 (0)
+562 (0∗)
+16,720
+0.95
+453 (12.3k)
+625 (8.2k)
+922 (0)
+734 (0∗)
+20,225
+1.00
+296 (16.4k)
+282 (16.4k)
+282 (16.4k)
+875 (0∗)
+24,063
+1.14
+297 (20.5k)
+422 (16.4k)
+359 (16.4k)
+1,016 (0∗)
+31,999
+1.47
+328 (28.7k)
+437 (24.6k)
+750 (16.4k)
+1,359 (0∗)
+Table S9. GLM-5.3-Flash follow-up (q2) latency (median of five pairs) and reused prefix tokens across chunked-prefill sizes on calibrated
+25-agent prompts. ∗At chunk 32768, prompts under 32k fall within a single chunk boundary and reuse zero cached prefix tokens.
+Control-stack co-design: why compact Jev overtakes live chat in Raid-10. Single-factor sweeps on recorded frames
+(Tab. S10) verify that Jev’s live Raid advantage comes from co-designed prompt projection, KV prefix reuse, and zero-token
+scoring rather than raw single-call endpoint speed. On identical flushed-cache single questions, Jev matches non-reasoning chat
+(0.59 vs. 0.64 s at 10 agents; 0.67 vs. 0.73 s at 25 agents) and leads low-effort reasoning chat by 0.3–0.5 s while guaranteeing
+schema-valid actions without format retries. Scaling candidate options from 2 to 26 leaves latency flat (1.70–1.72 s) because
+single-pass scoring evaluates one answer token position, whereas chaining 1 to 3 questions adds ∼0.3 s per step via incremental
+prefill (0.63 to 0.89 to 1.16 s at Raid-10). In closed-loop 10-agent Anub’Rekhan, Jev’s projected state trims first-question
+prompts by 24–27% relative to full-state chat (11.4k vs. 14.2k tokens on GLM; 11.7k vs. 14.8k on DS-V4), answers follow-up
+steps in 0.27–0.38 s via prefix reuse, and eliminates chat’s 36–49 autoregressive output tokens per step, cutting live stale
+discards from 17–26% in chat to 2.4% in GLM Jev (2.5%, or 614/24,694 decisions, across all five bosses).
+Prompt length times concurrency governs 25-agent scaling. Concurrency sweeps in Tab. S10 isolate why 10-agent serving
+stays within the 3 s staleness gate while 25-agent serving crosses it. At 10-agent prompt lengths (8–9.5k tokens), 10 concurrent
+chains on a single endpoint miss the 3 s deadline in 0% of decisions with cached prefixes versus 58% cold, matching the
+2.4% formal stale rate. On full 29–36k Raid-25 prompts, 25 simultaneous cold chains on one endpoint lift median chain
+latency from 2.37 s solo to 31.57 s, reduced to 5.47 s with prefix caching. At the formal five-replica Raid-25 operating point
+(25 seats routed five per replica across five replicas; first-question median 14.2k tokens, range 12.6–15.2k), fresh live-combat
+frames take 6.1 s at the median with 25/25 decision chains exceeding 3 s, matching the 93% formal stale rate (Tab. S11): cold
+state changes leave at most the 1.3k shared rule header cached on 20/25 seats, incurring 336 ms p50 / 1.37 s p95 scheduler
+queueing and 1.01 s p50 / 1.80 s p95 uncached prefill per request (Round 1), whereas replaying static frames (Rounds 2–4)
+drops queueing below 1 ms, prefill to 0.20–0.31 s, and full chains to 1.6–2.2 s.
+18
+
+
+Controlled factor
+Input regime (tokens)
+Factor levels
+Median latency (s)
+Candidates per question
+Raid-25 frame (35k)
+2 / 8 / 26 options
+1.70 / 1.72 / 1.72
+Questions per decision
+Raid-10 frame (9.5k)
+1 / 2 / 3 questions
+0.63 / 0.89 / 1.16
+Raid-25 frame (35.6k)
+1 / 2 / 3 questions
+1.72 / 2.05 / 2.34
+Concurrent chains, cold
+Raid-10 (8–9.5k)
+1 / 10 / 25 concurrent
+1.27 / 6.66 / 9.46
+Raid-25 (29–36k)
+1 / 10 / 25 concurrent
+2.37 / 12.93 / 31.57
+Concurrent chains, cached
+Raid-10 (8–9.5k)
+1 / 10 / 25 concurrent
+1.08 / 2.39 / 4.00
+Raid-25 (29–36k)
+1 / 10 / 25 concurrent
+1.04 / 3.20 / 5.47
+Single question (flushed cache)
+Platformer (2.1–3.7k)
+Jev / chat (off) / chat (low)
+0.25 / 0.29 / 0.78
+Raid-10 (8.4–9.5k)
+Jev / chat (off) / chat (low)
+0.59 / 0.64 / 1.05
+Raid-25 (14.0–14.9k)
+Jev / chat (off) / chat (low)
+0.67 / 0.73 / 1.01
+Table S10. Single-factor GLM-5.3-Flash HTTP request replays at chunk size 8192. Concurrent rows report batch medians over 2/20/50
+chains; single-question rows flush the prefix cache before each call.
+Replay round
+Requests
+Queue p50 (ms)
+Queue p95 (ms)
+Prefill p50 (ms)
+Prefill p95 (ms)
+1 (fresh combat state)
+58
+335.8
+1369.0
+1011.6
+1796.0
+2 (static frame repeat)
+57
+0.8
+1.1
+308.2
+633.2
+3 (static frame repeat)
+56
+0.8
+1.4
+197.2
+507.2
+4 (static frame repeat)
+56
+0.8
+1.0
+207.5
+497.2
+All rounds
+227
+0.8
+1178.7
+365.5
+1354.3
+Table S11. Server-side queueing and prefill breakdown across five replicas (five seats per replica) on a recorded 25-agent GLM J-RT combat
+frame.
+S5. Complete results
+Platformer
+Table S12 reports episode clear counts and 95% Wilson confidence intervals across all 31 grids, Tab. S13 breaks down J-FL by
+mechanism group, and Tab. S14 provides the complete 31 × 9 × 3 breakdown across every model, cell, mechanism, and team
+size, complemented by the per-model radar profiles in Fig. S1. Group rates in Tab. 3 use group denominators: relay (signal,
+weight, gem; n=135), synchrony (crate, on/off; n=90), and support (escort, ferry, puppet, freeze; n=180). Across all seven
+models, reasoning paused chat (C-FLr) solves relay and synchrony reliably (up to 97.0% and 85.6% on DS-V4.1), whereas
+removing the pause (C-RTr) or disabling deliberation (J-FL, C-RT, J-RT) collapses non-signal clears toward zero.
+19
+
+
+Model
+Cell
+Successes
+Rate (%)
+95% Wilson CI
+DS-V4
+J-RT
+0/405
+0.0
+0.0–0.9
+DS-V4
+C-RT
+1/405
+0.2
+0.0–1.4
+DS-V4
+J-FL
+0/405
+0.0
+0.0–0.9
+DS-V4
+C-FLr
+184/405
+45.4
+40.6–50.3
+DS-V4
+C-RTr
+0/405
+0.0
+0.0–0.9
+GLM
+J-RT
+2/405
+0.5
+0.1–1.8
+GLM
+C-RT
+9/405
+2.2
+1.2–4.2
+GLM
+J-FL
+3/405
+0.7
+0.3–2.2
+GLM
+C-FLr
+116/405
+28.6
+24.5–33.2
+GLM
+C-RTr
+12/405
+3.0
+1.7–5.1
+Q-Flash
+J-RT
+4/405
+1.0
+0.4–2.5
+Q-Flash
+C-RT
+14/405
+3.5
+2.1–5.7
+Q-Flash
+J-FL
+17/405
+4.2
+2.6–6.6
+Q-Flash
+C-FLr
+164/405
+40.5
+35.8–45.3
+Q-Flash
+C-RTr
+0/405
+0.0
+0.0–0.9
+Q-27B
+J-RT
+5/405
+1.2
+0.5–2.9
+Q-27B
+C-RT
+2/405
+0.5
+0.1–1.8
+Q-27B
+J-FL
+18/405
+4.4
+2.8–6.9
+Q-27B
+C-FLr
+185/405
+45.7
+40.9–50.5
+Q-35B
+J-RT
+0/405
+0.0
+0.0–0.9
+Q-35B
+C-RT
+4/405
+1.0
+0.4–2.5
+Q-35B
+J-FL
+0/405
+0.0
+0.0–0.9
+Q-35B
+C-FLr
+26/405
+6.4
+4.4–9.2
+Gemma
+J-RT
+0/405
+0.0
+0.0–0.9
+Gemma
+C-RT
+0/405
+0.0
+0.0–0.9
+Gemma
+J-FL
+36/405
+8.9
+6.5–12.1
+Gemma
+C-FLr
+184/405
+45.4
+40.6–50.3
+DS-V4.1
+J-RT
+1/405
+0.2
+0.0–1.4
+DS-V4.1
+C-RT
+2/405
+0.5
+0.1–1.8
+DS-V4.1
+J-FL
+13/405
+3.2
+1.9–5.4
+DS-V4.1
+C-FLr
+225/405
+55.6
+50.7–60.3
+Table S12. Platformer episode clears and 95% Wilson confidence intervals across all 31 open-weight grids (405 logical instances per grid:
+135 paired levels × three repeats).
+Model
+Relay
+Sync.
+Support
+DS-V4
+0.0
+0.0
+0.0
+GLM
+2.2
+0.0
+0.0
+Q-Flash
+12.6
+0.0
+0.0
+Q-27B
+13.3
+0.0
+0.0
+Q-35B
+0.0
+0.0
+0.0
+Gemma
+26.7
+0.0
+0.0
+DS-V4.1
+9.6
+0.0
+0.0
+Table S13. Platformer J-FL success by mechanism group (%), complementing the C-FLr group breakdown in Table 3. All J-FL clears come
+from relay levels via N=2 local lookup and retries.
+20
+
+
+Relay
+Synchrony
+Support
+Model
+Cell
+Signal
+Weight
+Gem
+Crate
+On/off
+Escort
+Ferry
+Puppet
+Freeze
+DS-V4
+J-RT
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4
+C-RT
+0/0/0
+0/0/0
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4
+J-FL
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4
+C-FLr
+15/12/10
+15/14/2
+15/15/15
+13/10/10
+13/10/9
+0/0/0
+2/0/0
+1/0/0
+3/0/0
+DS-V4
+C-RTr
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+GLM
+J-RT
+2/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+GLM
+C-RT
+7/1/0
+0/0/0
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+GLM
+J-FL
+0/1/2
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+GLM
+C-FLr
+14/12/8
+8/3/0
+14/2/0
+15/10/14
+10/3/2
+0/0/0
+1/0/0
+0/0/0
+0/0/0
+GLM
+C-RTr
+0/0/0
+0/0/0
+8/0/0
+0/0/0
+4/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-Flash
+J-RT
+2/0/0
+0/0/0
+2/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-Flash
+C-RT
+5/5/2
+0/0/0
+2/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-Flash
+J-FL
+8/8/1
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-Flash
+C-FLr
+15/15/14
+9/7/0
+15/15/15
+15/15/15
+8/5/0
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-Flash
+C-RTr
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-27B
+J-RT
+5/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-27B
+C-RT
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+0/1/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-27B
+J-FL
+9/5/4
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-27B
+C-FLr
+15/15/14
+15/12/3
+15/15/15
+15/15/15
+9/7/2
+0/0/0
+3/0/0
+0/0/0
+0/0/0
+Q-35B
+J-RT
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-35B
+C-RT
+0/2/2
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-35B
+J-FL
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Q-35B
+C-FLr
+1/0/0
+0/0/0
+11/0/0
+5/3/4
+1/1/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Gemma
+J-RT
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Gemma
+C-RT
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Gemma
+J-FL
+10/9/10
+0/0/0
+7/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+Gemma
+C-FLr
+15/15/15
+10/9/0
+15/15/15
+15/7/15
+15/13/10
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4.1
+J-RT
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4.1
+C-RT
+0/1/0
+0/0/0
+1/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4.1
+J-FL
+5/0/8
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+0/0/0
+DS-V4.1
+C-FLr
+15/15/14
+14/15/14
+15/15/14
+15/15/15
+14/11/7
+1/1/0
+8/0/0
+5/1/0
+0/1/0
+Table S14. Complete Platformer clears (N=2/3/4, each out of 15 instances across five seeds × three repeats) across all 31 open-weight
+grids and nine mechanisms (12,555 episodes total). Bold highlights cells clearing ≥30/45 instances across N.
+21
+
+
+DeepSeek-V4-Flash (C-FL)
+Gemma-4-31B-it (C-FL)
+Qwen3.8-Flash (C-FL)
+GLM-5.3-Flash (C-FL)
+Qwen3.8-27B (C-FL)
+Qwen3.5-35B-A3B (C-FL)
+DeepSeek-V4.1-Flash-1017 (C-FL)
+Gemma-4-31B-it (J-FL)
+Signal
+Weight
+Escort
+Ferry
+Crate
+On/off
+Puppet
+Freeze
+Gem
+Figure S1. Per-model success per mechanism (%) across the seven C-FLr grids (labeled C-FL in legend) and top J-FL cell (Gemma).
+Shaded sectors denote relay, synchrony, and support groups, complementing Fig. 5.
+Team size. Table S15 pools the seven C-FLr grids by mechanism and team size (105 episodes per entry). Overall success
+declines monotonically from 47.5% (N=2) to 36.9% (N=3) to 30.3% (N=4), including on constant-workload signal (85.7%
+→80.0% →71.4%) and on/off (66.7% →47.6% →28.6%), isolating multi-agent coordination overhead from physical task
+length.
+22
+
+
+Mechanism
+N=2
+N=3
+N=4
+Signal∗
+90 (85.7)
+84 (80.0)
+75 (71.4)
+Weight
+71 (67.6)
+60 (57.1)
+19 (18.1)
+Gem
+100 (95.2)
+77 (73.3)
+74 (70.5)
+Crate
+93 (88.6)
+75 (71.4)
+88 (83.8)
+On/off∗
+70 (66.7)
+50 (47.6)
+30 (28.6)
+Escort
+2 (1.9)
+1 (1.0)
+0 (0.0)
+Ferry
+14 (13.3)
+0 (0.0)
+0 (0.0)
+Puppet
+6 (5.7)
+1 (1.0)
+0 (0.0)
+Freeze
+3 (2.9)
+1 (1.0)
+0 (0.0)
+All
+449 (47.5)
+349 (36.9)
+286 (30.3)
+Table S15. Platformer clears (%) by team size pooled over all seven C-FLr grids (105 instances per mechanism cell, 945 per column).
+∗Constant puzzle geometry and reference solution time across N.
+Matched single-factor ablations. Table S16 reports exact discordant-pair counts and two-sided McNemar p-values for all
+single-factor Platformer interventions. Clock ablations pair formal FL and RT grids directly; reasoning, vocabulary, and
+message-muting ablations run matched control and ablated arms on identical levels, seeds, and repeats under fixed serving
+conditions. On signal, restricting paused reasoning chat to the fixed Jev vocabulary preserves solo local-table accuracy at
+N=2 on DS-V4 (15/15 free text vs. 13/15 restricted) yet collapses split-clue first-pull accuracy at N=3, 4 from 28/30 (14/15
+at N=3, 14/15 at N=4) to 7/30 (4/15 and 3/15), and cuts GLM at N=3, 4 from 11/30 correct first pulls (29/30 with a pull;
+20/30 clears) to 0/30 (2/30 with a pull; 0/30 clears). Muting Jev messages altogether drops Q-Flash J-FL clears from 14/45 to
+0/45 (p=1.2×10−4) and eliminates all split-clue pulls on Q-27B (0/30) while Gemma continues blind lever guessing (20/45),
+demonstrating that fixed tokens synchronize commit timing rather than conveying cross-room codes.
+Model
+Single-factor contrast
+Pairs
+Control
+Ablated
+Only ctrl.
+Only abl.
+p
+Clock: fixed 0.5 s →real time, reasoning chat (all mechanisms)
+DS-V4
+C-FLr →C-RTr
+405
+184
+0
+184
+0
+8.2×10−56
+Q-Flash
+C-FLr →C-RTr
+405
+164
+0
+164
+0
+8.6×10−50
+GLM
+C-FLr →C-RTr
+405
+116
+12
+106
+2
+3.6×10−29
+Clock: fixed 0.5 s →real time, Jev (all mechanisms)
+Gemma
+J-FL →J-RT
+405
+36
+0
+36
+0
+2.9×10−11
+Q-27B
+J-FL →J-RT
+405
+18
+5
+13
+0
+2.4×10−4
+Q-Flash
+J-FL →J-RT
+405
+17
+4
+15
+2
+2.3×10−3
+DS-V4.1
+J-FL →J-RT
+405
+13
+1
+12
+0
+4.9×10−4
+GLM
+J-FL →J-RT
+405
+3
+2
+3
+2
+1.00
+DS-V4, Q-35B
+J-FL →J-RT
+405
+0
+0
+0
+0
+1.00
+Reasoning: on →off (fixed 0.5 s, free-text chat)
+DS-V4
+C-FLr →C-FL
+90
+52
+2
+50
+0
+1.8×10−15
+GLM
+C-FLr →C-FL
+90
+33
+7
+29
+3
+2.6×10−6
+Channel: free text →fixed Jev vocabulary (fixed 0.5 s, reasoning chat, signal)
+DS-V4
+Episode clear (all N)
+45
+43
+26
+17
+0
+1.5×10−5
+GLM
+Episode clear (all N)
+45
+34
+2
+32
+0
+4.7×10−10
+GLM
+First pull (N=3, 4)
+30
+11
+0
+11
+0
+9.8×10−4
+Messages: Jev vocabulary →muted (fixed 0.5 s, Jev, signal)
+Q-Flash
+J-FL →J-FL (no messages)
+45
+14
+0
+14
+0
+1.2×10−4
+Table S16. Matched single-factor Platformer comparisons complementing Table 5. Each pair shares exact level, seed, and repeat; “Only”
+columns report discordant pairs and p gives the exact two-sided McNemar test.
+Raid
+Table S17 details 10-agent kills across all five Naxxramas bosses. Across the six matched four-cell models, the compact
+Jev stack overtakes full-state chat in real time (35/150 vs. 26/150 kills, 23.3% vs. 17.3%) despite chat receiving a looser 5 s
+staleness window on 95/150 runs (with Q-27B C-RT scoring 0/20 at 5 s and 0/5 at 3 s). Scaling Anub’Rekhan from 10 to 25
+agents (Fig. S2 and Tab. S18) separates capability from concurrent serving load: DS-V4 Jev scores 0/5 already at the paused
+23
+
+
+anchor (J-FL), whereas all three boss-solving 25-agent configurations (DS-V4 C, GLM C, and GLM J; 13/15 paused kills
+combined) cross the 3 s deadline live with median decision ages of 4.1–5.2 s (p95 6.3–12.2 s) and 74.4–93.2% stale discards,
+reducing live kills to 0/15. Across Raid-10 bosses (Tabs. S19 and S20), the server maintains a ≥0.9994 real-time clock ratio
+while Jev holds p50 decision age at 2.0 s and p95 at 3.0–3.1 s versus 4.0–5.0 s p95 for chat.
+Model
+Cell
+Anub’Rekhan
+Gluth
+Maexxna
+Loatheb
+Sapphiron
+All
+DS-V4
+J-RT
+0/5
+2/5
+0/5
+1/5
+0/5
+3/25
+DS-V4
+C-RT
+1/5
+0/5
+4/5
+4/5
+0/5
+9/25
+DS-V4
+J-FL
+1/5
+3/5
+5/5
+0/5
+0/5
+9/25
+DS-V4
+C-FL
+5/5
+5/5
+5/5
+5/5
+0/5
+20/25
+GLM
+J-RT
+1/5
+5/5
+3/5
+2/5
+0/5
+11/25
+GLM
+C-RT
+1/5
+1/5
+2/5
+4/5
+0/5
+8/25
+GLM
+J-FL
+0/5
+4/5
+3/5
+3/5
+0/5
+10/25
+GLM
+C-FL
+5/5
+5/5
+5/5
+4/5
+0/5
+19/25
+Q-Flash
+J-RT
+0/5
+0/5
+0/5
+0/5
+0/5
+0/25
+Q-Flash
+C-RT
+0/5
+0/5
+4/5
+3/5
+0/5
+7/25
+Q-Flash
+J-FL
+1/5
+1/5
+0/5
+0/5
+0/5
+2/25
+Q-Flash
+C-FL
+4/5
+4/5
+5/5
+5/5
+0/5
+18/25
+Q-27B
+J-RT
+0/5
+0/5
+1/5
+5/5
+0/5
+6/25
+Q-27B
+C-RT
+0/5
+0/5
+0/5
+0/5
+0/5
+0/25
+Q-27B
+J-FL
+4/5
+5/5
+5/5
+4/5
+0/5
+18/25
+Q-27B
+C-FL
+2/5
+5/5
+4/5
+5/5
+0/5
+16/25
+Q-35B
+J-RT
+2/5
+5/5
+5/5
+3/5
+0/5
+15/25
+Q-35B
+C-RT
+0/5
+0/5
+1/5
+0/5
+0/5
+1/25
+Q-35B
+J-FL
+1/5
+4/5
+3/5
+3/5
+0/5
+11/25
+Q-35B
+C-FL
+0/5
+4/5
+3/5
+1/5
+0/5
+8/25
+Gemma
+J-RT
+0/5
+0/5
+0/5
+0/5
+0/5
+0/25
+Gemma
+C-RT
+0/5
+0/5
+0/5
+1/5
+0/5
+1/25
+Gemma
+J-FL
+5/5
+5/5
+5/5
+4/5
+0/5
+19/25
+Gemma
+C-FL
+5/5
+5/5
+5/5
+2/5
+0/5
+17/25
+DS-V4.1
+C-FL
+4/5
+5/5
+5/5
+5/5
+0/5
+19/25
+Table S17. Raid-10 kills per boss (five repeats per boss; 600 encounters across the six four-cell models plus 25 for DS-V4.1 C-FL, totaling
+625 scored encounters).
+10
+25
+Raid members
+15
+20
+25
+30
+35
+Prompt tokens (k)
+10
+25
+Raid members
+2
+4
+6
+8
+3 s stale limit
+1 s step
+Request latency p50 (s)
+10
+25
+Raid members
+0
+20
+40
+60
+80
+Stale decisions (%)
+10
+25
+Raid members
+0
+20
+40
+60
+80
+100
+Kill rate (%)
+DS chat, real time
+DS chat, fixed
+GLM chat, real time
+GLM chat, fixed
+GLM Jev, real time
+GLM Jev, fixed
+Figure S2. Roster scaling acts through concurrent serving time. Expanding Anub’Rekhan from 10 to 25 agents inflates prompt length
+and pushes live decision latency past the 3 s staleness gate across all boss-solving configurations (Table 6).
+24
+
+
+Model
+Cell
+Kills
+Tokens (k)
+Latency p50/p95 (s)
+Age p50/p95 (s)
+Stale (%)
+DS-V4
+C-FL
+4/5
+36.3
+5.3 / 8.0
+–
+–
+DS-V4
+J-FL
+0/5
+25.0
+1.7 / 3.6
+2.2 / 4.1
+–
+DS-V4
+C-RT
+0/5
+23.1
+3.0 / 4.7
+4.1 / 6.3
+74.4
+DS-V4
+J-RT
+0/5
+24.1
+1.1 / 2.3
+2.1 / 5.0
+18.6
+GLM
+C-FL
+5/5
+32.9
+6.5 / 8.7
+–
+–
+GLM
+J-FL
+4/5
+32.1
+3.1 / 6.1
+4.7 / 7.0
+–
+GLM
+C-RT
+0/5
+19.3
+3.3 / 6.0
+5.0 / 9.2
+79.1
+GLM
+J-RT
+0/5
+29.5
+2.0 / 7.5
+5.2 / 12.2
+93.2
+Table S18. Raid-25 Anub’Rekhan latency and decision-age tails (five scored encounters per cell, extending Tab. 6). All three boss-solving
+paused cells (DS-V4 C, GLM C, and GLM J; 13/15 kills) exceed the 3 s live staleness gate at 4.1–5.2 s median age (74.4–93.2% stale
+discards), whereas DS-V4 Jev scores 0/5 already when paused.
+Raid-10 decision age and simulated-to-wall clock fidelity. Table S19 summarizes decision age (across all age-logged
+decisions, applied or discarded) and the simulated-to-wall clock ratio across all real-time Raid-10 encounters of the six
+four-cell models. Every boss holds a ≥0.9994 median real-time ratio, verifying strict 1× live execution, while Jev keeps p50
+decision age at 2.0 s and p95 at 3.0–3.1 s versus 4.0–5.0 s p95 for chat.
+Boss
+Cell
+Age p50 (s)
+Age p95 (s)
+Real-time clock ratio
+Anub’Rekhan
+C-RT
+3.0
+5.0
+0.9996
+Anub’Rekhan
+J-RT
+2.0
+3.1
+0.9997
+Gluth
+C-RT
+3.0
+5.0
+0.9998
+Gluth
+J-RT
+2.0
+3.1
+0.9998
+Maexxna
+C-RT
+2.1
+5.0
+0.9997
+Maexxna
+J-RT
+2.0
+3.1
+0.9997
+Loatheb
+C-RT
+2.0
+4.0
+0.9999
+Loatheb
+J-RT
+2.0
+3.0
+0.9998
+Sapphiron
+C-RT
+2.0
+5.0
+0.9994
+Sapphiron
+J-RT
+2.0
+3.0
+0.9995
+Table S19. Raid-10 decision age and simulated-to-wall clock ratio per boss across the six four-cell models (30 encounters per boss and
+interface; medians over encounters).
+Model
+Cell
+Encounters
+Decisions
+Age p50 (s)
+Age p90 (s)
+Age p95 (s)
+Stale (%)
+DS-V4
+C-RT
+5
+2,518
+3.0
+4.0
+5.0
+17.2
+GLM
+C-RT
+5
+1,942
+3.0
+5.0
+6.0
+25.5
+GLM
+J-RT
+5
+5,093
+2.0
+3.0
+3.0
+2.4
+Table S20. Per-decision action age and stale-discard share under the 3 s deadline on 10-agent Anub’Rekhan (five encounters per cell),
+contrasting compact Jev control against full-state chat.
+S6. Signal audit
+First-pull accuracy by mode. Table S21 evaluates unconditional and committed first-pull accuracy on split-clue signal levels
+(N=3, 4) against the 30% uniform random baseline. Only reasoning chat with open-ended free text decodes cross-room clues
+above chance (98/147 committed pulls, 66.7%, p=5.6×10−20); disabling reasoning, switching to real time, or restricting chat
+to fixed tokens reduces first-pull accuracy to the 30% chance floor.
+Mode
+Runs
+With a pull
+First pull correct
+Rate among pulls
+p vs. 30%
+C-FLr, free text (five models)
+150
+147
+98
+66.7%
+5.6×10−20
+C-FLr, fixed vocabulary (DS-V4, GLM)
+60
+32
+7
+21.9%
+0.89
+J-FL (six fast grids)
+180
+63
+22
+34.9%
+0.24
+C-RT, free text (six fast grids)
+180
+36
+11
+30.6%
+0.53
+J-RT (six fast grids)
+180
+8
+0
+0.0%
+–
+Table S21. First-pull accuracy on split-clue signal levels (N=3, 4); p reports the one-sided exact binomial test against the 30% uniform
+baseline. At N=2 (local lookup rules), reasoning chat lands 67/75 (89.3%) first pulls.
+25
+
+
+Seat-aligned audit of Jev messages. Across all 135 formal J-FL signal episodes on the three highest-clearing Jev models
+(Gemma, Q-27B, and Q-Flash), we aligned every code submission with the holder’s INT press, its source observation, and all
+prior teammate tokens to audit whether the holder possessed the complete decoding rules (code table and manual) or only
+partial clues. Offline reconstruction reproduces all 289 submissions (Tab. S22): complete lookup rules appear exclusively at
+N=2, where the table and manual already reside in the holder’s room, whereas 100% of split-clue submissions at N=3, 4 act
+on partial information—confirming that fixed tokens never transmit decodable cross-room clue sets.
+Model
+N
+Episode clears
+No submission
+Local table & manual
+Partial clues only
+Gemma
+2
+10/15
+2/15
+13
+0
+Gemma
+3
+9/15
+1/15
+0
+14
+Gemma
+4
+10/15
+2/15
+0
+13
+Q-27B
+2
+9/15
+6/15
+9
+0
+Q-27B
+3
+5/15
+9/15
+0
+6
+Q-27B
+4
+4/15
+9/15
+0
+6
+Q-Flash
+2
+8/15
+6/15
+9
+0
+Q-Flash
+3
+8/15
+7/15
+0
+8
+Q-Flash
+4
+1/15
+9/15
+0
+6
+Total
+64/135
+51/135
+31
+53
+Table S22. Seat-aligned audit of all 135 J-FL signal episodes (289 lever submissions) on Gemma, Q-27B, and Q-Flash: episode clears,
+runs without any lever pull, and whether the holder possessed the complete lookup rules (table and manual) or only partial clues at its first
+submission.
+S7. Gated self-reflection on real-time communication
+To test whether prompt-level adaptation can compress deliberation and messaging enough to survive live physics, we evaluate
+a gated self-reflection loop on live two-agent on/off levels using GLM (C-RTr, low-effort reasoning, free-text chat). After
+each six-episode training batch, the model proposes up to three trajectory-grounded edits to a concise team strategy, retaining
+an update only if it strictly improves clear rate on paired validation levels. Training (12 episodes) and validation (32 episodes,
+16 pairs) use separate bridge-width variants distinct from the held-out benchmark levels.
+Gated reflection discovers sound coordination heuristics—concise fixed-format callouts, immediate flip-order assignment
+to a single switch owner, environment-verified crossings, and staleness avoidance—yet clears 10/30 held-out test runs versus
+7/30 for the zero-shot baseline (exact McNemar p=0.58). Removing the validation gate degrades clears to 1/15 as the model
+misinterprets late, state-rejected actions as intentional waiting. Prompt-level reflection thus recovers sensible communication
+conventions without overcoming multi-second inference latency, directly motivating the dual-channel architecture discussed in
+Sec. 6.
+S8. Pre-pull planning pilot
+Prior to standardizing shared encounter plans, we evaluated autonomous pre-pull tactical negotiation on Anub’Rekhan under a
+paused clock using a frontier proprietary model (GPT-6-luna), allowing every seat to propose, accept, or amend raid plans,
+verify buffs and positioning, and trigger unanimous ready checks (Tab. S23). We score self-initiated consensus when all seats
+accept a single active plan and pass a unanimous ready check before pull. At 10 agents, seats submitted 11 initial proposals,
+converged without amendment on proposal 1 across two ready checks (1,306 calls, 76M input tokens), and defeated the boss.
+At 25 agents, local tactical edits repeatedly invalidated prior acceptances and reopened unanimous readiness across all 25
+seats, cycling through 25–36 proposals and up to 38 ready checks, 3,787 calls, and 199M input tokens on preparation alone at
+0/8 consensus. Attaching one verified shared plan per encounter removes this O(N) consensus bottleneck so the benchmark
+isolates live multi-agent combat execution.
+26
+
+
+Metric
+10 agents
+25 agents
+Self-initiated unanimous consensus
+1/1
+0/8
+Tactical proposals submitted
+11
+25–36
+Ready checks initiated
+2
+1–38
+Preparation LLM calls
+1,306
+up to 3,787
+Preparation input tokens
+76M
+up to 199M
+Table S23. Autonomous pre-pull negotiation pilot with proprietary GPT-6-luna on Anub’Rekhan under a paused clock.
+S9. Proprietary solvability references
+Platformer. GPT-6.1 Sol evaluates each of the 135 paired levels once under the fixed 0.5 s reasoning chat protocol (low effort),
+clearing 57.0% overall (77/135; 95% Wilson CI 48.6–65.1%): 42/45 (93.3%) on relay, 28/30 (93.3%) on synchrony, and 7/60
+(11.7%) on multi-stage support (Tab. S24). Open-weight DS-V4.1 nearly matches this proprietary reference overall (55.6% vs.
+57.0%) and surpasses it on relay (97.0% vs. 93.3%).
+Mechanism
+N = 2
+N = 3
+N = 4
+Total
+Signal
+5/5
+5/5
+5/5
+15/15
+Weight
+5/5
+5/5
+3/5
+13/15
+Gem
+5/5
+5/5
+4/5
+14/15
+Crate
+5/5
+5/5
+5/5
+15/15
+On/off
+4/5
+5/5
+4/5
+13/15
+Escort
+1/5
+1/5
+0/5
+2/15
+Ferry
+0/5
+0/5
+0/5
+0/15
+Puppet
+1/5
+0/5
+0/5
+1/15
+Freeze
+4/5
+0/5
+0/5
+4/15
+Total
+30/45
+26/45
+21/45
+77/135
+Table S24. Proprietary GPT-6.1 Sol Platformer reference (C-FLr, one repeat per level across 135 paired levels).
+Raid. Proprietary solvability checks ran Raid at low reasoning effort from the identical standardized pre-pull snapshots and
+shared plans (Tab. S25). GPT-6.1 Sol wins 28/28 paused 10-agent encounters across all five bosses—including 3D ice-block
+sheltering on Sapphiron—plus 8/8 on 10-agent Anub’Rekhan under the formal fixed 1 s lockstep clock, while four proprietary
+models clear 25-agent Anub’Rekhan in 31/32 paused runs. Every evaluated Raid encounter and roster scale is thus verified
+solvable through PingParty’s structured command and observation interface.
+Model
+Encounter
+Clock
+Kills
+GPT-6.1 Sol
+Anub’Rekhan (10 agents)
+paused
+8/8
+GPT-6.1 Sol
+Loatheb, Gluth, Maexxna, Sapphiron (10 agents)
+paused
+20/20
+GPT-6.1 Sol
+Anub’Rekhan (10 agents)
+fixed 1 s
+8/8
+Claude Opus 5.5
+Anub’Rekhan (10 agents)
+paused
+8/8
+Four proprietary models
+Anub’Rekhan (25 agents)
+paused
+31/32
+Table S25. Proprietary Raid solvability references, reported strictly separately from the open-weight evaluation matrix.
+S10. Scoring protocol
+Every logical Platformer instance (mechanism, N, seed, repeat) and Raid encounter (boss, repeat) is scored exactly once by its
+first completed model outcome under the cell’s protocol. Gameplay wipes, episode timeouts, staleness aborts, and exhausted
+schema corrections count as failures and are never replaced by subsequent runs. Transient serving interruptions are retried
+automatically under a fixed retry budget; the 10/12,555 DS-V4.1 chat episodes (five in C-RT and five in C-FLr) that exhausted
+technical retries are conservatively scored zero and retained in the 405-instance denominator.
+27
+
+
+S11. Data release and licensing
+We release the Platformer physics and rendering engine, the Raid lockstep harness, AzerothCore server patches and build scripts,
+prompt builders, all 135 paired level specifications, deterministic Raid pre-pull snapshots, evaluation scripts, and all step-logged
+trajectories across the 12,555 Platformer episodes and 665 Raid encounters, including the accompanying anc/prompts/
+and anc/plans/ artifacts. The Raid server builds on open-source AzerothCore components redistributed under their
+respective licenses; proprietary World of Warcraft 3.3.5a client assets (maps and client databases) are not redistributed and are
+extracted locally from a user-supplied client. All logged trajectories record synthetic simulator states and model inputs/outputs
+with no human subjects, released under the respective model licenses.
+28
