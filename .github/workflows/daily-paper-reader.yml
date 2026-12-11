@@ -1,4 +1,5 @@
 name: daily-paper-reader
+run-name: ${{ inputs.wechat_edition && format('WeChat digest {0}', inputs.wechat_edition) || 'daily-paper-reader' }}
 
 on:
   schedule:
@@ -21,6 +22,11 @@ on:
         description: "仅运行指定词条 tag；留空表示全量运行"
         required: false
         default: ""
+      wechat_edition:
+        description: "推送指定日期的微信日报（UTC+8，YYYY-MM-DD）；留空只刷新网站"
+        type: string
+        required: false
+        default: ""
       wechat_preview:
         description: "在日志预览微信日报（不发送）"
         type: boolean
@@ -39,6 +45,8 @@ concurrency:
 
 jobs:
   run:
+    # The fork receives a dated dispatch from its external daily timer, not from cron.
+    if: ${{ github.repository != 'wlxlatiao666/daily-paper-reader' || github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
@@ -49,7 +57,7 @@ jobs:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
       DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
-      RERANK_PROFILE: ${{ github.event.inputs.reranker_profile || secrets.RERANK_PROFILE || 'public-zwwen-rerank' }}
+      RERANK_PROFILE: ${{ (!inputs.wechat_edition && github.event.inputs.reranker_profile) || secrets.RERANK_PROFILE || 'public-zwwen-rerank' }}
       RERANK_PROVIDER: ${{ secrets.RERANK_PROVIDER }}
       RERANK_MODEL: ${{ secrets.RERANK_MODEL }}
       RERANK_API_KEY: ${{ secrets.RERANK_API_KEY }}
@@ -76,6 +84,32 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      - name: Claim today's WeChat edition (once only)
+        if: github.event_name == 'workflow_dispatch' && inputs.wechat_edition
+        env:
+          EDITION: ${{ inputs.wechat_edition }}
+          PREVIEW: ${{ inputs.wechat_preview }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != wlxlatiao666/daily-paper-reader || "$GITHUB_REF" != refs/heads/main || "$PREVIEW" == true ]]; then
+            echo '微信日报只可在目标仓库 main 分支运行，且不能同时启用预览。'
+            exit 1
+          fi
+          if [[ "$EDITION" != "$(TZ=Asia/Singapore date +%F)" ]]; then
+            echo '只接受 UTC+8 的当天日期，不自动补发。'
+            exit 1
+          fi
+          ref="refs/tags/dpr-wechat-$EDITION"
+          result=0
+          git ls-remote --exit-code --refs origin "$ref" || result=$?
+          if [[ "$result" != 2 ]]; then
+            echo '今日已触发，或无法确认记录；不继续，以免重复推送。'
+            exit 1
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "${ref#refs/tags/}" -m "WeChat edition $EDITION : $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          git push origin "$ref:$ref"
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -136,13 +170,13 @@ jobs:
           HF_HOME: ${{ github.workspace }}/hf_cache
           HUGGINGFACE_HUB_CACHE: ${{ github.workspace }}/hf_cache
           HF_HUB_DISABLE_SYMLINKS: "1"
+          RUN_ENRICH: ${{ !inputs.wechat_edition && github.event.inputs.run_enrich || '' }}
+          FETCH_DAYS: ${{ !inputs.wechat_edition && github.event.inputs.fetch_days || '' }}
+          FETCH_MODE: ${{ !inputs.wechat_edition && github.event.inputs.fetch_mode || '' }}
+          PROFILE_TAG: ${{ !inputs.wechat_edition && github.event.inputs.profile_tag || '' }}
+          RERANKER_PROFILE_INPUT: ${{ !inputs.wechat_edition && github.event.inputs.reranker_profile || '' }}
         run: |
           echo "Running main script..."
-          RUN_ENRICH="${{ github.event.inputs.run_enrich }}"
-          FETCH_DAYS="${{ github.event.inputs.fetch_days }}"
-          FETCH_MODE="${{ github.event.inputs.fetch_mode }}"
-          PROFILE_TAG="${{ github.event.inputs.profile_tag }}"
-          RERANKER_PROFILE_INPUT="${{ github.event.inputs.reranker_profile }}"
           if [ -n "$RERANKER_PROFILE_INPUT" ]; then
             export RERANK_PROFILE="$RERANKER_PROFILE_INPUT"
           fi
@@ -190,7 +224,7 @@ jobs:
           fi
 
       - name: Prepare inline WeChat figures from licensed papers
-        if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.event_name == 'schedule'
+        if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.event_name == 'workflow_dispatch' && inputs.wechat_edition && !inputs.wechat_preview
         # The normal results commit publishes these alongside the paper entries.
         # A figure failure must not block the paper digest.
         continue-on-error: true
@@ -258,10 +292,16 @@ jobs:
         run: python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA" --preview
 
       - name: Send daily WeChat digest
-        if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.event_name == 'schedule'
+        if: github.repository == 'wlxlatiao666/daily-paper-reader' && github.event_name == 'workflow_dispatch' && inputs.wechat_edition && !inputs.wechat_preview
         env:
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
-        run: python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA"
+          EDITION: ${{ inputs.wechat_edition }}
+        run: |
+          if [[ "$EDITION" != "$(TZ=Asia/Singapore date +%F)" ]]; then
+            echo '已跨过当期日期，为避免错发，不发送。'
+            exit 1
+          fi
+          python scripts/dpr_wechat_digest.py --before-ref "$GITHUB_SHA"
 
       - name: Finalize workflow status
         if: always() && github.repository != 'ziwenhahaha/daily-paper-reader'
