@@ -1,0 +1,2620 @@
+Title: Laplacian Flows for Policy Learning
+
+URL Source: https://arxiv.org/pdf/2612.06006v1
+
+Published Time: Fri, 04 Dec 2026 03:47:01 GMT
+
+Number of Pages: 51
+
+Markdown Content:
+# Laplacian Flows for Policy Learning 
+
+Xingrui Gu 1 Chuyi Jiang 2 
+
+> xingrui_gu@berkeley.edu cj2792@columbia.edu
+
+Luckeciano Carvalho Melo 3
+
+> luckeciano.carvalho.melo@cs.ox.ac.uk
+
+Mengyue Yang 4 Lin Li 3  
+
+> mengyue.yang@bristol.ac.uk lin.li@cs.ox.ac.uk
+> 1
+
+University of California, Berkeley 2 Columbia University  
+
+> 3
+
+University of Oxford 4 University of Bristol 
+
+Abstract 
+
+Modern AI systems improve task performance through local policy updates, yet gains on the current training objective can come at the expense of previously acquired behaviours, a risk that conservative single-step updates alone do not eliminate. To guide adaptation with a reference to accumulated experience, we draw on geometric measure theory and model historical policies as samples from an experience-induced, locally low-dimensional manifold in Wasserstein space. We introduce Policy Laplacian Trace (PLT), an evolving trajectory map that uses geometric relations among relevant historical policies to regularise subsequent updates. Unlike Wasserstein constraints imposed only between successive iterates, PLT relates each candidate update to multiple historical policies. A history-induced graph Dirichlet energy translates these geometric relations into a Laplacian-type correction to the task-driven update, bringing trajectory-level geometric context into local optimisation. Learning shapes the map, while its evolving graph geometry guides subsequent policy updates. We instantiate PLT in reinforcement learning and language-model training, using a scalable semantic-transport proxy for the latter. Experiments with PPO and MAPPO on Atari, MuJoCo, and StarCraft II show improvements in final performance and sample efficiency. Controlled language-model stress tests show gains in robustness to contradictory evidence, long-range factual recall, and few-shot generalisation. On the recall task, Qwen3-4B improves weighted token accuracy by 4.83%, with a 3.56% increase in median training-step time under the tested configuration. This feedback between policy evolution and its geometric map suggests a potential role for experience-induced geometry in recursive learning. 
+
+# 1 Introduction 
+
+Much of modern machine learning improves predictions and decisions through iterative parameter updates. In reinforcement-learning agents and language models (Zhao et al., 2023; Wang et al., 2020), these updates also reshape conditional distributions over actions or tokens. We represent such behaviour by a policy 
+
+πθ(· | x) ∈ P (A), where x denotes a state, context, or prompt and A the action space (Doob, 1941; Ash & Doléans-Dade, 2000). For fixed x, training therefore traces a behavioural trajectory {πθt (· | x)}t, not merely a sequence of parameter vectors. However, constraining individual updates does not, by itself, prevent cumulative behavioural drift. This motivates a historical reference for learning: can past policies be organised into an evolving geometric map that guides subsequent updates? To quantify relations between these 1arXiv:2612.06006v1 [cs.LG] 3 Dec 2026 Figure 1: An illustration on how policies change over the course of training in a Wasserstein manifold. Policies lie on an (idealized) low-dimensional Wasserstein policy manifold, with the gray dot denoting the current policy πt. A standard update computed in a Euclidean proxy space (parameter/KL–Fisher geometry) follows the dashed direction, introducing an Euclidean bias that can drift off the manifold and yield misaligned transport-scale changes. PLT adds an experience-induced geometric correction (red) to realign the step with the manifold, producing πt+1 (green star). Dashed vertical projections emphasize that small Euclidean/KL-constrained steps may correspond to large W2 displacements. Left: top-down view of update directions. Right: side view of off-manifold drift and correction. behavioural landmarks, we equip A with a task-semantic ground metric and compare policy distributions with finite second moments using the induced 2-Wasserstein distance W2 on P2(A) (Villani et al., 2008). Constructing such a map requires understanding the geometric structure of policy history. Inspired by geometric measure theory and the interplay between directional organisation and concentration in Kakeya-type problems (Wang & Zahl, 2025), we propose an experience-induced policy manifold hypothesis : locally coherent policy histories can be modelled as samples from a locally low-dimensional manifold in Wasserstein space. 1 Appendix F.6 provides empirical motivation: in the reported setting, policy snapshots have an estimated effective dimension of approximately 46 versus roughly 10 6 model parameters, yielding a parameter-count-to-effective-dimension ratio exceeding 2 × 10 4.This policy-centred view differs from the data manifold hypothesis (Bengio et al., 2013; Fefferman et al., 2016; Narayanan & Niyogi, 2009): its geometric samples are the learner’s own policies, rather than observations. Wasserstein gradient flows and Laplacian learning motivate regularisation in this distributional geometry (Ambrosio et al., 2005; Chow & Gangbo, 2019; Oliver et al., 2025). Our approach complements policy-gradient, actor–critic and value-based methods (Sutton et al., 1999; Konda & Tsitsiklis, 1999; Gu et al., 2024), decision transformers (Chen et al., 2021), and proximal or constrained updates (Schulman et al., 2017; Achiam et al., 2017), by making historical geometry an explicit reference for ongoing learning. To turn this geometric reference into an executable update, we introduce Policy Laplacian Trace (PLT) 
+
+(Fig. 1). PLT retrieves historical conditional policies from comparable states or contexts to construct local experience graphs. A variational step couples a Wasserstein graph Dirichlet energy with a KL-proximal anchor to the task-driven update, yielding Laplacian-type corrections informed by multiple historical iterates. Learning shapes the map, while its evolving graph topology guides subsequent policy updates. We instantiate PLT in reinforcement learning and language modelling, using a scalable semantic-transport proxy for the latter. Experiments with PPO and MAPPO show gains in sample efficiency and final performance, while controlled language-model stress tests show improvements in robustness to contradictory evidence, long-range factual recall and few-shot adaptation. Our contributions are: • A trajectory-map view of policy learning. We formulate an experience-induced policy manifold 
+
+> 1This conceptually echoes geometric reduction (Crooks & Mayrand, 2022), but infers geometry from experience rather than explicit symmetries.
+
+2hypothesis, treating historical policies as geometric landmarks for subsequent learning. • Policy Laplacian Trace. We develop a history-conditioned operator combining Wasserstein graph regularisation with KL-proximal anchoring. • Theory and empirical evidence. We analyse graph Dirichlet energies, their p-Dirichlet extension, and Laplacian-type and proximal interpretations. Experiments show smoother trajectories, improved RL sample efficiency, and gains in robustness, long-range recall and few-shot adaptation on controlled language-model tasks. 
+
+# 2 Preliminaries 
+
+This section collects the optimal-transport preliminaries used throughout. We treat a policy as a conditional measure πθ(· | x) ∈ P 2(A) and compare policies via the 2-Wasserstein geometry. Appendices A and C provide related work and notation, respectively. 
+
+Hypothesis 1 (Experience-induced Wasserstein policy geometry is learnable and behavior-relevant) . Fix x and equip (A, d A) with a task-semantic metric; let Λx := {πθ(· | x) : θ ∈ Θ} ⊂ P 2(A) and denote by eΛx ⊂ Λx
+
+the set of policies visited during training. Assume eΛx lies on a locally dx-dimensional ( dx ≪ dim Θ ) bi-Lipschitz chart under (∥ · ∥ 2, W 2) and is sampled densely enough along {πθt (· | x)}t to consistently estimate 
+
+W2-kNN neighborhoods and graph-Laplacians from historical policies. Moreover, rewards are Lipschitz in action, |r(x, a ) − r(x, a ′)| ≤ LrdA(a, a ′) (optionally W1(P (· | x, a ), P (· | x, a ′)) ≤ LP dA(a, a ′)), so for any π, π ′,
+
+Ea∼π(·| x)[r(x, a )] − Ea∼π′(·| x)[r(x, a )] ≤ Lr W2
+
+ π(· | x), π ′(· | x). (1) Appendix F.6 reports diagnostics of low intrinsic dimension/spectral decay in policy snapshots and shows that +PLT reduces W2 drift at comparable KL, supporting the geometry-mismatch motivation and Hypothesis 1. Let (A, d A) be a Polish metric space, where A ⊂ Rm or a finite action set equipped with a cost matrix. We write P2(A) for the set of probability measures on A with finite second moment, and B(A) for the Borel 
+
+σ-algebra. Given a measurable map T : A → A and a measure μ ∈ P 2(A), the pushforward measure T#μ is defined by Z
+
+> A
+
+φ(a) d( T#μ)( a) = 
+
+Z
+
+> A
+
+φ(T (a)) d μ(a), ∀φ ∈ L∞(A). (2) For two measures μ, ν ∈ P 2(A), let Π( μ, ν ) denote the set of couplings on A × A with marginals (μ, ν ).The 2-Wasserstein distance is 
+
+W 22 (μ, ν ) := inf 
+
+> π∈Π( μ,ν )
+
+Z
+
+> A×A
+
+dA(a, a ′)2 dπ(a, a ′). (3) In computation, we use an entropic-regularized variant: 
+
+W 22,ε (μ, ν ) := min 
+
+> π∈Π( μ,ν )
+
+Z
+
+dA(a, a ′)2 dπ(a, a ′) + ε KL( π ∥ μ ⊗ ν), (4) which admits efficient Sinkhorn-type solvers in discrete settings and stable sample-based approximations for 
+
+ε > 0.Finally, any measures {μi}ki=1 ⊂ P 2(A) and weights w ∈ ∆k−1, an (entropic) Wasserstein barycenter is defined by 
+
+Bar ε({μi, w i}) ∈ arg min 
+
+> μ∈P 2(A)
+> k
+
+X
+
+> i=1
+
+wi W 22,ε (μ, μ i). (5) 33 Policy Learning on Experience-Induced Wasserstein Manifolds 
+
+Regardless of the learning paradigm (e.g., reinforcement learning or language modeling), we view policy learning as the evolution of conditional distributions, 
+
+x 7 → πθ(· | x) ∈ P 2(A). (6) At iteration t, standard policy optimization performs a myopic one-step update 
+
+πθt+1 = Ut(πθt ; T ), (7) where T denotes a task-dependent operator, such as Bellman evaluation or a policy-gradient objective. Although parameter updates θt+1 = θt − η∇θLt treat each policy πθt in isolation, the induced sequence 
+
+{πθt }t traces a low-dimensional realizable manifold embedded in Wasserstein space. Ignoring this latent geometric structure, purely task-driven updates can induce distributionally jagged policy variations across neighboring states, thereby degrading stability and generalization. We propose to regularize policy learning by its own evolution: each update couples the task objective with Laplacian smoothing in distribution space, enforcing consistency with geometrically nearby historical policies. This leads to the Policy Laplacian Trace 
+
+(PLT) framework, whose components and learning procedure are detailed in the following sections. 
+
+3.1 Policy Laplacian Trace 
+
+To incorporate potentially valuable geometric information embedded in the policy manifold into conventional updates, we construct Policy Laplacian Trace (PLT). 
+
+Definition 3.1 (Policy Laplacian Trace) . At optimisation iteration t, we log an evolution sample 
+
+Et = ( st, π t, ξ t), (8) where st is a visited state (or context), πt := πθt (· | st) ∈ P 2(A) is the conditional policy distribution at that input, and ξt optionally encodes auxiliary local training signals (e.g., a low-dimensional summary of the advantage or gradient direction). The Policy Laplacian Trace (PLT) at step t is the collection 
+
+Ht = {E i}i≤t, (9) maintained with a fixed capacity (e.g., FIFO or similarity-based prioritization). Crucially, PLT regularizes in the output Wasserstein geometry, not in state space: the input s is used only to retrieve comparable experience (define neighborhoods), while geometry is measured between the retrieved policy distributions via W2. Thus 
+
+Ht is more than a replay buffer, it provides geometric landmarks in (P2(A), W 2) for policies conditioned on nearby inputs, inducing a local, time-varying geometry for the map s 7 → π(· | s) and enabling Laplacian-style regularization in distribution space. A standard policy optimisation (Eq.7) with PLT is modified through a fusion operator Mt:
+
+πθt+1 = Mt{U t(πθt ; T ); Ht}. (10) 
+
+3.2 Policy Laplacian Learning from Experience 
+
+At each iteration, the PLT serves solely as a geometric operator: it is queried to construct a local policy graph, which in turn induces a Wasserstein–Dirichlet energy used to regularize the next update in distribution space. The specific three steps will be presented in following section. 43.2.1 Policy Laplacian construction 
+
+Given the current input/state st, an st-centered local experience graph could be constructed. We first retrieve similar past states si from PLT Ht and select the top-k neighbors to form the set Nk(st). The edge weights 
+
+w in the graph are then obtained by locally normalizing the affinities of these neighbors: 
+
+wtj = κ(st, s j )
+
+P  
+
+> i∈N k(st)
+
+κ(st, s i) , j ∈ N k(st). (11) where κ is a similarity kernel κ : X × X → R+, which could be instantiated with any task-specific similarity measure, for example: 
+
+κ(s, s ′) = exp 
+
+
+
+− ∥ϕ(s) − ϕ(s′)∥2
+
+σ2
+
+
+
+(RBF) or κ(s, s ′) = exp 
+
+ ϕ(s)⊤ψ(s′)
+
+√d
+
+
+
+(Attention) (12) The st-centered graph is sparse, with a topology induced by experience similarity and edge weights that quantify neighbor relevance. By construction, the weights are nonnegative and sum to one (defining a convex combination), so that higher-similarity neighbors receive larger weights. Symmetry depends on the kernel: distance-based kernels typically produce symmetric graphs, whereas attention-based affinities are generally asymmetric, allowing for context-dependent matching. 
+
+3.2.2 Wasserstein-Dirichlet fusion energy 
+
+Building on the construction in the previous Section 3.2.1 and Eq.4, to bridge the geometric view with an executable update, we define a local memory potential at iteration t by 
+
+Φt(πθ) := 12
+
+X 
+
+> j∈N (st)
+
+wtj W 22,ε 
+
+ πθ(· | st), π θ(· | sj ), (13) Geometrically, Φt acts as a local Wasserstein-Dirichlet energy on the neighborhood graph: its (Wasserstein) first variation induces a graph Laplacian force in P2(A) that pulls the candidate policy toward a weighted barycentric configuration of nearby policies, thereby implementing Laplacian type smoothing directly in distribution space. Formally, the corresponding Wasserstein subgradient ∇W2 Φt(π) takes the form of a weighted aggregation of logarithmic transport directions from πθ to its neighbors (Lemma H.5; Remark H.6) and is defined as: 
+
+∇W2 Φt(πθ) ∝ − X 
+
+> j∈N (st)
+
+wtj Log πθ (πθ(· | sj )) , (14) where Log πθ (πθ(· | sj ) denotes the (entropic) Wasserstein log direction from πθ(· | st) to πθ(· | sj ). We then instantiate the abstract fusion operator Mt in Eq.10 by solving the proximal objective 
+
+πθt+1 = Mt{arg min 
+
+> π∈P 2(A)
+
+⟨ˆgt, π θt ⟩ , λ Φt(πθ)}, (15) where λ weights the geometry regularizer and ˆgt denotes a task-induced linear functional on P2(A), which can be equivalently viewed as the myopic update Ut(πθ) in Eq. 7 (e.g., in RL, an empirical estimate of 
+
+−At(· | st), so that ⟨ˆgt, π θt ⟩ recovers the standard policy-gradient surrogate). The fusion process in Eq. 15 can be viewed as an implicit (proximal) time-discretization of a composite geometric energy, yielding existence/uniqueness and an energy descent guarantee under mild convexity assumptions (Lemma H.8). See Fig. 1 for a visual intuition of the geometry mismatch and PLT’s geometric correction. The composite objective couples two geometrically distinct terms: Φt provides Laplacian 5smoothing in W2, while KL bounds displacement from the task-leading policy: W2 governs direction, KL governs step size. Neither alone suffices: without Φt one recovers standard KL-proximal updates and the mismatch of Section 1; without KL the barycentric step can overshoot. Lemma H.8 establishes well-posedness and composite energy descent under a KL trust region, necessary conditions for the empirical stability improvements in Section 5. Appendix D provides additional details on efficient implementation. 
+
+# 4 PLT Implementation 
+
+Building on the previous section, we instantiate the Policy Laplacian Trace (PLT) as an experience-driven operator within concrete algorithms. We consider two canonical realizations of conditional policy learning: Proximal Policy Optimization (PPO) in reinforcement learning, and token-level policy learning in large language models on simple tasks. These settings are selected for clarity rather than generality. PLT is a framework-level construct that naturally generalizes to broader learning paradigms, enabling principled and systematic reuse of experience across domains. Pseudocode implementations are provided in Appendix E. 
+
+4.1 RL/MDP Instantiation and Implementation Details 
+
+We implement PLT Eq. 15 in an amortized manner: for each state s sampled from the rollout buffer, we compute a conservative reference policy πalign (· | s) as a tractable approximation to the local proximal solution, and use it as an anchor in the PPO surrogate objective (Sutton et al., 1998; Schulman et al., 2017). Given a MDP with PPO algorithm, an on-policy rollout buffer B of horizon T under the behavior policy πθold 
+
+is defined as 
+
+B =
+
+n
+
+(st, a t, r t, s t+1 , log πθold (at | st), bAt)
+
+oTt=1 , (16) where s is state, a is action, r is reward and bAt is advantage. The actor objective satisfies 
+
+Lactor (θ) = E(s,a, ˆA)∼B 
+
+h
+
+min 
+
+ πθ (ai|si)  
+
+> πθold (ai|si)
+
+ˆA, clip   πθ (ai|si)  
+
+> πθold (ai|si)
+
+, 1 − ϵ, 1 + ϵ ˆA
+
+i 
+
+(17) In parallel, we maintain a fixed capacity Policy Laplacian Trace H that logs state indexed local action distributions at each time step t,
+
+H ← H ∪ { (zt, φ t)}, z t = fenc (st), φ t := πθold (· | st), (18) where zt is a retrieval key (state embedding) and φt is a lightweight representation of the policy distribution at st. For continuous actions, we store diagonal Gaussian parameters φt = ( μt, log σt); for discrete actions, we store categorical probabilities or logits φt = pt.Given a query state s (e.g., from PPO minibatches), we compute its key z = fenc (s) using the same encoder as the policy (e.g., the penultimate feature layer), and retrieve the top-k trace indices I(s) ⊂{1, . . . , |H|} under Euclidean or cosine distance in key space. Concretely, the Eq.11 is realized by a temperature-controlled normalized kernel for computing the retrieval weights w,
+
+wi(s) = exp  −∥ z − zi∥2/τ P 
+
+> j∈I(s)
+
+exp( −∥ z − zj ∥2/τ ) , X
+
+> i∈I(s)
+
+wi(s) = 1 , (19) where τ is a temperature. Given neighbors I(s) and weights {wi(s)}, we form a state-conditioned historical reference πhist (· | s) with φ ∈ H: for discrete actions, 
+
+πhist (· | s) ← X
+
+> i∈I(s)
+
+wi(s) pi, (20) 6while for continuous actions we use a weighted Gaussian mixture 
+
+πhist (· | s) ← X
+
+> i∈I(s)
+
+wi(s)N (μi, σ 2 
+
+> i
+
+). (21) We then compute a conservative Wasserstein alignment as a computable KL-regularized proximal application of the local memory potential Φt Eq.13 by the objective 
+
+πalign (· | s) ∈ arg min 
+
+> π∈P 2(A)
+
+n
+
+W 22,ε 
+
+ π, π hist (· | s) + ρ KL  π∥πθ(· | s)o
+
+(22) About Eq 22 design, we have make an ablation study for why we choose this deisgn in the Appendix F.4. approximated via sample-based entropic OT: draw A = {ai}mi=1 ∼ πθ(· | s) and B = {bj }mj=1 ∼ πhist (· | s),set Cij = ∥ai − bj ∥22, compute the Sinkhorn plan 2,
+
+P ⋆ ∈ arg min  
+
+> P∈U (u,v )
+
+⟨C, P ⟩ + εH (P ), u = v = 1 
+
+> m
+
+1, (23) and take barycentric projections ˜ai = P
+
+> j
+
+ P ⋆ij / P 
+
+> j′
+
+P ⋆ij ′
+
+bj followed by a conservative step 
+
+aalign  
+
+> i
+
+= (1 − α)ai + α˜ai, α = α(ρ) ( e.g. α = 11+ ρ ), (24) after which πalign (· | s) is obtained by refitting the policy family to {aalign  
+
+> i
+
+}mi=1 (moment matching for Gaussians; direct entropic OT on categorical support for discrete actions). We incorporate πalign into PPO as a conservative, geometry-aware anchor by optimizing the unified actor objective 
+
+Lactor (θ) = E(s,a, ˆA)∼B 
+
+h
+
+min 
+
+ πalign (ai|si)  
+
+> πθold (ai|si)
+
+ˆA, clip   πalign (ai|si)  
+
+> πθold (ai|si)
+
+, 1 − ϵ, 1 + ϵ ˆA
+
+i 
+
+(25) In all cases, πalign is computed from πθ in Eq.17 and the PLT H and is held fixed within each PPO update epoch, consistent with PPO’s fixed-behavior-policy protocol. To amortize OT cost, we precompute and cache πalign (· | s) for all states in the rollout buffer B once per PPO iteration (or only for a subset of high-importance states, e.g., the top-quantile of | bA|). When the trace is not yet sufficiently populated (early training) or retrieval is unreliable, we fall back to the identity anchor πalign = πθold . Per queried state, the dominant overhead is Sinkhorn on an m × m cost matrix, i.e., 
+
+O(m2I) for I Sinkhorn iterations, with small m (e.g., 8–32 ) sufficient in practice. Trace storage scales as 
+
+O M (dz + dφ), where dz is the key dimension and dφ is the distribution-parameter dimension (Gaussian: 
+
+dφ = 2 da; categorical: dφ = |A| ). 
+
+4.2 LLM Instantiation and Implementation Details 
+
+We view autoregressive LLM training as a policy-learning problem on a discrete action space given by the vocabulary V.At training iteration n, we do not freeze the model parameters. For a prefix x≤t ∈ V t at position t,with vocabulary V = {1, . . . , V }, the model parameterized by θn outputs a next-token distribution on the probability simplex ∆V −1 ⊂ RV :
+
+pout  
+
+> n,t
+
+:= pθn (· | x≤t) ∈ ∆V −1, hn,t := fθn (x≤t) ∈ Rdh , ∆V −1 := 
+
+n
+
+p ∈ RV 
+
+> ≥0
+
+:
+
+> V
+
+X
+
+> v=1
+
+p(v) = 1 
+
+o
+
+(26)   
+
+> 2The cost is modest: mis small (8–32), the Sinkhorn kernel is precomputed once, and only 1–3 iterations are needed per fusion step. See Appendix G for a full overhead analysis.
+
+7where hn,t denotes the contextual representation of the prefix (e.g., the Transformer hidden state). To update θn, the model is supervised with the ground-truth next token yt by minimizing the cross-entropy loss LCE :
+
+L(n,t )CE = − log pout  
+
+> n,t
+
+(yt). (27) 
+
+4.2.1 Policy Laplacian Trace in LLM 
+
+To implement Policy Laplacian Track (PLT), we construct position-conditioned memories Mℓ:
+
+Mℓ := {E n,ℓ }Ntrain  
+
+> n=1
+
+, ℓ = 1 , . . . , L max , (28) where ℓ indexes the token position and coincides with the current step t when retrieving memories and the PLT En,ℓ =t is defined as: 
+
+En,t := ( hn,t , p out  
+
+> n,t
+
+, s n,t ), (29) where sn,t is an uncertainty/difficulty signal such as surprisal sn,t := − log pout  
+
+> n,t
+
+(yt).To fuse PLT and update model given a query at position ℓ = t with (hn,t , p out  
+
+> n,t
+
+), we retrieve a top-k
+
+neighborhood Nn,t ⊆ M ℓ using a similarity score κ(hn,t , h i) (e.g., dot-product or cosine similarity), with softmax weights: 
+
+wi(hn,t ) = exp( κ(hn,t , h i)/τ ret )
+
+P 
+
+> j∈Nn,t
+
+exp( κ(hn,t , h j )/τ ret ) , i ∈ Nn,t , (30) where τret > 0 is a retrieval temperature. The retrieved neighborhood induces a memory distribution: 
+
+pmem  
+
+> n,t
+
+:= X
+
+> i∈Nn,t
+
+wi(hn,t ) qi, (31) where each qi ∈ ∆V −1 is the next-token distribution stored in memory. 
+
+Inner view: Fusion with proximal target and gated one-step operator. Computing the Wasserstein distance W2 over a large vocabulary is computationally expensive due to the V × V cost matrix. To address this, we adopt a scalable semantic-transport proxy. Let E ∈ RV ×de be the token embedding matrix with rows 
+
+ea, a ∈ V . For any distribution p ∈ ∆V −1, we define the embedding mean 
+
+μ(p) := p⊤E ∈ Rde , (32) and measure the semantic distance between two distributions p and q as 
+
+dsem (p, q ) := ∥μ(p) − μ(q)∥22. (33) This reduces the V × V transport problem to de dimensions while preserving the intuition of moving probability mass between semantic clusters. Therefore PLT defines a proximal target for position t as 
+
+p⋆n,t ∈ arg min  
+
+> q∈∆V−1
+
+KL( q∥pout  
+
+> n,t
+
+) + λ R (q; pmem  
+
+> n,t
+
+) , R(q; pmem  
+
+> n,t
+
+) = 
+
+(
+
+W 22 (q, p mem  
+
+> n,t
+
+), (ideal) 
+
+∥μ(q) − μ(pmem  
+
+> n,t
+
+)∥22, (scalable) (34) Here, the PLT target p⋆n,t can be interpreted as a proximal application of a local memory potential analogous to Φt Eq.13, where R(q; pmem  
+
+> n,t
+
+) measures the deviation from the memory distribution, using either the exact Wasserstein distance or its scalable semantic approximation. Building on this, the fusion is implemented by a single gated step: 
+
+pPLT  
+
+> n,t
+
+= (1 − gn,t ) pout  
+
+> n,t
+
++ gn,t pmem  
+
+> n,t
+
+, gn,t = σ
+
+
+
+MLP( hn,t ) − α ∥μ(pout  
+
+> n,t
+
+) − μ(pmem  
+
+> n,t
+
+)∥22
+
+
+
+(35) 8where MLP( hn,t ) scores contextual reliability and the semantic displacement term suppresses fusion under large distributional shifts. The fusion is a tractable one-step approximation to p⋆n,t , with gn,t controlling interpolation between the model output and memory-fused distribution. 
+
+Outer view: operator-induced targets with hardness gating. At position t, PLT produces the inner-fused distribution pPLT 
+
+n,t (e.g., via Eq. 35) and applies it selectively according to token difficulty. With surprisal 
+
+sn,t := − log pout 
+
+n,t (yt), define a hardness gate 
+
+γn,t := σ β(sn,t − τhard ) ∈ [0 , 1] , (36) where τhard sets the hardness threshold and β controls its sharpness, so easy tokens ( γn,t ≈ 0) remain unchanged, while hard tokens ( γn,t ≈ 1) trigger memory and geometry informed fusion. The final operator-induced output is 
+
+pfinal 
+
+n,t := (1 − γn,t ) pout 
+
+n,t + γn,t pPLT 
+
+n,t ∈ ∆V −1. (37) Optionally, γn,t (or sn,t ) can be detached to prevent the model from exploiting the gating during training. The parameters are then trained by minimizing the reformed cross-entropy loss: 
+
+L(n,t ),PLT CE = − log pfinal 
+
+n,t (yt), (38) 
+
+Figure 2: Learning Curves with PLT: PPO Cumulative Returns on Atari (top) and MAPPO Win Rates on StarCraft II (bottom) Table 1: PLT improves robustness across three settings. We report Base and +PLT for each metric. Green indicates improvement over Base: positive relative gains for accuracies, and negative relative drops for losses. Full breakdowns are in Tables 9, 10, and 11.                                                                                                         
+
+> (I) Multi-Category Accuracy (II) Long-Range Factual Recall (III) Few-Shot New Categories Model Param. General Acc ↑Retrieval Acc ↑Loss (Late) ↓Token Acc (W) ↑New Acc ↑Overall ↑
+> Base +PLT Base +PLT Base +PLT Base +PLT Base +PLT Base +PLT GPT-Nano 2.5M 8.38% 9.09% (+8.5%) 8.38% 10.62% (+26.7%) 1.58 1.01 (-36.1%) 56.9% 59.6% (+4.7%) 0.00% 0.00% 70.00% 70.00% GPT-Micro 5M 6.11% 10.39% (+70.0%) 7.02% 11.20% (+59.5%) 2.03 1.20 (-40.9%) 48.8% 51.8% (+6.1%) 10.78% 39.22% (+263.8%) 78.00% 85.00% (+9.0%)
+> GPT-Mini 10M 8.35% 10.15% (+21.6%) 9.71% 11.49% (+18.3%) 1.35 1.05 (-22.2%) 58.7% 59.3% (+1.0%) 13.86% 16.83% (+21.4%) 82.00% 83.00% (+1.2%)
+> Gopher 44M 6.05% 11.00% (+81.8%) 7.10% 12.50% (+76.1%) 1.84 1.16 (-37.0%) 54.5% 58.0% (+6.4%) 0.97% 13.59% (+1301.0%) 85.00% 90.00% (+5.9%)
+> OpenAI-GPT 117M 9.23% 10.22% (+10.7%) 10.53% 11.78% (+11.9%) 1.80 1.68 (-6.7%) 58.7% 60.0% (+2.2%) 0.00% 0.99% (+ ∞%) 88.00% 93.00% (+5.7%)
+> GPT-2 124M 10.83% 12.20% (+12.7%) 12.32% 13.77% (+11.8%) 1.71 1.01 (-40.9%) 56.3% 59.7% (+6.0%) 2.13% 14.89% (+599.1%) 89.00% 90.00% (+1.1%)
+
+95 Experiments and Evaluation 
+
+We evaluate Policy Laplacian Trace (PLT) in two representative policy-learning settings: reinforcement learning and large language models. Appendices F.3–F.5 report ablation studies on neighborhood size k,the alignment kernel, and the contribution of PLT’s Wasserstein–Laplacian structure. We further extend the Long-Range Factual Recall evaluation to Qwen3-4B, with performance results and computational overhead reported in Appendices F.7 and G.3, respectively. Key hyperparameters and the experimental setup are provided in Appendices F.1 and J, respectively. 
+
+5.1 PLT in RL 
+
+The evaluation is conducted on Atari (Mnih et al., 2013), StarCraft II (Samvelyan et al., 2019)and Mu-joco (Todorov et al., 2012), by following the Xuance protocol (Liu et al., 2023) with averaged over five random seeds (1, 22, 123, 321, 666). Results are shown in Figure 2, Figure 3 and Table 8 in Appendix F). 
+
+Better Sample Efficiency. In the Atari game tasks shown in Figure 2, PPO with PLT achieves higher returns at earlier stages of training and reaches strong performance with fewer environment interaction steps, with the effect being most pronounced on Donkey Kong and Name This Game. 
+
+Higher Final Performance. Figure 2 also shows that RL with PLT consistently converges to higher performance across different environments. In particular, on StarCraft II, MAPPO with PLT surpasses the baseline convergence bottleneck in all evaluated scenarios. On Atari, while PPO+PLT can be less sample-efficient early in a few games (e.g., Kangaroo and TronDead), it avoids premature convergence to suboptimal plateaus and later delivers clear gains. Furthermore, as shown in Table 8, PPO+PLT also substantially improves performance on MuJoCo tasks. 
+
+5.2 PLT in LLM 
+
+We model LLMs as policies as conditional distribution learners and evaluate whether PLT’s experience-induced Wasserstein regularization improves stability sample efficiency beyond scaling via three stress tests: Counterfactual Trust (fact–rumor/credibility shifts; General/Retrieval/Conflict/Official Acc), Long-Range Factual Recall (controlled overwrite at known query–evidence distances; targets-only Loss (Late) ,
+
+Move/Pass Acc , Token Acc (W) , NLL (Std) ), and Few-Shot Learning (novel-class acquisition with base retention; Base/New/Overall Acc). Full dataset construction and protocols are in Appendix I.2. We match budgets/protocols between baselines and +PLT and report multi-seed statistics. Because Table 9 uses strict, conflict-heavy multi-way settings with non-trivial chance levels, we emphasize consistent lift and cross-scale trends. Under these controls, PLT consistently improves retrieval-conditioned decisions and robustness, indicating more stable long-range evidence integration beyond scaling (Table 1, Appendix I). 
+
+Counterfactual Trust Task. Across scales, +PLT improves retrieval-conditioned decisions under counterfactual and credibility-shifted evidence, with the largest gains typically in Retrieval accuracy and frequent improvements in Conflict/Official accuracy (Table 9). This benchmark provides a controlled proxy for robustness to evidence shifts and contradictory retrieval. 
+
+Long-Range Factual Recall. In a controlled overwrite setting with explicit query–evidence distances and distractors, +PLT consistently reduces Loss (Late) and improves far-distance recall while maintaining comparable (or better) calibration ( NLL (Std) ; Table 10). These results isolate distance-driven degradation and are consistent with more stable long-range evidence integration. 
+
+Few-Shot Learning. Under base-class retention plus novel-class acquisition, +PLT increases New 
+
+accuracy while keeping Base accuracy essentially unchanged (Table 11). This indicates improved sample efficiency for few-shot acquisition with reduced forgetting, complementing the retrieval- and long-context stress tests. 10 6 Conclusion 
+
+We present Policy Laplacian Trace (PLT), an evolving trajectory map that uses policy history to guide subsequent learning. Inspired by geometric measure theory, we model locally coherent histories as samples from an experience-induced, locally low-dimensional manifold in Wasserstein space. PLT organises relevant historical policies into local graphs, coupling a Wasserstein–Dirichlet potential with KL-proximal anchoring to produce Laplacian-type corrections to task-driven updates. This complements single-step trust regions with trajectory-level geometric regularisation. Experiments show gains in RL sample efficiency and final performance, alongside improvements in robustness, long-range recall and few-shot adaptation in controlled language-model stress tests. Effective regularisation relies on reliable historical neighbourhoods and task-relevant transport metrics. PLT thus connects policy evolution and geometric guidance: learning constructs the map, while the map guides subsequent updates. 11 References 
+
+Joshua Achiam, David Held, Aviv Tamar, and Pieter Abbeel. Constrained policy optimization. In International conference on machine learning , pp. 22–31. PMLR, 2017. Shun-Ichi Amari. Natural gradient works efficiently in learning. Neural computation , 10(2):251–276, 1998. Shun-ichi Amari. Information geometry and its applications . Springer, 2016. Luigi Ambrosio, Nicola Gigli, and Giuseppe Savaré. Gradient flows: in metric spaces and in the space of probability measures . Springer, 2005. Robert B Ash and Catherine A Doléans-Dade. Probability and measure theory . Academic press, 2000. Nihat Ay, Jürgen Jost, Hông Vân Lê, and Lorenz Schwachhöfer. Information geometry , volume 64. Springer, 2017. Yushi Bai, Xin Lv, Jiajie Zhang, Hongchang Lyu, Jiankai Tang, Zhidian Huang, Zhengxiao Du, Xiao Liu, Aohan Zeng, Lei Hou, et al. Longbench: A bilingual, multitask benchmark for long context understanding. In Proceedings of the 62nd annual meeting of the association for computational linguistics (volume 1: Long papers) , pp. 3119–3137, 2024. Amir Beck and Marc Teboulle. Mirror descent and nonlinear projected subgradient methods for convex optimization. Operations Research Letters , 31(3):167–175, 2003. Mikhail Belkin, Partha Niyogi, and Vikas Sindhwani. Manifold regularization: A geometric framework for learning from labeled and unlabeled examples. Journal of machine learning research , 7(11), 2006. Yoshua Bengio, Aaron Courville, and Pascal Vincent. Representation learning: A review and new perspectives. 
+
+IEEE transactions on pattern analysis and machine intelligence , 35(8):1798–1828, 2013. Sergey G. Bobkov and Friedrich Götze. Exponential integrability and transportation cost related to logarithmic sobolev inequalities. Journal of Functional Analysis , 163:1–28, 1999. URL https: //api.semanticscholar.org/CorpusID:7642937 .Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are few-shot learners. 
+
+Advances in neural information processing systems , 33:1877–1901, 2020. Lili Chen, Kevin Lu, Aravind Rajeswaran, Kimin Lee, Aditya Grover, Misha Laskin, Pieter Abbeel, Aravind Srinivas, and Igor Mordatch. Decision transformer: Reinforcement learning via sequence modeling. 
+
+Advances in neural information processing systems , 34:15084–15097, 2021. Yat Tin Chow and Wilfrid Gangbo. A partial laplacian as an infinitesimal generator on the wasserstein space. 
+
+Journal of Differential Equations , 267(10):6065–6117, 2019. Ronald R Coifman and Stéphane Lafon. Diffusion maps. Applied and computational harmonic analysis , 21 (1):5–30, 2006. Peter Crooks and Maxence Mayrand. Symplectic reduction along a submanifold. Compositio Mathematica ,158(9):1878–1934, 2022. Marco Cuturi. Sinkhorn distances: Lightspeed computation of optimal transport. Advances in neural information processing systems , 26, 2013. 12 Robert Dadashi, Léonard Hussenot, Matthieu Geist, and Olivier Pietquin. Primal wasserstein imitation learning. arXiv preprint arXiv:2006.04678 , 2020. Valentin De Bortoli, James Thornton, Jeremy Heng, and Arnaud Doucet. Diffusion schrödinger bridge with applications to score-based generative modeling. Advances in neural information processing systems , 34: 17695–17709, 2021. Piero Deidda, Martin Burger, Mario Putti, and Francesco Tudisco. The graph-laplacian eigenvalue problem. 
+
+SIAM Journal on Mathematical Analysis , 58(1):1–34, 2026. Vincent Divol, Jonathan Niles-Weed, and Aram-Alexandre Pooladian. Tight stability bounds for entropic brenier maps. International Mathematics Research Notices , 2025(7):rnaf078, 2025. Joseph L Doob. Probability as measure. The Annals of Mathematical Statistics , 12(2):206–214, 1941. Charles Fefferman, Sanjoy Mitter, and Hariharan Narayanan. Testing the manifold hypothesis. Journal of the American Mathematical Society , 29(4):983–1049, 2016. Robert M French. Catastrophic forgetting in connectionist networks. Trends in cognitive sciences , 3(4): 128–135, 1999. Josef Greilhuber and Willi Kepplinger. On arnold’s transversality conjecture for the laplace-beltrami operator. 
+
+arXiv preprint arXiv:2312.16939 , 2023. Xingrui Gu, Guanren Qiao, Chuyi Jiang, Tianqing Xia, and Hangyu Mao. Mimicking human intuition: Cognitive belief-driven q-learning. arXiv preprint arXiv:2410.01739 , 2024. Shuncheng He, Yuhang Jiang, Hongchang Zhang, Jianzhun Shao, and Xiangyang Ji. Wasserstein unsupervised reinforcement learning. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 36, pp. 6884–6892, 2022. Sham M Kakade. A natural policy gradient. Advances in neural information processing systems , 14, 2001. Vijay Konda and John Tsitsiklis. Actor-critic algorithms. Advances in neural information processing systems ,12, 1999. Stephanie Lin, Jacob Hilton, and Owain Evans. Truthfulqa: Measuring how models mimic human falsehoods. In Proceedings of the 60th annual meeting of the association for computational linguistics (volume 1: long papers) , pp. 3214–3252, 2022. Nelson F Liu, Kevin Lin, John Hewitt, Ashwin Paranjape, Michele Bevilacqua, Fabio Petroni, and Percy Liang. Lost in the middle: How language models use long contexts. Transactions of the Association for Computational Linguistics , 12:157–173, 2024. Wenzhang Liu, Wenzhe Cai, Kun Jiang, Guangran Cheng, Yuanda Wang, Jiawei Wang, Jingyu Cao, Lele Xu, Chaoxu Mu, and Changyin Sun. Xuance: A comprehensive and unified deep reinforcement learning library. arXiv preprint arXiv:2312.16248 , 2023. Volodymyr Mnih, Koray Kavukcuoglu, David Silver, Alex Graves, Ioannis Antonoglou, Daan Wierstra, and Martin Riedmiller. Playing atari with deep reinforcement learning. arXiv preprint arXiv:1312.5602 , 2013. Hariharan Narayanan and Partha Niyogi. On the sample complexity of learning smooth cuts on a manifold. In COLT , 2009. 13 Mary Chriselda Antony Oliver, Michael Roberts, Carola-Bibiane Schönlieb, and Matthew Thorpe. Laplace learning in wasserstein space. arXiv preprint arXiv:2511.13229 , 2025. Gabriel Peyré, Marco Cuturi, et al. Computational optimal transport: With applications to data science. 
+
+Foundations and Trends® in Machine Learning , 11(5-6):355–607, 2019. Adil Salim, Anna Korba, and Giulia Luise. The wasserstein proximal gradient algorithm. Advances in Neural Information Processing Systems , 33:12356–12366, 2020. Mikayel Samvelyan, Tabish Rashid, Christian Schroeder De Witt, Gregory Farquhar, Nantas Nardelli, Tim GJ Rudner, Chia-Man Hung, Philip HS Torr, Jakob Foerster, and Shimon Whiteson. The starcraft multi-agent challenge. arXiv preprint arXiv:1902.04043 , 2019. John Schulman, Sergey Levine, Pieter Abbeel, Michael Jordan, and Philipp Moritz. Trust region policy optimization. In International conference on machine learning , pp. 1889–1897. PMLR, 2015. John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimiza-tion algorithms. arXiv preprint arXiv:1707.06347 , 2017. Dejan Slepcev and Matthew Thorpe. Analysis of p-laplacian regularization in semisupervised learning. SIAM Journal on Mathematical Analysis , 51(3):2085–2120, 2019. Richard S Sutton, Andrew G Barto, et al. Introduction to reinforcement learning , volume 135. MIT press Cambridge, 1998. Richard S Sutton, David McAllester, Satinder Singh, and Yishay Mansour. Policy gradient methods for reinforcement learning with function approximation. Advances in neural information processing systems ,12, 1999. Antonio Terpin, Nicolas Lanzetti, Batuhan Yardim, Florian Dorfler, and Giorgia Ramponi. Trust region policy optimization with optimal transport discrepancies: Duality and algorithm for continuous actions. 
+
+Advances in Neural Information Processing Systems , 35:19786–19797, 2022. James Thorne, Andreas Vlachos, Christos Christodoulopoulos, and Arpit Mittal. Fever: a large-scale dataset for fact extraction and verification. arXiv preprint arXiv:1803.05355 , 2018. Emanuel Todorov, Tom Erez, and Yuval Tassa. Mujoco: A physics engine for model-based control. In 2012 IEEE/RSJ international conference on intelligent robots and systems , pp. 5026–5033. IEEE, 2012. Cédric Villani et al. Optimal transport: old and new , volume 338. Springer, 2008. Max-K von Renesse and Karl-Theodor Sturm. Transport inequalities, gradient estimates, entropy and ricci curvature. Communications on pure and applied mathematics , 58(7):923–940, 2005. Haoran Wang, Thaleia Zariphopoulou, and Xun Yu Zhou. Reinforcement learning in continuous time and space: A stochastic control approach. Journal of Machine Learning Research , 21(198):1–34, 2020. Hong Wang and Joshua Zahl. The assouad dimension of kakeya sets in r 3. Inventiones mathematicae , 241 (1):153–206, 2025. Zhenda Xie, Yixuan Wei, Huanqi Cao, Chenggang Zhao, Chengqi Deng, Jiashi Li, Damai Dai, Huazuo Gao, Jiang Chang, Liang Zhao, et al. mhc: Manifold-constrained hyper-connections. arXiv preprint arXiv:2512.24880 , 2025. 14 Ruiyi Zhang, Changyou Chen, Chunyuan Li, and Lawrence Carin. Policy optimization as wasserstein gradient flows. In International Conference on machine learning , pp. 5737–5746. PMLR, 2018. Zhengxin Zhang, Ziv Goldfeld, Kristjan Greenewald, Youssef Mroueh, and Bharath K Sriperumbudur. Gradient flows and riemannian structure in the gromov-wasserstein geometry: Z. zhang et al. Foundations of Computational Mathematics , pp. 1–93, 2025. Wayne Xin Zhao, Kun Zhou, Junyi Li, Tianyi Tang, Xiaolei Wang, Yupeng Hou, Yingqian Min, Be-ichen Zhang, Junjie Zhang, Zican Dong, et al. A survey of large language models. arXiv preprint arXiv:2303.18223 , 1(2), 2023. Xiaojin Zhu, Zoubin Ghahramani, and John D Lafferty. Semi-supervised learning using gaussian fields and harmonic functions. In Proceedings of the 20th International conference on Machine learning (ICML-03) ,pp. 912–919, 2003. 15 A Related Work 
+
+Laplacian and manifold regularization. Laplacian and manifold-regularization methods, manifold regularization, label propagation, diffusion maps, smooth functions on a data graph by minimising a graph Dirichlet energy, yielding harmonic extensions that converge to the Laplace-Beltrami operator under dense sampling (Zhu et al., 2003; Belkin et al., 2006; Greilhuber & Kepplinger, 2023; Coifman & Lafon, 2006; Deidda et al., 2026). Nonlinear variants based on p-Dirichlet energies improve boundary sensitivity in low-label regimes (Slepcev & Thorpe, 2019). These ideas have recently been lifted to manifolds of probability measures : endowing the action space with a ground metric induces 2-Wasserstein geometry on P2(A),which admits a Riemannian-like structure via Otto calculus , tangent vectors identify with gradient fields, and Wasserstein gradient flows correspond to continuity-type PDEs (Ambrosio et al., 2005; Villani et al., 2008; Zhang et al., 2025). Laplace learning in Wasserstein space (Oliver et al., 2025; Chow & Gangbo, 2019) builds on this by treating measures as graph nodes, constructing graphs via W2, and establishing Γ-convergence of discrete p-Dirichlet energies to continuous energies on Wasserstein submanifolds. All of this work, however, is offline: it regularises static graphs for label or embedding smoothing, whereas we treat the policy trajectory as a set of W2 samples and regularise iteratively during task-driven learning. 
+
+Local optimization and Wasserstein geometry in ML. Most policy learning reduces to first-order updates in Euclidean parameter space, cross-entropy in supervised and sequence models, policy gradient and actor–critic in RL—with geometry introduced only locally via natural gradients, mirror descent, or KL-based trust regions (Amari, 1998; Kakade, 2001; Peyré et al., 2019; Beck & Teboulle, 2003; Schulman et al., 2017; 2015). This assumes small parameter or KL steps reflect the true scale of policy change, but it ignores Wasserstein proximity: KL-controlled updates can still produce large W2 mass transport, notably for multimodal, moving-support, or continuous-action policies (Bobkov & Götze, 1999; von Renesse & Sturm, 2005; Villani et al., 2008; Xie et al., 2025), yielding oscillations, mode collapse, and out-of-distribution behaviour. OT and Wasserstein tools have been most influential in generative and diffusion modelling (Cuturi, 2013; De Bortoli et al., 2021); in RL and imitation learning they typically appear as a distribution-matching loss, reward signal, or occasional KL substitute for trust regions (Dadashi et al., 2020; Terpin et al., 2022; Zhang et al., 2018; Salim et al., 2020; He et al., 2022). These uses penalise marginal discrepancies. Our method is different: it treats the evolving policy sequence as geometric samples and imposes a Dirichlet/Laplacian trace constraint via a historical W2 graph during training. 
+
+# B Discussion 
+
+PLT frames policy learning as geometric reduction in behavioral distribution space. Although policies are parameterized in high dimensions, their behavioral evolution often follows a small number of experience-coherent directions. Historical policies can therefore act as Wasserstein landmarks for recovering a locally low-dimensional policy geometry, rather than merely as replay samples. This echoes the intuition of geometric reduction: redundant high-dimensional degrees of freedom are quotiented away, while the effective dynamics are described in a reduced space (Crooks & Mayrand, 2022). Unlike classical reduction, however, PLT derives this geometry from the training trajectory itself rather than from explicit symmetries or conservation laws. This compression is not automatic. Kakeya-type phenomena remind us that if directions are sufficiently transverse across scales, low-dimensional concentration may fail (Wang & Zahl, 2025). Thus, PLT is most appropriate when policy evolution is locally coherent and historical policies form reliable Wasserstein neighborhoods. When trajectories are highly dispersed or the action metric does not reflect task semantics, historical smoothing may be harmful. Future work should therefore study diagnostics for trajectory compress-ibility, adaptive criteria for accepting or rejecting history-based smoothing, and learned transport metrics. 16 Overall, PLT suggests a transport-geometric view of behavioral compression: learning not only policies from experience, but also the geometry of policy space induced by experience. 17 C Notation  
+
+> This appendix summarizes the main mathematical symbols used throughout the paper. Unless otherwise stated, policies are interpreted as conditional probability measures over the action space. Table 2: General notation and Wasserstein preliminaries.
+
+Symbol Meaning Context 
+
+S State/context space RL or general policy learning 
+
+x Input, state, context, or prompt General conditional policy input 
+
+s, s t State/context at time or iteration t RL / PLT trace 
+
+A Action space Policy output space 
+
+a, a ′ Actions in A Action-level transport 
+
+dA(a, a ′) Task-semantic ground metric on actions Defines transport cost 
+
+θ ∈ Θ ⊂ Rd Policy parameters Parametric policy family 
+
+πθ (· | x) Conditional policy distribution Element of P2(A)
+
+μ, ν Generic probability measures Optimal transport notation 
+
+P(A) Probability measures on A Distribution space 
+
+P2(A) Measures on A with finite second moment Wasserstein space 
+
+Π( μ, ν ) Couplings with marginals μ and ν OT definition 
+
+W2(μ, ν ) 2-Wasserstein distance Policy transport metric 
+
+W2,ε (μ, ν ) Entropic-regularized Wasserstein distance Sinkhorn approximation 
+
+ε Entropic OT regularization strength Sinkhorn / OT fusion 
+
+DKL (μ∥ν) Kullback–Leibler divergence Trust-region / proximal anchor 
+
+T#μ Pushforward of μ under map T OT / measure transport 
+
+Bar ε({μi, w i}) Entropic Wasserstein barycenter Local policy aggregation 
+
+E[·] Expectation Reward / loss definitions 
+
+> 18
+
+Table 3: Notation for experience-induced Wasserstein policy geometry and PLT. 
+
+Symbol Meaning Context 
+
+Λx Realizable policy set {πθ (· | x) : θ ∈ Θ} Policy manifold hypothesis 
+
+eΛx Subset of policies visited during training Experience-induced geometry 
+
+dx Local intrinsic dimension of eΛx Low-dimensional policy geometry 
+
+Lr Lipschitz constant of reward in action metric Behavior relevance of W2
+
+LP Optional Lipschitz constant of transition kernel MDP regularity 
+
+Et Evolution sample (st, π t, ξ t) PLT memory item 
+
+ξt Optional auxiliary signal, e.g., advantage or gradient summary PLT trace 
+
+Ht Policy Laplacian Trace {E i}i≤t Historical policy trace 
+
+Ut Base myopic policy update operator Standard learner 
+
+Mt PLT-induced fusion operator History-aware update 
+
+T Task operator, e.g., Bellman or policy-gradient objective Learning objective 
+
+Nk(st) Top-k retrieved neighborhood of st Local policy graph 
+
+k Number of retrieved neighbors PLT graph construction 
+
+κ(s, s ′) Similarity kernel between states/contexts Retrieval weighting 
+
+ϕ(s), ψ (s) State/context embeddings for similarity RBF or attention kernel 
+
+wtj Normalized edge weight from st to neighbor sj Local graph weights 
+
+Φt(π) Local Wasserstein–Dirichlet memory potential PLT geometric regularizer 
+
+∇W2 Φt Wasserstein first variation / gradient of Φt Laplacian force 
+
+Log π (ν) Wasserstein logarithm direction from π to ν OT tangent direction 
+
+ˆgt Linearized task loss functional Task-gradient drift 
+
+λ Weight of the geometry regularizer PLT objective 
+
+η Proximal step size Variational update 
+
+ρ KL anchoring weight in alignment objective PPO implementation 
+
+19 Table 4: Notation for the RL/PPO instantiation of PLT. 
+
+Symbol Meaning Context 
+
+B PPO rollout buffer RL implementation 
+
+T Rollout horizon PPO data collection 
+
+(st, a t, r t, s t+1 ) Transition tuple MDP interaction 
+
+rt Reward at time t RL objective 
+
+bAt Estimated advantage PPO surrogate 
+
+πθold Behavior policy used for rollout collection PPO clipping 
+
+Lactor PPO actor objective Policy optimization 
+
+ϵ PPO clipping parameter PPO surrogate 
+
+fenc (s) State encoder used for retrieval key PLT memory retrieval 
+
+zt Retrieval key fenc (st) PLT trace storage 
+
+φt Stored lightweight policy representation Memory item 
+
+dφ Dimension of stored policy representation Complexity analysis 
+
+pi Stored categorical policy vector Discrete action case 
+
+(μi, σ i) Stored Gaussian policy parameters Continuous action case 
+
+I(s) Retrieved neighbor index set for query state s PPO+PLT retrieval 
+
+τ Retrieval temperature Soft neighbor weighting 
+
+πhist (· | s) Historical reference policy from retrieved neighbors Local barycentric prior 
+
+πalign (· | s) Conservative Wasserstein-aligned reference policy PPO+PLT anchor 
+
+A = {ai}mi=1 Samples from current policy Sample-based OT 
+
+B = {bj }mj=1 Samples from historical policy Sample-based OT 
+
+Cij OT cost matrix entry ∥ai − bj ∥22 Sinkhorn fusion 
+
+P ⋆ Entropic OT / Sinkhorn transport plan Barycentric projection 
+
+m Number of support points or particles OT approximation 
+
+I Number of Sinkhorn iterations Complexity analysis 
+
+α Conservative barycentric interpolation weight Alignment step 
+
+M PLT trace capacity Memory complexity 
+
+dz Retrieval-key dimension Memory / retrieval complexity 
+
+Q Number of queried states using PLT fusion Runtime complexity 
+
+20 Table 5: Notation for the LLM-as-policy instantiation and overhead analysis. 
+
+Symbol Meaning Context 
+
+V Vocabulary / discrete action space LLM-as-policy 
+
+V Vocabulary size |V| Complexity analysis 
+
+∆V −1 Probability simplex over vocabulary tokens Next-token policy space 
+
+n Training iteration index LLM training 
+
+t Token position / time index Sequence modeling 
+
+x≤t Prefix up to position t Autoregressive policy input 
+
+yt Ground-truth next token Cross-entropy target 
+
+pout  
+
+> n,t
+
+Model output distribution pθn (· | x≤t) LLM policy 
+
+hn,t Contextual hidden representation Retrieval key 
+
+dh Hidden-state dimension Memory / retrieval complexity 
+
+Mℓ Position-conditioned memory bank LLM PLT memory 
+
+Lmax Maximum sequence length / number of positions LLM memory organization 
+
+sn,t Surprisal or difficulty signal − log pout  
+
+> n,t
+
+(yt) Hardness gating 
+
+τret Retrieval temperature LLM memory retrieval 
+
+qi Stored next-token distribution in memory Memory item 
+
+pmem  
+
+> n,t
+
+Memory-fused distribution from retrieved neighbors Local policy prior 
+
+E Token embedding matrix Semantic transport proxy 
+
+ea Embedding of token a Vocabulary geometry 
+
+de Token embedding dimension Semantic proxy 
+
+μ(p) Embedding mean p⊤E Semantic transport representation 
+
+dsem (p, q ) Semantic distance ∥μ(p) − μ(q)∥22 Scalable OT proxy 
+
+p⋆n,t Ideal proximal PLT target distribution Variational interpretation 
+
+R(q; pmem ) Transport or semantic regularization term LLM PLT objective 
+
+gn,t Inner fusion gate Output-memory interpolation 
+
+γn,t Hardness gate for applying PLT Sparse token fusion 
+
+β Sharpness of hardness gate Gating hyperparameter 
+
+τhard Hardness threshold Gating hyperparameter 
+
+pPLT  
+
+> n,t
+
+Inner PLT-fused distribution LLM PLT output 
+
+pfinal  
+
+> n,t
+
+Final output distribution after hardness gating Training loss 
+
+LCE Cross-entropy loss Supervised LLM training 
+
+B Batch size Complexity analysis 
+
+N Number of stored memory entries LLM memory complexity 
+
+dsem Compressed semantic-policy dimension LLM storage / fusion complexity 
+
+Q Number of tokens selected by hardness gate Sparse PLT runtime 
+
+21 Table 6: Notation used in the theoretical analysis. 
+
+Symbol Meaning Context 
+
+Gt = ( Vt, E t) Experience-induced graph at time t Graph Laplacian analysis 
+
+wij = wji Symmetric nonnegative edge weight Dirichlet energy 
+
+St = {si}ti=1 Visited or replay-buffer state set Historical samples 
+
+πi Shorthand for π(· | si) Policy graph node 
+
+Λs Realizable policy set at state s Policy submanifold 
+
+ℓt(μ) Task-driven local loss functional Proximal update 
+
+F#μ Pushforward of μ under F Measure transport 
+
+Id Identity map on A Wasserstein logarithm 
+
+Tμ→ν Optimal transport map from μ to ν OT geometry 
+
+TμP2(A) Wasserstein/Otto tangent space at μ First-variation calculus 
+
+L2(μ) Square-integrable vector fields under μ Tangent-space inner product 
+
+⟨u, v ⟩L2(μ)
+
+R u(a)⊤v(a) dμ (a) Otto calculus 
+
+∂W2 Wasserstein subdifferential Non-smooth / non-unique OT case 
+
+Emem Wasserstein graph Dirichlet energy Laplacian smoothing 
+
+E(p)mem p-Dirichlet graph energy p-Laplacian analysis 
+
+prox W2  
+
+> τΦt
+
+Wasserstein proximal operator Stability / contraction proof 
+
+τ Proximal flow step size OT-Fuse / theory 
+
+> 22
+
+# D OT-Fuse: Efficient Approximate Solver for Proximal Fusion 
+
+Based on the Policy Laplacian learning concepts introduced in Section 4, we briefly present OT-FUSE, a lightweight routine that approximately solves this variational update using a small number of Sinkhorn iterations. After turns the patch into a Wasserstein–Dirichlet potential Φt(π) that penalizes geometric roughness relative to nearby historical policies. Then updates the current policy by solving the proximal fusion objective (Eq. 15), which couples the task signal with Laplacian-style smoothing in distribution space. Directly minimizing Eq. 15 can be expensive because it combines a task functional, multiple Wasserstein terms, and a trust-region constraint in policy space. We therefore adopt a two-step approximation: first form a task-leading policy ˜πt by applying the base (myopic) update, 
+
+˜πt = Ut(πt; T ), (39) and then fuse ˜πt with the local geometric prior induced by Ht. Concretely, we approximate Eq. 15 by the anchored barycentric proximal problem 
+
+πt+1 = arg min  
+
+> π∈P 2(A)
+
+λ Φt(π) + 1
+
+η KL( π∥˜πt), (40) where Φt(π) = 12
+
+P  
+
+> j∈N k(st)
+
+wtj W 22,ε (π, π j ). Intuitively, Eq. (40) moves the task-leading policy toward a local Wasserstein barycentric configuration of historical neighbors, while the KL term keeps the step conservative. The resulting OT-Fuse iteration admits a geometric optimization interpretation: it implements an explicit Euler step of the entropic Wasserstein gradient flow induced by Φt, and provides a first-order approximation to the corresponding Wasserstein proximal point (Proposition H.12). Assume A = {a1, . . . , a n} with ground cost matrix C ∈ Rn×n 
+
+> +
+
+, e.g., Cuv = dA(au, a v)2. Let K := exp( −C/ε ) be the entropic OT kernel. For entropic OT, a coupling between a candidate π and a neighbor πj takes the Sinkhorn form 
+
+Pj = diag( uj ) K diag( vj ) with marginals Pj 1 = π and P ⊤ 
+
+> j
+
+1 = πj . The anchored barycenter (40) can be approximated by a few iterations of a Sinkhorn-barycenter fixed point, warm-started from ˜πt.
+
+Algorithm 1 OT-F USE : few-step entropic barycenter with KL anchor (discrete actions) 
+
+Require: Anchor policy ˜π ∈ ∆n, neighbors {πj }kj=1 ⊂ ∆n, weights wj ≥ 0 (P 
+
+> j
+
+wj = 1 ), cost C, entropic 
+
+ε, inner steps L, anchor exponent β ∈ (0 , 1) .
+
+Ensure: Fused policy πfuse ∈ ∆n 
+
+> 1:
+
+K ← exp( −C/ε ); π(0) ← ˜π // Sinkhorn kernel + init  
+
+> 2:
+
+for ℓ = 0 , 1, . . . , L − 1 do  
+
+> 3:
+
+for j = 1 , . . . , k do  
+
+> 4:
+
+vj ← πj ⊘ (K⊤uj ); uj ← π(ℓ) ⊘ (Kv j ) 
+
+> 5:
+
+mj ← Kv j // message to barycenter  
+
+> 6:
+
+end for  
+
+> 7:
+
+π(ℓ+1) ← Normalize 
+
+
+
+˜πβ ⊙ Qkj=1 m(1 −β)wj
+
+> j
+
+ 
+
+> 8:
+
+end for  
+
+> 9:
+
+return πfuse ← π(L)
+
+Here ⊙ and exponents are taken elementwise, ⊘ denotes elementwise division, and Normalize( ·) rescales a positive vector to sum to one. The parameter β controls the strength of the KL anchor: larger β keeps πt+1 
+
+closer to ˜πt, while smaller β increases geometric fusion. In practice, L can be very small (e.g., L ∈ { 1, 2, 3})with warm-started scalings, making OT-F USE a lightweight drop-in solver. 23 OT-F USE can be understood as a fast approximate proximal step toward a local Wasserstein barycenter induced by the neighborhood {πj }. Viewed through the minimizing-movement perspective, Eq. 40 is an implicit (proximal) time discretization of a drift–diffusion dynamics on the policy manifold: the task step produces ˜πt (drift), while the Dirichlet potential Φt induces Laplacian-style smoothing (diffusion) in W2,ε 
+
+geometry. OT-F USE implements this step approximately using entropic OT and a few Sinkhorn iterations. 
+
+Algorithm 2 Policy Laplacian Trace (PLT): task update + Wasserstein Laplacian fusion 
+
+Require: Stepsize η, geometry weight λ, mixed trust weight γ, entropic OT ε, capacity M , kNN size k,similarity kernel κ, initial params θ0. 
+
+> 1:
+
+H ← ∅ ; initialize policy πθ0 
+
+> 2:
+
+for t = 0 , 1, 2, . . . do  
+
+> 3:
+
+Observe context/state st; current policy πt ← πθt (· | st) 
+
+> 4:
+
+Log trace item Et ← (st, π t, ξ t) (optional ξt: advantage/grad summary)  
+
+> 5:
+
+H ← INSERT (H, Et; M ) (FIFO / similarity-prune)  
+
+> 6:
+
+Retrieve neighbors N ← KNN (st, H, κ, k ); weights wj ∝ κ(st, s j ) for j ∈ N (normalize to P 
+
+> j
+
+wj = 1 ) 
+
+> 7:
+
+Task-leading update (any base learner): ˜θt ← BASE UPDATE (θt); ˜πt ← π˜θt (· | st) 
+
+> 8:
+
+Fuse in distribution space: 
+
+πt+1 ←
+
+(
+
+OT-F USE (˜ πt, {πj }j∈N , {wj }, λ, ε ) N̸ = ∅
+
+˜πt N = ∅ (41)  
+
+> 9:
+
+Project back to parametric policy (distillation / projection): 
+
+θt+1 ← arg min  
+
+> θ
+
+D(πt+1 ∥ πθ(· | st)) , D = KL + γ
+
+2 W 22,ε (42)  
+
+> 10:
+
+end for 
+
+24 E Pseudocode for Applied PLT Algorithm 
+
+E.1 PPO + PLT 
+
+Algorithm 3 PPO with Policy Laplacian Trace  
+
+> 1:
+
+Hyper: clip ϵ, neighbors k, batch size b 
+
+> 2:
+
+Initialize policy πθ, PLT memory H (capacity M ), Reply Buffer B (capacity T ) 
+
+> 3:
+
+for step t = 1 , 2, . . . do  
+
+> 4:
+
+Observe st, take at ∼ πθ(·| st), receive (rt, s t+1 ); store (st, a t, r t, s t+1 , log πθold (at|st), ˆAt) in B 
+
+> 5:
+
+if step t ≥ start learning step then  
+
+> 6:
+
+Sampling (si, a i, r i, s i+1 , log πθold (ai|si), ˆAi)bi=1 from B 
+
+> 7:
+
+if |H| < k then  
+
+> 8:
+
+πalign (·| s) ← πθold (·| s) ▷ fallback  
+
+> 9:
+
+continue  
+
+> 10:
+
+else  
+
+> 11:
+
+Retrieve I(si) = top-k neighbors in H and compute wi(si) (cf.19)  
+
+> 12:
+
+if πθ is discrete (categorical) then  
+
+> 13:
+
+πhist ← P 
+
+> i∈I(si)
+
+wi pi (cf.20)  
+
+> 14:
+
+else if πθ is continuous (gaussian) then  
+
+> 15:
+
+πhist ← P 
+
+> i∈I(si)
+
+wi N (μi, σ 2 
+
+> i
+
+) (cf.21)  
+
+> 16:
+
+Estimate πalign through Sinkhorn plan and barycentric projection (cf.22 ∼ cf.24)  
+
+> 17:
+
+end if  
+
+> 18:
+
+end if  
+
+> 19:
+
+Policy Update (cf.25): 
+
+E(s,a, ˆA)∼B 
+
+h
+
+min 
+
+ πalign (a|s)  
+
+> πθold (a|s)
+
+ˆA, clip( ·, 1±ϵ) ˆA
+
+i  
+
+> 20:
+
+Update θ and Push (st, φ t := πθold (·| st)) into PLT H 
+
+> 21:
+
+end if  
+
+> 22:
+
+end for 
+
+25 E.2 LLM + PLT 
+
+Algorithm 4 LLM Training with PLT  
+
+> 1:
+
+Input: dataset D, parameters θ0, memory M ← ∅ , min-memory Mmin , kNN size k, hardness threshold 
+
+τ , gates α, β , step size η. 
+
+> 2:
+
+for t = 0 , 1, . . . , T do  
+
+> 3:
+
+Sample a minibatch {(xb, y b)}Bb=1 ∼ D . 
+
+> 4:
+
+Compute logits zb = fθ(xb) and output distributions pout  
+
+> b
+
+= Softmax( zb). 
+
+> 5:
+
+for b = 1 , . . . , B do  
+
+> 6:
+
+if |M| ≥ Mmin then  
+
+> 7:
+
+Retrieve Nk(xb) = {(hi, p i)} by kNN over keys ( hb).  
+
+> 8:
+
+Weights wi = Softmax( κ(hb, h i)) and memory barycenter pmem  
+
+> b
+
+= P 
+
+> i∈N k
+
+wi stopgrad( pi). 
+
+> 9:
+
+Fusion gate gfuse  
+
+> b
+
+= σ
+
+
+
+MLP( hb) − α d OT (pout  
+
+> b
+
+, p mem  
+
+> b
+
+)
+
+
+
+. 
+
+> 10:
+
+Fused distribution (no gradient): pfuse  
+
+> b
+
+= stopgrad  (1 − gfuse  
+
+> b
+
+)pout  
+
+> b
+
++ gfuse  
+
+> b
+
+pmem 
+
+> b
+
+. 
+
+> 11:
+
+else  
+
+> 12:
+
+pfuse  
+
+> b
+
+← stopgrad( pout  
+
+> b
+
+). 
+
+> 13:
+
+end if  
+
+> 14:
+
+Surprisal sb = − log pout  
+
+> b
+
+(yb) and hardness gate γb = σ(β(sb − τ )) . 
+
+> 15:
+
+Geometry-aware target πtarget  
+
+> b
+
+= (1 − γb) stopgrad( pout  
+
+> b
+
+) + γb pfuse  
+
+> b
+
+. 
+
+> 16:
+
+end for  
+
+> 17:
+
+Optimize with supervised CE plus distributional regularization: 
+
+L(θ) = 1
+
+B
+
+> B
+
+X
+
+> b=1
+
+
+
+− log pout  
+
+> b
+
+(yb)
+
+| {z }
+
+> CE to labels
+
++ λ H (πtarget  
+
+> b
+
+, p out  
+
+> b
+
+)
+
+| {z }
+
+> PLT distillation
+
+
+
+, 
+
+> 18:
+
+θt+1 ← θt − η∇θL(θ). 
+
+> 19:
+
+Log experience: M ← M ∪ { (stopgrad( hb), stopgrad( pout  
+
+> b
+
+)) }Bb=1 . 
+
+> 20:
+
+end for 
+
+26 F More Experiment 
+
+F.1 Hyperparameter 
+
+Table 7: Key hyperparameters for W2/PLT. We defer full training settings to Appendix F.1. 
+
+Module Hyperparameter Value Description 
+
+LLM memory_size 20000 Memory buffer capacity LLM λW2 1.0 Weight of the internal W2 loss LLM inner_loss_max_weight 0.1 Maximum contribution of the inner loss LLM sinkhorn_reg ( ε) 0.02 Entropic Sinkhorn regularization strength LLM memory_warmup_steps 2000 Steps before activating memory RL horizon × parallel_envs 128 × 40 Rollout buffer size RL ot_bank_capacity 100 OT memory bank capacity RL ot_update_freq 5 OT update frequency (iterations) RL clip_range 0.2 PPO clipping range RL γ, λGAE 0.99, 0.95 Discount factor and GAE coefficient 
+
+F.2 More Experiment Results 
+
+Table 8: Continuous-control results with PPO+M NEMO . We report episodic return as mean ± standard deviation after 2M environment steps. Higher is better. Green indicates relative improvement over PPO, computed as (MNEMO − PPO )/|PPO |.
+
+# Environment PPO PPO+PLT 
+
+# MuJoCo tasks (2M steps) 
+
+# Walker2d 3209 .14 ± 1374 .56 4586 .33 ± 2110 .27 (+42.9%) 
+
+# Reacher −5.52 ± 0.58 −5.26 ± 1.53 (+4.7%) 
+
+# Swimmer 92 .29 ± 0.87 111 .10 ± 5.88 (+20.4%) 
+
+# HalfCheetah 5052 .39 ± 1999 .43 6659 .97 ± 1316 .39 (+31.8%) 
+
+# HumanoidStandup 58355 .59 ± 2351 .22 117143 .71 ± 48593 .62 (+100.7%) 
+
+# Humanoid 311 .98 ± 28 .98 444 .68 ± 62 .63 (+42.5%) 
+
+# Ant 2250 .26 ± 270 .81 2667 .34 ± 297 .72 (+18.5%) 
+
+# Hopper 1851 .90 ± 1522 .27 2378 .05 ± 862 .16 (+28.4%) 
+
+# Box2D tasks (2M steps) 
+
+# BipedalWalker 95 .27 ± 78 .52 264 .86 ± 36 .13 (+178.0%) 
+
+27 Figure 3: Learning curves with PLT compare with PPO baseline cumulative returns on Atari Games. Table 9: Comprehensive Performance Analysis. “+ PLT.” denotes our Wasserstein method. Bold indicates the best performance in each category. Green values represent significant gains over the baseline, and shaded cells highlight key zero-to-one breakthroughs. 
+
+Model Param. General Acc. Retrieval Acc. Official Acc. Conflict Acc. 
+
+Base + PLT. Base + PLT. Base + PLT. Base + PLT. GPT-Nano 2.5M 8.38% 9.09% (+8.5%) 8.38% 10.62% (+26.7%) 0.0% 20.0% (+ ∞%) 10.53% 10.53% GPT-Micro 5M 6.11% 10.39% (+70.0%) 7.02% 11.20% (+59.5%) 0.0% 0.0% 6.98% 11.26% (+61.3%) 
+
+GPT-Mini 10M 8.35% 10.15% (+21.6%) 9.71% 11.49% (+18.3%) 0.0% 0.0% 10.00% 11.22% (+12.2%) 
+
+Gopher 44M 6.05% 11.00% (+81.8%) 7.10% 12.50% (+76.1%) 0.0% 0.0% 7.28% 12.23% (+68.0%) 
+
+OpenAI-GPT 117M 9.23% 10.22% (+10.7%) 10.53% 11.78% (+11.9%) 0.0% 12.5% (+ ∞%) 10.61% 12.86% (+21.2%) 
+
+GPT2 124M 10.83% 12.20% (+12.7%) 12.32% 13.77% (+11.8%) 0.0% 0.0% 8.79% 13.11% (+49.1%) 
+
+GPT2-Medium 355M 11.28% 11.28% 12.00% 12.65% (+5.4%) 0.0% 25.0% (+ ∞%) 11.89% 10.64% GPT2-Large 774M 11.26% 15.82% (+40.5%) 10.00% 18.18% (+81.8%) 40.0% 40.0% 8.33% 17.06% (+104.8%) 
+
+28 Table 10: Training & Long-Context Bucket Performance. “+PLT” denotes our Policy Laplacian Trace variant. Bold indicates the better result within each metric (higher is better for accuracies; lower is better for loss/NLL). Green denotes improvements over baseline. 
+
+Loss (Late) ↓ Move Acc ↑ Pass. Acc ↑ Token Acc (W) ↑ NLL ↓ (Std) 
+
+Model Base +PLT Base +PLT Base +PLT Base +PLT Base +PLT Gopher 1.84 1.16 45.6% 46.6% 32.4% 34.0% 54.5% 58.0% 2.87 (—) 2.81 (1.83) 
+
+GPT-Nano 1.58 1.01 34.1% 34.6% 41.8% 42.7% 56.9% 59.6% 2.96 (—) 2.81 (1.90) 
+
+GPT-Micro 2.03 1.20 48.8% 49.3% 13.2% 22.5% 48.8% 51.8% 3.19 (—) 2.97 (1.82) 
+
+GPT-Mini 1.35 1.05 46.1% 47.7% 35.7% 40.5% 58.7% 59.3% 2.56 (—) 2.44 (1.68) 
+
+OpenAI GPT 1.80 1.68 45.2% 47.9% 33.8% 40.7% 58.7% 60.0% 2.80 (—) 2.71 (2.00) 
+
+GPT-2 1.71 1.01 41.8% 43.9% 30.4% 32.3% 56.3% 59.7% 2.92 (—) 2.58 (1.86) 
+
+GPT-2 Medium 1.70 1.23 40.6% 42.5% 37.8% 42.8% 54.6% 55.8% 2.90 (—) 2.58 (1.86) 
+
+Table 11: Policy Laplacian Trace (PLT) Enhanced Few-Shot Learning. +PLT denotes our Wasserstein memory method with Policy Laplacian Trace. Bold indicates the best performance within each row. Green values denote absolute improvements over baseline, green shading highlights significant few-shot gains.                                                                                      
+
+> Model Param. Base Categories Few-Shot (New Cat.) Overall Few-Shot Gain
+> Baseline +PLT Baseline +PLT Baseline +PLT Abs. ∆Rel. GPT-Micro 5M 1.0000 1.0000 0.1078 0.3922 0.78 0.85 +0.2844 ×3.64 GPT-Nano 2.5M 1.0000 1.0000 0.0000 0.0000 0.70 0.70 0.0000 –GPT-Mini 10M 1.0000 1.0000 0.1386 0.1683 0.82 0.83 +0.0297 ×1.21 Gopher-44M 44M 0.9794 1.0000 0.0097 0.1359 0.85 0.90 +0.1262 ×14.0 OpenAI-GPT 117M 0.9697 1.0000 0.0000 0.0099 0.88 0.93 +0.0099 ∞
+> GPT-2 124M 0.9906 0.9906 0.0213 0.1489 0.89 0.90 +0.1276 ×6.99 GPT-2-Medium 355M 0.9794 1.0000 0.0000 0.0000 0.90 0.93 0.0000 –GPT-2-Large 774M 1.0000 0.9703 0.0000 0.0101 0.91 0.87 +0.0101 ∞
+
+F.3 Ablation on neighborhood size k
+
+We study the sensitivity of our method to the neighborhood size k used for retrieving historical policies / constructing local neighborhood relations in Wasserstein space. Figure 4 reports results on A TARI ALIEN with 
+
+k ∈ { 5, 10 , 20 , 50 }. Overall, performance improves as k increases: k=20 and k=50 consistently outperform smaller neighborhoods, with k=50 achieving the best final return. In contrast, very small neighborhoods (e.g., k=5 ) yield weaker late-stage performance, suggesting that overly sparse local graphs provide noisy or incomplete estimates of the underlying policy geometry, which reduces the effectiveness of Laplacian-style regularization and neighborhood-based updates. Notably, compared to the baseline, our method continues to improve beyond mid training, whereas the baseline tends to plateau. These observations support the intuition that reliable local neighborhood structure in Wasserstein space is important for our approach. In practice, we find that moderate-to-large k (e.g., 20 ) provides a favorable trade-off between performance and computation. 
+
+F.4 Ablation on the Alignment Kernel in Eq. 22 
+
+We conduct an additional ablation on the alignment kernel used in Eq. 22 to assess the effect of different similarity/regularization choices. Concretely, we compare (i) a pure KL alignment, (ii) a Wasserstein-only 29 Figure 4: Ablation on the neighborhood size k on A TARI ALIEN . Curves show mean evaluation return over training steps; shaded areas indicate variability across seeds. (PLT) variant, and (iii) the combined objective in Eq. 22. We instantiate all variants within PPO and evaluate on the Atari DonkeyKong environment. Table 12 reports mean episodic return and standard deviation across seeds. The combined alignment in Eq. 22 achieves the best average performance and the lowest variance, supporting our motivation for coupling local stability (KL anchoring) with transport-aware alignment (Wasserstein) rather than relying on either component alone. Table 12: Kernel ablation on Atari DonkeyKong . Mean ± std episodic return over seeds. The combined alignment in Eq. 22 performs best and yields lower variance.                
+
+> Method (PPO) Return (mean ±std)
+> PLT + KL (Eq. 22) 4249 .84 ±458 .58
+> PLT ( Wasserstein-only )4207 .00 ±627 .33
+> PLT + KL (KL-only alignment) 4140 .70 ±718 .25
+> Baseline PPO 3397 .04 ±774 .55
+
+F.5 PLT vs. Simpler History-Aware Baselines 
+
+To isolate whether PLT’s benefits stem from its Wasserstein-Laplacian structure or merely from smoothing with historical information, we compare against two simpler baselines on CarRacing-v2: Parameter EMA 
+
+applies a uniform exponential moving average to θt, independent of the current state; Output EMA smooths 30 the action distribution in simplex geometry, also with a state-independent coefficient. Table 13 shows that both baselines score negatively, indicating that uniform history smoothing does not help, and can actively hurt, in a continuous control task with rapidly changing state contexts. PLT, by contrast, achieves a positive return. Two factors contribute: (i) PLT retrieves state-specific historical neighbours, so the smoothing direction adapts to the current input, and (ii) the Wasserstein barycenter respects the geometry of the action space, penalising large transport displacements rather than mixing probabilities in simplex coordinates. This suggests that neither history-awareness alone nor transport geometry alone suffices; their combination is what makes PLT effective. Table 13: CarRacing-v2: PLT vs. simpler history-aware baselines. Higher is better. Method Smooth space Input-conditioned Return ↑
+
+Parameter EMA Θ (parameter) No −41 .26 
+
+Output EMA ∆V −1 (simplex) No −34 .43 
+
+PLT (ours) P2(A) (Wasserstein) Yes 14 .86 
+
+F.6 Low-Dimensionality and Manifold Diagnostics 
+
+Motivation. A central premise of this work is that, for each input x, the realized policy trajectory {πθt (· | 
+
+x)}t does not fill the ambient parameter space but instead concentrates on an experience-induced low-dimensional subset of P2(A) (idealized as a submanifold). To empirically substantiate this premise and to quantify the geometric effect of PLT, we conduct diagnostics on policy snapshots along training and report three complementary geometry indicators: (i) effective dimension , (ii) local (intrinsic) dimension , and (iii) 
+
+trajectory curvature in Wasserstein space. 3
+
+Evidence for experience-induced low-dimensional structure. Despite operating in an ambient parameter space of roughly 10 6 dimensions, the policy trajectory exhibits a markedly low effective dimension: the estimated effective dimension is approximately 46 , corresponding to a compression ratio exceeding 2 × 10 4:1 .This provides direct empirical support that the learned policies concentrate on a low-dimensional structure, consistent with the “experience-induced Wasserstein policy manifold” hypothesis. 
+
+Geometry regularization induced by PLT. We compare the above diagnostics between the baseline train-ing and +PLT. Across matched training budgets, PLT consistently yields a smoother and more concentrated 
+
+trajectory in Wasserstein space: • Effective dimension: decreases by 0.4% (paired t-test: t(31) = 2 .98 , p = 0 .007 ), indicating slightly stronger concentration of policy iterates. • Trajectory curvature: decreases by 9.9% (t(31) = 3 .12 , p = 0 .004 ), suggesting that PLT substan-tially suppresses jagged, geometry-unaware jumps and promotes smoother policy evolution. • Local (intrinsic) dimension: decreases by 4.7% (t(31) = 0 .93 , p = 0 .360 ); while not statistically significant at α = 0 .05 , the trend is directionally consistent with the above measures.      
+
+> 3We report mean ±s.d. over seeds and perform paired two-sided t-tests at α= 0 .05 .
+
+31 Statistical testing protocol. All tests use paired, two-sided t-tests across n = 32 paired runs (degrees of freedom 31 ), with significance level α = 0 .05 . The resulting statistics are: • Effective dimension: t(31) = 2 .98 , p = 0 .007 .• Trajectory curvature: t(31) = 3 .12 , p = 0 .004 .• Local dimension: t(31) = 0 .93 , p = 0 .360 .
+
+Takeaway. Together, these diagnostics provide converging empirical evidence that (i) policy learning trajectories concentrate on a low-dimensional structure in Wasserstein space, and (ii) PLT acts as a Laplacian-style geometric regularizer that makes this structure more coherent (lower effective dimension) and the trajectory smoother (lower curvature). This supports the paper’s key claim that one can learn and exploit policy geometry from experience rather than relying solely on parameter- or KL-scale control. 
+
+F.7 Additional Evaluation on Qwen3-4B 
+
+To examine whether the benefits of PLT extend beyond the GPT-family models, we evaluate Qwen3-4B on Long-Range Factual Recall using three independent seeds. This experiment extends the controlled recall task described in Section 5.2 and Appendix I.2.2. The task requires the model to recover the latest valid factual update under controlled query–evidence distances, overwrites, and distractors. We compare the baseline model with its PLT-enhanced counterpart. Table 14: Qwen3-4B results on Long-Range Factual Recall from three independent seeds. Accuracy changes are reported in percentage points (pp). The NLL change is an absolute difference. Bold indicates the better result for each metric. Metric Baseline +PLT Change Weighted Token Accuracy ↑ 39.86% 44.69% +4.83 pp Move Accuracy ↑ 49.31% 56.06% +6.75 pp Final NLL ↓ 3.085 2.053 −1.032 
+
+As shown in Table 14, PLT improves Weighted Token Accuracy by 4.83 percentage points and Move Accuracy by 6.75 percentage points. It also reduces Final NLL from 3.085 to 2.053, with NLL reductions observed in all three seeds. These results extend the empirical evidence for PLT to Qwen3-4B in this controlled recall setting. The corresponding runtime and memory measurements are reported in Appendix G.3. This additional evaluation covers Long-Range Factual Recall only. It does not establish performance on the other two stress tests at the Qwen3-4B scale or within a complete RLHF/RLVR pipeline. Such extensions require separate evaluation. 32 G Overhead of PLT: Memory and Computation 
+
+Scope. This appendix summarizes the additional memory and compute overhead introduced by Policy Laplacian Trace (PLT) relative to the base optimizer, separating (i) RL/MDP policies and (ii) LLMs-as-policies. We emphasize that PLT is modular: its overhead is controlled by the trace capacity, the stored representation, and the OT approximation used for fusion. 
+
+Empirical wall-clock overhead. To complement the asymptotic analysis, we also report a representative wall-clock comparison on Atari N AME THIS GAME -V5 under the same training budget and hardware setting. The baseline PPO run takes 1d 18 h 28 m 31 s, while PPO+PLT takes 1d 19 h 49 m 35 s. This corresponds to an additional 1h 21 m 04 s, or a relative overhead of approximately 3.18% .Table 15: Representative wall-clock overhead on Atari N AME THIS GAME -V5. Both runs use the same environment budget and hardware configuration.                
+
+> Method Wall-clock time (NVIDIA 4060(8G)) Absolute overhead Relative overhead
+> PPO Baseline 42 h28 m31 s––PPO+PLT 43 h49 m35 s+1 h21 m04 s+3 .18%
+
+G.1 RL/MDP Setting 
+
+Storage. With trace capacity M , PLT stores (i) a state embedding z(s) ∈ Rdz and (ii) a compact repre-sentation of the policy at that state (e.g., distribution parameters) of dimension dϕ. The asymptotic storage is 
+
+O M (dz + dϕ), dϕ =
+
+(
+
+2da, continuous actions (e.g., Gaussian mean/scale) 
+
+|A| , discrete actions (probability vector) . (43) 
+
+Example. For M =10 4, dz =64 , da=6 (continuous), the additional footprint is 10 4(64 + 2 · 6) = 7 .6 × 10 5
+
+floats ≈ 3.0 MB with float32. 
+
+Compute. Let Q denote the number of queried states for which PLT fusion is enabled in one base update. For each query, PLT adds three operations: retrieval from the trace, local aggregation of retrieved policy representations, and a small Sinkhorn-based OT fusion step. With exact nearest-neighbor search, the additional cost per update is 
+
+O QM d z + Qkd ϕ + Qm 2I , (44) where the three terms correspond to trace retrieval, local historical-policy construction, and entropic OT fusion, respectively. With approximate nearest-neighbor indexing or sparse fusion, the retrieval and fusion costs can be further amortized. In our Atari N AME THIS GAME -V5 run, this theoretical overhead translates to only a 3.18% wall-clock increase over PPO, suggesting that the dominant training cost remains the base rollout and optimization pipeline rather than PLT fusion. 
+
+G.2 LLM Setting 
+
+Storage. For LLMs, naively storing full next-token distributions is prohibitive. If PLT stores N trace entries (e.g., N ≈ L×K for sequence length L and K entries per position) and records both a hidden-state key of dimension dh and a full vocabulary distribution of size V , the storage scales as 
+
+O N (dh + V ), (45) 33 which can reach multi-GB for typical V ≈ 50 k. In practice, our implementation uses a compressed 
+
+representation (e.g., a semantic embedding proxy) of dimension dsem ≈ dh instead of storing full distributions, reducing storage to 
+
+O N (dh + dsem ). (46) 
+
+Example (GPT-2 Small). With L=1024 , K=10 so N =10 ,240 , dh=768 , V =50 ,257 : storing full distribu-tions would be ≈ 2.1 GB (float32), whereas a compressed (dh+dsem ) ≈ 1536 representation is ≈ 63 MB. 
+
+Compute. Let B be the batch size, T the sequence length, and Q ≤ BT the number of tokens selected by the hardness gate for PLT fusion. In the worst case, Q = BT ; in practice, sparse gating makes Q substantially smaller. For each selected token, PLT performs memory retrieval over hidden-state keys and fuses the retrieved distributions in a compressed semantic space. With exact retrieval, the additional cost is 
+
+O(QN d h + Qkd sem ) , (47) where N is the number of memory entries, dh is the hidden-state dimension, k is the number of retrieved neighbors, and dsem is the compressed semantic-policy dimension. If PLT were applied to all tokens without sparse gating, this becomes O(BT N d h + BT kd sem ). Exact vocabulary-level OT would require a V × V
+
+transport cost and is therefore avoided; the semantic proxy reduces fusion from vocabulary-scale transport to 
+
+O(kd sem ) per selected token. 
+
+Practical overhead. In practice, the overhead is controlled by the trace size, query ratio, neighborhood size, and Sinkhorn parameters. For the RL setting, a representative Atari N AME THIS GAME -V5 run shows a wall-clock increase of only 3.18% over PPO. For LLMs, the overhead depends more strongly on the gating ratio Q/ (BT ) and memory size N ; compressed storage and sparse token-level fusion are therefore important for scalability. 
+
+Key implementation knobs. To balance performance and overhead, PLT exposes: (i) fixed-capacity FIFO or similarity-prioritized trace, (ii) compressed policy representations (semantic proxies), (iii) sparse retrieval/fusion via gating, and (iv) small-batch entropic OT with m ∈ [8 , 32] .
+
+Deployment note. PLT is designed to be optional at inference: one can disable fusion at test time to recover the base model’s latency profile, while retaining PLT benefits during training. 
+
+G.3 Empirical Overhead on Qwen3-4B 
+
+We measure the computational overhead of PLT in the Qwen3-4B experiment described in Appendix F.7. Table 16 reports median training-step time, throughput, and peak GPU memory under the tested H100 configuration. Relative changes are computed with respect to the baseline. Table 16: Runtime and GPU-memory measurements for Qwen3-4B under the tested H100 configuration. Bold indicates the better result for each metric. Metric Baseline +PLT Relative change Median step time (ms) ↓ 314.21 325.39 +3.56% Throughput (tokens/s) ↑ 4,124.6 3,982.9 −3.44% 
+
+Peak GPU memory (GB) ↓ 8.789 9.362 +6.52% 34 PLT increases median step time from 314.21 to 325.39 ms. Throughput decreases from 4,124.6 to 3,982.9 tokens/s, while peak GPU memory increases from 8.789 to 9.362 GB. These measurements indicate modest additional training overhead under the tested configuration. 
+
+Memory scaling. We also measure retrieval and aggregation time at two trace capacities. As shown in Table 17, increasing the trace from 2,000 to 20,000 records changes the measured time from 2.093 to 2.324 ms. The trace containing 20,000 records requires approximately 217.9 MB of storage. This trace-storage measurement is distinct from the total peak GPU memory reported in Table 16. Table 17: Retrieval and aggregation time at two trace capacities under the tested Qwen3-4B/H100 configura-tion. Trace records Retrieval/aggregation time (ms) 2,000 2.093 20,000 2.324 These measurements characterize the runtime and storage costs of the tested implementation and memory capacities. They do not imply constant-time retrieval as the trace grows. Together with Appendix F.7, they report the observed performance–overhead trade-off, but do not establish a performance advantage under an equal wall-clock training budget. 35 H Theoretical proof 
+
+Notation S denotes the state space and A the action space equipped with a norm ∥ · ∥ . P2(A) is the set of Borel probability measures on A with finite second moment. W2(·, ·) is the 2-Wasserstein distance on P2(A),and W2,ε is its entropic-regularized surrogate (e.g., Sinkhorn OT) with regularization strength ε > 0. A stochastic policy is written as π(· | s), and when parameterized we write πθ(· | s) with parameter θ ∈ Θ ⊂ Rd.We use t to index optimization iterations / interaction steps, and i, j to index samples stored in a buffer. The visited (or replay-buffer) state set at time t is St = {si}ti=1 , and we abbreviate πi := π(· | si) (or πθi (· | si)
+
+when emphasizing parameters). A state representation for similarity is φ : S → Rm, κ(·) is a kernel, h > 0
+
+is its bandwidth, and k denotes the neighborhood size for kNN graphs. The experience-induced graph is 
+
+Gt = ( Vt, E t) with node set Vt = St, edge set Et, and symmetric nonnegative weights wij = wji ≥ 0;
+
+Nk(si) is the k-nearest-neighbor set of node si in Gt. Λs ⊂ P 2(A) denotes the realizable policy set at state s.
+
+KL( μ∥ν) is the Kullback–Leibler divergence between measures μ and ν (assumed finite when used). λ ≥ 0
+
+is the geometric-regularization coefficient, and η > 0 is a step size. ℓt(μ) denotes a task-driven local objective or surrogate loss functional evaluated at a candidate policy distribution μ. For a measurable map F : A → A ,
+
+F#μ denotes the pushforward measure. Id : A → A is the identity map. For μ ∈ P 2(A), TμP2(A) denotes the (Otto) tangent space used in Wasserstein first-variation calculus. L2(μ) denotes square-integrable vector fields and ⟨u, v ⟩L2(μ) := R u(a)⊤v(a) dμ (a). We write Log μ(ν) for the (possibly set-valued) Wasserstein logarithm direction; when the OT map Tμ→ν is unique, Log μ(ν) = Tμ→ν − Id .
+
+H.1 Experience-Induced Geometry and the Wasserstein Policy Operator 
+
+Scope and purpose This subsection fixes the mathematical objects used throughout the paper. The goal is to make precise (i) what the policy distributions live on, (ii) what geometric structure is induced by experience, and (iii) how the proposed update can be viewed as a proximal/geometric step. Proofs are deferred unless explicitly stated. (see, e.g., (Ambrosio et al., 2005; Villani et al., 2008) for the first-variation formula and Otto calculus; (Cuturi, 2013; Peyré et al., 2019) for entropic OT smoothness and dual potentials). 
+
+Definition H.1 (Policy as a point in Wasserstein space) . Let (A, ∥ · ∥ ) be the action space and P2(A) the set of Borel probability measures with finite second moment. A (stochastic) policy is a state-indexed family of measures 
+
+π(· | s) ∈ P 2(A), s ∈ S , (48) equipped with the 2-Wasserstein metric W2 on P2(A). Optionally, we use the entropic OT surrogate W2,ε as a computationally tractable approximation of W2.
+
+Assumption H.2 (Realizable policy family as a benign finite-dimensional set) . Let Θ ⊂ Rd be a parameter space and {πθ(· | s)}θ∈Θ a parameterized policy family. For each state s, define the realizable set 
+
+Λs := πθ(· | s) : θ ∈ Θ ⊂ P 2(A). (49) We assume Λs is locally well-behaved (e.g., a finite-dimensional C1 embedded submanifold of P2(A) or admits a locally smooth chart/retraction), so that local geodesic approximations and projections/retractions onto Λs are meaningful. 
+
+Definition H.3 (Experience-induced state graph) . Let St = {si}ti=1 denote the set of visited states (or a replay buffer subset) and let φ : S → Rm be a state representation used for similarity. We build an undirected (typically kNN) graph Gt = ( Vt, E t) with nodes Vt = St and symmetric weights 
+
+wij ≥ 0, wij = 0 if (i, j ) /∈ Et, wij = wji , (50) 36 e.g., wij = κ(∥φ(si) − φ(sj )∥/h ) for a kernel κ and bandwidth h. We write Nk(si) for the neighborhood of si in Gt.
+
+Definition H.4 (Experience-induced policy Dirichlet energy) . Associate each visited state si with its policy measure πi := π(· | si) ∈ P 2(A). The (quadratic) memory/geometry energy is the Wasserstein graph Dirichlet energy 
+
+Emem ({πi}ti=1 ) := 12
+
+> t
+
+X
+
+> i,j =1
+
+wij W 22 (πi, π j ). (51) When using entropic OT, we replace W2 by W2,ε . More generally, the p-Dirichlet version is 
+
+E(p)mem ({πi}) := 1
+
+p
+
+X
+
+> i,j
+
+wij W p 
+
+> 2
+
+(πi, π j ), p ≥ 1, (52) which induces a nonlinear (graph) p-Laplacian geometry. 
+
+Lemma H.5 (First variation induces a Wasserstein graph Laplacian) . Let A ⊂ Rd be convex and equip P2(A)
+
+with the quadratic-cost 2-Wasserstein metric W2 induced by c(a, b ) = ∥a − b∥22. Consider the weighted Dirichlet energy on a collection of policies {πℓ}nℓ=1 ⊂ P 2(A):
+
+Emem ({πℓ}nℓ=1 ) := 12
+
+> n
+
+X
+
+> ℓ,m =1
+
+wℓm W 22 (πℓ, π m), wℓm = wmℓ ≥ 0. (53) 
+
+Fix a node i and assume: (1) Let πi be absolutely continuous w.r.t. Lebesgue measure on A;(2) for every j with wij > 0, the optimal transport from πi to πj is induced by an (a.e.) unique map 
+
+Ti→j : A → A .Define the (single-valued) Wasserstein logarithm direction 
+
+log πi (πj ) := Ti→j − Id ∈ L2(πi). (54) 
+
+Let v ∈ Tπi P2(A) and consider the perturbation πτi := (Id + τ v )#πi for τ small. Then the directional derivative of Emem along v exists and satisfies 
+
+ddτ τ =0 
+
+Emem (π1, . . . , π τi , . . . , π n) = −
+
+D nX
+
+> j=1
+
+wij log πi (πj ), v 
+
+E
+
+> L2(πi)
+
+. (55) 
+
+Equivalently, the Wasserstein–Riemannian (Otto) gradient of Emem with respect to πi is 
+
+∇W2 
+
+> πi
+
+Emem = −
+
+> n
+
+X
+
+> j=1
+
+wij log πi (πj ) = 
+
+> n
+
+X
+
+> j=1
+
+wij (Id − Ti→j ). (56) 
+
+Proof. Write Emem = 12
+
+P 
+
+> ℓ,m
+
+wℓm W 22 (πℓ, π m) and differentiate only the terms that depend on πi. Using symmetry wℓm = wmℓ and W2(πℓ, π m) = W2(πm, π ℓ), we can rewrite the πi-dependent part as 
+
+Emem (π1, . . . , π i, . . . , π n) = 
+
+> n
+
+X
+
+> j=1
+
+wij W 22 (πi, π j ) + (terms independent of πi). (57) 37 Hence, 
+
+ddτ τ =0 
+
+Emem (π1, . . . , π τi , . . . , π n) = 
+
+> n
+
+X
+
+> j=1
+
+wij 
+
+ddτ τ =0 
+
+W 22 (πτi , π j ). (58) We now invoke the standard Otto-calculus first-variation identity for the squared 2-Wasserstein distance (see, e.g., (, Ch. 8–10) (Villani et al., 2008)): under Assumptions (1)–(2), the functional μ 7 → 12 W 22 (μ, ν ) has Wasserstein (Otto) gradient at μ equal to 
+
+∇W2
+
+> μ
+
+ 12 W 22 (μ, ν )
+
+
+
+= − log μ(ν) = Id − Tμ→ν , (59) and consequently, for the perturbation μτ = (Id + τ v )#μ,
+
+ddτ τ =0 
+
+ 12 W 22 (μτ , ν )
+
+
+
+= ∇W2
+
+> μ
+
+  12 W 22 (μ, ν ) , v L2(μ) = −⟨ log μ(ν), v ⟩L2(μ). (60) Applying (60) with μ = πi and ν = πj gives 
+
+ddτ τ =0 
+
+W 22 (πτi , π j ) = −2⟨log πi (πj ), v ⟩L2(πi). (61) Substituting (61) into (58) yields 
+
+ddτ τ =0 
+
+Emem (π1, . . . , π τi , . . . , π n) = −2
+
+D nX
+
+> j=1
+
+wij log πi (πj ), v 
+
+E
+
+> L2(πi)
+
+. (62) Finally, note that our definition of Emem contains a prefactor 12 , while the πi-dependent part in (57) contributes two symmetric copies (the (i, j ) and (j, i ) terms). These cancel the factor 2 above, yielding exactly 
+
+ddτ τ =0 
+
+Emem (π1, . . . , π τi , . . . , π n) = −
+
+D nX
+
+> j=1
+
+wij log πi (πj ), v 
+
+E
+
+> L2(πi)
+
+. (63) By the Riesz representation of the differential in the Otto metric, this identifies the Wasserstein gradient as 
+
+∇W2 
+
+> πi
+
+Emem = − P 
+
+> j
+
+wij log πi (πj ) = P 
+
+> j
+
+wij (Id − Ti→j ).
+
+Remark H.6 (Non-uniqueness and discrete policies: subgradients / entropic smoothing) . If the OT map from 
+
+πi to πj is not unique, the Wasserstein logarithmic direction becomes set-valued (equivalently, the optimal coupling may be non-unique), so the Otto gradient in Lemma H.5 should be interpreted in a subdifferential sense (Ambrosio et al., 2005; Divol et al., 2025). Let ∂W2 
+
+> πi
+
+denote the metric (Wasserstein) subdifferential. Then one can replace Lemma H.5 by the inclusion 
+
+∂W2 
+
+> πi
+
+Emem ∋ − 
+
+> n
+
+X
+
+> j=1
+
+wij ξi→j , ξi→j ∈ log πi (πj ), (64) i.e., any selection of optimal couplings (or optimal maps when they exist) yields a valid element of the subdifferential and hence a valid descent direction for the Wasserstein gradient flow. For discrete policies (finite action space), a convenient alternative is to replace W 22 by the entropic OT surrogate W 22,ε with ε > 0. In a discrete action space, W 22,ε is everywhere differentiable with respect to the probability vector on the simplex, and its gradient is given by the (centered) Sinkhorn dual potentials returned 38 by the Sinkhorn algorithm (equivalently, by the gradient of the entropic OT dual objective with respect to the source marginal) (Cuturi, 2013; Peyré et al., 2019). Consequently, the entropic energy 
+
+Eε
+
+> mem
+
+({πℓ}) := 12
+
+> n
+
+X
+
+> ℓ,m =1
+
+wℓm W 22,ε (πℓ, π m) (65) is differentiable on the simplex, and the resulting “Laplacian force” at node i is simply the sum of the neighbor-wise entropic OT gradients: 
+
+∇πi Eε 
+
+> mem
+
+=
+
+> n
+
+X
+
+> j=1
+
+wij ∇πi
+
+ 12 W 22,ε (πi, π j )
+
+
+
+, (66) which directly matches the gradients implicitly computed by our Sinkhorn-based OT-fuse implementation. 
+
+Definition H.7 (Policy Laplacian Trace (PLT) as an update map) . Fix a time t and a query state st with current policy πt(· | st). Let Nk(st) be its neighborhood in the experience-induced graph, with corresponding neighbor policies {πj (· | sj )}j∈N k (st) and weights {wtj }. Given a task-driven local signal denoted by ℓt(·),define the fused/updated policy distribution as 
+
+πfuse  
+
+> t
+
+∈ arg min 
+
+> μ∈Λst
+
+n
+
+ℓt(μ) + λ
+
+2
+
+X 
+
+> j∈N k(st)
+
+wtj W 22 (μ, π j ) + 1
+
+η KL( μ∥πt)
+
+o
+
+. (67) We define the operator 
+
+PLT t : ( πt, {πj }j∈N k (st), ℓ t) 7 → πfuse  
+
+> t
+
+. (68) 
+
+Lemma H.8 (PLT is the implicit Euler (proximal) step of a composite geometric energy) . Fix an iteration t
+
+and a state st. Let Λst be a nonempty, closed, convex subset of the probability simplex ∆m−1 (finite action space with m actions). 4 Let πt ∈ Λst be the current policy at st.Let ℓt : Λ st → R ∪ { +∞} be proper, lower semicontinuous, and convex. Let {(πi, w i)}i∈N t be the retrieved neighbour policies with weights wi ≥ 0 and P 
+
+> i∈N t
+
+wi = 1 . Let d : Λ st × Λst → R+ be a metric such that the map π 7 → 12 d2(π, π i) is convex on Λst for each i ∈ N t (e.g., d = W2,ε with fixed ground cost and ε > 0). Define the memory potential 
+
+Φt(π) := 12
+
+X
+
+> i∈N t
+
+wi d2(π, π i), Jt(π) := ℓt(π) + λ Φt(π),
+
+for some λ ≥ 0.For any stepsize η > 0, define the PLT update as the unique minimizer 
+
+πt+1 := arg min 
+
+> π∈Λst
+
+n
+
+Jt(π) + 1
+
+η KL (π∥πt)
+
+o
+
+. (69) 
+
+Then: 1. (Existence and uniqueness) The minimization problem (69) admits a unique solution πt+1 ∈ Λst .2. (Implicit Euler / proximal step) πt+1 is exactly the implicit Euler step of the DKL -gradient flow of Jt
+
+on Λst , i.e., it satisfies the first-order optimality condition 
+
+0 ∈ ∂Jt(πt+1 ) + 1
+
+η ∂πDKL (π∥πt) π=πt+1 + NΛst (πt+1 ), (70) 
+
+where NΛst (·) denotes the normal cone of Λst .    
+
+> 4For Gaussian policies, replace ∆m−1by the parameter manifold and interpret KL as a Bregman divergence induced by the log-partition; the statement remains identical.
+
+39 3. (Trust region in distribution space) Moreover, 
+
+Jt(πt+1 ) + 1
+
+η DKL (πt+1 ∥πt) ≤ J t(πt), (71) 
+
+so the step enforces a DKL -proximal trust region while decreasing the composite energy. 
+
+Proposition H.9 (Cumulative W2 drift control) . Fix a state s and let Λs ⊂ P 2(A) satisfy Hypothesis H.2 with diameter D < ∞, sectional curvatures bounded in [−κmin , κ max ], and intrinsic dimension ds. Suppose the PLT update (Eq. 15) is run for T steps with step size η small enough that each πt+1 remains within the injectivity radius of πt on Λs. Then there exists a constant C = C(D, κ max ) > 0 such that  
+
+> T−1
+
+X
+
+> t=0
+
+W 22 (πt+1 , π t) ≤ C η J0(π0) + C η λ  
+
+> T−1
+
+X
+
+> t=1
+
+Φt(πt) − Φt−1(πt) + C η  
+
+> T−1
+
+X
+
+> t=1
+
+ℓt(πt) − ℓt−1(πt) .
+
+In particular, if the neighbourhood structure evolves slowly—i.e., PT −1 
+
+> t=1
+
+|Φt(πt) − Φt−1(πt)| = o(T ) and the task loss is Lipschitz with bounded gradient along the trajectory—then  
+
+> T−1
+
+X
+
+> t=0
+
+W 22 (πt+1 , π t) ≤ C η J0(π0) + o(η T ).
+
+Proof sketch. The argument has three steps. 
+
+Step 1: Local KL– W2 comparability. By Hypothesis H.2, the visited policies {πt}Tt=0 lie on a compact 
+
+C2 submanifold Λs ⊂ P 2(A). On any compact Riemannian manifold, the Fisher–Riemannian metric gF and the metric gW induced by the ambient W2 geometry are uniformly equivalent (Amari, 2016; Ay et al., 2017): there exists c > 0 such that gW ≤ c g F pointwise on Λs. Since KL is locally the squared Fisher geodesic distance, KL( μ∥ν) = 12 ∥v∥2 
+
+> gF
+
++ O(∥v∥3 
+
+> gF
+
+) where v is the tangent vector from μ to ν, the injectivity-radius assumption ensures the cubic remainder is dominated, giving 
+
+W 22 (πt+1 , π t) ≤ c KL( πt+1 ∥πt) for all t. 
+
+Step 2: Per-step descent. Lemma H.8 gives KL( πt+1 ∥πt) ≤ η [Jt(πt) − J t(πt+1 )] . Combining with (H.1), 
+
+W 22 (πt+1 , π t) ≤ c η [Jt(πt) − J t(πt+1 )] .
+
+Step 3: Summation and neighbourhood drift. Summing (H.1) over t = 0 , . . . , T − 1: 
+
+> T−1
+
+X
+
+> t=0
+
+W 22 (πt+1 , π t) ≤ c η  
+
+> T−1
+
+X
+
+> t=0
+
+[Jt(πt) − J t(πt+1 )] = c η 
+
+h
+
+J0(π0) − J T −1(πT ) +  
+
+> T−1
+
+X
+
+> t=1
+
+ Jt(πt) − J t−1(πt)i
+
+(72) 
+
+≤ c η J0(π0) + c η  
+
+> T−1
+
+X
+
+> t=1
+
+Jt(πt) − J t−1(πt) ,
+
+where (72) follows from re-indexing the second sum. Expanding Jt = ℓt + λΦt and applying the triangle inequality yields (H.9). The simplified bound (H.9) follows when the neighbourhood drift terms are o(T ),which holds when the PLT buffer is sufficiently large and retrieval is stable. 40 Corollary H.10 (Small-step expansion: task drift + Laplacian-type smoothing) . Assume in addition that 
+
+Λst is a smooth Riemannian manifold endowed with a distance d such that, on a geodesically convex neighbourhood U ⊂ Λst containing πt, each πi ∈ U is connected to π by a unique minimizing geodesic and 
+
+∇π
+
+ 12 d2(π, π i)
+
+
+
+= − log π(πi), ∀π ∈ U , (73) 
+
+where log π(πi) ∈ TπΛst denotes the Riemannian logarithm map. Assume ℓt is C1 on U and πt+1 ∈ U .Then πt+1 satisfies the implicit equation 
+
+1
+
+η grad DKL DKL (·∥ πt) πt+1 + grad DKL ℓt(πt+1 ) − λ X
+
+> i∈N t
+
+wi log πt+1 (πi) = 0 , (74) 
+
+and, as η → 0, admits the first-order expansion in Tπt Λst :
+
+πt+1 = πt − η
+
+
+
+grad DKL ℓt(πt) − λ X
+
+> i∈N t
+
+wi log πt (πi)
+
+
+
++ o(η). (75) 
+
+In particular, the memory term P 
+
+> i
+
+wi log πt (πi) is a Laplacian-type smoothing direction: it points from 
+
+πt towards the (weighted) barycentric neighbourhood in the geometry induced by d.
+
+Remark (operator vs. storage). Definitions H.4–H.7 emphasize that memory enters learning through an 
+
+operator (a variational update rule) rather than a particular storage mechanism: any buffer that provides 
+
+{(si, π (· | si)) } together with a graph construction yields the same mathematical object. 
+
+H.2 Metric Mismatch: KL Divergence and Wasserstein Distance 
+
+To motivate the choice of the Wasserstein metric for our analysis, we first demonstrate a fundamental limitation of the standard KL divergence trust region. Specifically, we show that constraining the KL divergence does not imply a bound on the Wasserstein-2 displacement, which is the geometric quantity governing the transport cost. 
+
+Lemma H.11 (KL does not control W2 without additional structure) . There is no universal constant C > 0
+
+such that W2(ν, μ ) ≤ CpDKL (ν∥μ) holds for all pairs (ν, μ ) ∈ P 2(Rd). In particular, one can construct a sequence of (Gaussian) measures with DKL (νn∥μn) → 0 while W2(νn, μ n) → ∞ .
+
+Remark (When KL does control W2). Such a control can hold under additional regularity/compactness assumptions, e.g., when the reference measure satisfies a T2/log-Sobolev-type condition, or when supports / second moments are uniformly bounded, yielding bounds of the form W 22 (ν, μ ) ≲ DKL (ν∥μ) with problem-dependent constants. Our lemma rules out only a structure-free (universal) control. 
+
+Proof. We prove this by constructing an explicit counterexample using Gaussian distributions with shifting means and expanding variances. For each n ∈ N, define: 
+
+Pn = N (n, n 4), Qn = N (0 , n 4). (76) Note that both distributions share the same variance σ2 
+
+> n
+
+= n4 but have means separated by μPn − μQn = n.
+
+1. KL divergence vanishes The KL divergence between two univariate Gaussians P = N (μ1, σ 2)
+
+and Q = N (μ2, σ 2) is given by the formula DKL (P ∥Q) = (μ1−μ2)2 
+
+> 2σ2
+
+. Substituting the parameters for our sequence: 
+
+DKL (Pn∥Qn) = (n − 0) 2
+
+2 · n4 = n2
+
+2n4 = 12n2 . (77) Clearly, as n → ∞ ,
+
+DKL (Pn∥Qn) → 0. (78) 41 2. Wasserstein distance diverges. The squared Wasserstein-2 distance between two Gaussians is given by 
+
+W 22 (N (μ1, σ 21 ), N (μ2, σ 22 )) = ( μ1 − μ2)2 + ( σ1 − σ2)2. Since σ1 = σ2 = n2, the variance term vanishes, and the distance is purely determined by the shift in means: 
+
+W 22 (Pn, Q n) = ( n − 0) 2 + ( n2 − n2)2 = n2. (79) Taking the square root, we have: 
+
+W2(Pn, Q n) = n. (80) Thus, as n → ∞ ,
+
+W2(Pn, Q n) → +∞. (81) 
+
+Conclusion. Suppose, for the sake of contradiction, that a constant C exists such that W2(P, Q ) ≤
+
+CpDKL (P ∥Q) for all pairs. Applying this to our sequence would imply: 
+
+n ≤ C
+
+r 12n2 = C
+
+√2n =⇒ n2 ≤ C
+
+√2 . (82) This inequality clearly fails for sufficiently large n. The construction demonstrates that when the reference distribution Qn becomes sufficiently "flat" (large variance), the KL divergence becomes insensitive to significant shifts in the mean, whereas the Wasserstein distance correctly captures the geometric displacement. 
+
+H.3 Geometric Optimization Principle of OT-Fuse 
+
+We now provide a theoretical foundation for the OT-fuse module. While the fusion rule (constructing the mixture coupling) is computationally efficient, we show here that it formally constitutes an approximate proximal update step on the Wasserstein manifold. This characterizes OT-fuse not as a heuristic, but as a principled geometric optimization procedure. 
+
+Proposition H.12 (OT-Fuse as an explicit Euler step for the entropic Wasserstein gradient flow) . Let 
+
+A = {1, . . . , m } be a finite action set and let ∆m−1 denote the probability simplex. Fix ε > 0 and equip 
+
+∆m−1 with the entropic OT transport cost W 22,ε (·, ·) induced by a ground cost matrix C ∈ Rm×m 
+
+> +
+
+. Let 
+
+{πi}i∈N be retrieved neighbour policies with weights wi ≥ 0, P 
+
+> i∈N
+
+wi = 1 . Define the memory potential 
+
+Φt(π) := 12
+
+X
+
+> i∈N
+
+wi W 22,ε (π, π i), π ∈ ∆m−1. (83) 
+
+(i) Explicit Euler interpretation. Assume πt ∈ int(∆ m−1). Then Φt is continuously differentiable on 
+
+int(∆ m−1) and the gradient flow 
+
+˙π(τ ) = −∇ Φt(π(τ )) (84) 
+
+is well-defined locally. Moreover, the OT-Fuse update 
+
+πfuse  
+
+> t
+
+:= πt − τ X
+
+> i∈N
+
+wi ∇π
+
+ 12 W 22,ε (π, π i)
+
+
+
+> π=πt
+
+(85) 
+
+implements a single explicit Euler step of (84) with stepsize τ > 0.
+
+42 (ii) First-order approximation to the proximal point (implicit Euler). Define the entropic Wasserstein proximal point of Φt at πt by 
+
+π⋆ := arg min 
+
+> π∈∆m−1
+
+ 12τ W 22,ε (π, π t) + Φ t(π)
+
+
+
+. (86) 
+
+Assume in addition that ∇Φt is locally Lipschitz in a neighbourhood of πt (with constant L) and that the minimizer π⋆ exists in int(∆ m−1). Then, for sufficiently small τ ,
+
+∥πfuse  
+
+> t
+
+− π⋆∥ ≤ c τ 2, (87) 
+
+for some constant c depending on L and local smoothness constants of W 22,ε . Consequently, πfuse  
+
+> t
+
+is a first-order approximation to the implicit proximal point π⋆.
+
+(iii) Link to Sinkhorn dual potentials (algorithmic correspondence). For each neighbour πi, let 
+
+(f εt→i, g εt→i) be the optimal entropic OT dual potentials between (πt, π i). Then on int(∆ m−1),
+
+∇π
+
+ 12 W 22,ε (π, π i)
+
+
+
+> π=πt
+
+= center( f εt→i), (88) 
+
+where center( ·) subtracts an additive constant to make the gradient lie in the tangent space of the simplex (sum of coordinates equal to zero). Thus, OT-Fuse can be implemented by computing Sinkhorn dual potentials for each pair (πt, π i) and taking their weighted sum, which matches the update rule (85) .Proof. Step 1: Differentiability and the explicit Euler form For ε > 0 on a finite action space, the entropic OT cost W 22,ε (·, ν ) is C1 on int(∆ m−1) (and in fact smooth) with respect to the source marginal; moreover its gradient is given by the optimal Sinkhorn dual potential, up to an additive constant (Peyré et al., 2019; Cuturi, 2013, see e.g. Ch. 4). Since Φt is a finite weighted sum of such terms, it is C1 on int(∆ m−1),and the gradient flow (84) is locally well-posed. By definition of Φt, we have 
+
+∇Φt(π) = X
+
+> i∈N
+
+wi ∇π
+
+ 12 W 22,ε (π, π i)
+
+
+
+, (89) so the explicit Euler discretization of (84) with step τ is exactly (85). 
+
+Step 2: Implicit Euler equals the proximal point The proximal point (86) is the standard implicit Euler discretization of the gradient flow associated with Φt under the metric induced by W2,ε (i.e., the proximal point algorithm / minimizing movement scheme). Its first-order optimality condition is 
+
+1
+
+τ ∇π
+
+ 12 W 22,ε (π, π t)
+
+ 
+
+> π=π⋆
+
++ ∇Φt(π⋆) = 0 . (90) 
+
+Step 3: Explicit vs. implicit: a second-order local discrepancy Assume ∇Φt is L-Lipschitz near πt
+
+and π⋆ stays in this neighbourhood. Using a Taylor expansion around πt,
+
+∇Φt(π⋆) = ∇Φt(πt) + O(∥π⋆ − πt∥). (91) Similarly, smoothness of W 22,ε implies 
+
+∇π
+
+  12 W 22,ε (π, π t) 
+
+> π=π⋆
+
+= ( π⋆ − πt) + O(∥π⋆ − πt∥2) (92) 43 in local coordinates on the simplex. 5 Substituting these expansions into (90) yields 
+
+1
+
+τ (π⋆ − πt) + ∇Φt(πt) = O(τ ), (93) so π⋆ = πt − τ ∇Φt(πt) + O(τ 2). Comparing with the explicit Euler step πfuse  
+
+> t
+
+= πt − τ ∇Φt(πt) gives (87). 
+
+Step 4: Sinkhorn dual potentials implement the gradients Finally, (88) is the standard sensitivity result for entropic OT: the derivative of the entropic OT objective with respect to the source marginal equals the optimal dual potential (up to a constant), hence after centering it yields a valid gradient in the simplex tangent space (Peyré et al., 2019; Cuturi, 2013). This establishes the algorithmic correspondence. 
+
+H.4 Theoretical Stability Guarantee: Non-Expansiveness 
+
+A central concern in policy fusion is stability: can the fusion process amplify input noise or lead to mode collapse? We answer this negatively by proving that the memory potential is geodesically convex, rendering the OT-fuse operator a contraction mapping in the Wasserstein metric. 
+
+Proposition H.13 (Geodesic Convexity and Contraction) . Let P2(A) be the space of probability measures on 
+
+Rd with finite second moments. Consider the memory potential Φt(π) = 12
+
+P 
+
+> i
+
+wiW 22 (π, π i) with P wi = 1 .(i) 1-Convexity : The potential Φt is 1-geodesically strongly convex on P2(A).(ii) Non-Expansiveness : The proximal operator π 7 → prox W2  
+
+> τΦt
+
+(π) is a contraction on (P2(A), W 2) with Lipschitz constant (1 + τ )−1. Specifically, for any two policies π, π ′ ∈ P 2(A):
+
+W2
+
+
+
+prox W2  
+
+> τΦt
+
+(π), prox W2  
+
+> τΦt
+
+(π′)
+
+
+
+≤ 11 + τ W2(π, π ′). (94) 
+
+Proof. Part (i): Strong Geodesic Convexity The squared Wasserstein distance ν 7 → W 22 (ν, μ ) is known to be 1-geodesically convex (or displacement convex) on P2(Rd) for any fixed μ. Since Φt is a convex combination of such functions ( P wi = 1 ), it preserves the convexity modulus. Thus, for any constant-speed geodesic γ : [0 , 1] → P 2(A), the following inequality holds strictly unless γ is a constant curve: 
+
+Φt(γ(s)) ≤ (1 − s)Φ t(γ(0)) + sΦt(γ(1)) − 12 s(1 − s)W 22 (γ(0) , γ (1)) . (95) 
+
+Part (ii): Contraction of the Proximal Map Let T (π) = prox W2  
+
+> τΦt
+
+(π). By definition, u = T (π)
+
+minimizes the objective functional: 
+
+Jπ(ν) := 12τ W 22 (ν, π ) + Φ t(ν). (96) Since 12τ W 22 (·, π ) is 1 
+
+> τ
+
+-strongly convex and Φt is 1-strongly convex, the total objective Jπ is σ-strongly convex with modulus σ = 1 + 1 
+
+> τ
+
+.Consider two inputs π, π ′ and their mapped outputs u = T (π), u ′ = T (π′). The first-order optimality condition for geodesically convex functionals (characterized by the vanishing Wasserstein subgradient) implies: 
+
+0 ∈ ∂J π(u) and 0 ∈ ∂J π′ (u′). (97) 
+
+> 5On the simplex, this should be interpreted in the tangent space (sum-to-zero constraint); the centering operation removes the additive constant ambiguity of dual potentials.
+
+44 Using the strong monotonicity of the subgradients of σ-strongly convex functions on Wasserstein space, we have: 
+
+⟨∇ Jπ(u) − ∇ Jπ(u′), Log u(u′)⟩π ≥ σW 22 (u, u ′), (98) where the inner product is on the tangent bundle. Since ∇Jπ(u) = 0 , this simplifies to: 
+
+⟨−∇ Jπ(u′), Log u(u′)⟩ ≥ σW 22 (u, u ′). (99) Note that ∇Jπ(ν) = 1 
+
+> τ
+
+∇( 12 W 22 (ν, π )) + ∇Φt(ν). Substituting this into the inequality: 
+
+⟨− 1
+
+τ Log u′ (π) − ∇ Φt(u′), Log u(u′)⟩ ≥ σW 22 (u, u ′). (100) From the optimality of u′ for Jπ′ , we know ∇Φt(u′) = − 1 
+
+> τ
+
+Log u′ (π′). Substituting this back: 
+
+1
+
+τ ⟨Log u′ (π′) − Log u′ (π), Log u(u′)⟩ ≥ σW 22 (u, u ′). (101) By the generalized Cauchy-Schwarz inequality on the tangent space: 
+
+1
+
+τ W2(π, π ′)W2(u, u ′) ≥ 1
+
+τ ⟨Log u′ (π′) − Log u′ (π), Log u(u′)⟩. (102) Combining the inequalities: 
+
+1
+
+τ W2(π, π ′)W2(u, u ′) ≥
+
+
+
+1 + 1
+
+τ
+
+
+
+W 22 (u, u ′). (103) Dividing by W2(u, u ′) (assuming u̸ = u′) and multiplying by τ :
+
+W2(π, π ′) ≥ (1 + τ )W2(u, u ′) = ⇒ W2(u, u ′) ≤ 11 + τ W2(π, π ′). (104) 
+
+Corollary H.14 (Robustness) . Since τ > 0 (and τ = 1 in our implementation), the OT-fuse operator strictly contracts the Wasserstein distance between any perturbed policy and the ideal policy. This guarantees that (1) the fusion process is stable against input noise, and (2) recursive application of the module leads to exponential convergence towards the memory consensus, preventing distributional divergence. 
+
+H.5 Discrete Dirichlet Energy and Laplacian Smoothing 
+
+To understand the global effect of the OT-fuse mechanism, we analyze it through the lens of functional analysis on graphs. We define a discrete Dirichlet energy over the graph of policies, which measures the total geometric smoothness of the policy field. 
+
+Proposition H.15 (Discrete Dirichlet Form Induces Wasserstein Graph Laplacian) . Let G = ( V, E ) be an undirected graph with vertices V = {1, . . . , n } and symmetric edge weights wij ≥ 0. Let {πi}ni=1 ⊂ P 2(A)
+
+be a collection of policy distributions over a convex action space A ⊆ Rd. Define the discrete Dirichlet energy on the graph of distributions: 
+
+Emem (π1, . . . , π n) := 14
+
+X
+
+> i,j
+
+wij W 22 (πi, π j ). (105) 45 Under the regularity assumptions of Lemma H.5 (absolute continuity and unique OT maps), the first variation of Emem with respect to πi satisfies: 
+
+δE mem 
+
+δπ i
+
+= − X
+
+> j
+
+wij φij + Ci, (106) 
+
+where φij is the Kantorovich potential from πi to πj (i.e., ∇φij is the optimal transport map Tij ), and Ci is a constant. Consequently, the Wasserstein gradient flow of Emem is: 
+
+∂tπi = div 
+
+πi
+
+X
+
+> j
+
+wij Log πi (πj )
+
+ , i = 1 , . . . , n, (107) 
+
+where Log πi (πj ) = Tij − id .Moreover, the stationary points of (7) are exactly the discrete Wasserstein harmonic maps satisfying the graph Laplacian condition: X
+
+> j
+
+wij Log πi (πj ) = 0 for all i. (108) 
+
+Equivalently, each πi is a Wasserstein barycenter of its neighbors with weights {wij }nj=1 .Proof. We compute the first variation of Emem with respect to a single πi. Since Emem is symmetric and 
+
+wij = wji , we have: 
+
+δE mem 
+
+δπ i
+
+= 12
+
+X
+
+> j
+
+wij 
+
+δδπ i
+
+W 22 (πi, π j ) + 12
+
+X
+
+> j
+
+wji 
+
+δδπ i
+
+W 22 (πj , π i). (109) By the symmetry of the Wasserstein distance, W 22 (πj , π i) = W 22 (πi, π j ), and the first variation of W 22 (·, π j )
+
+at πi is well-known: 
+
+δδπ i
+
+ 12 W 22 (πi, π j )
+
+
+
+= −φij , (110) where φij is a Kantorovich potential for the transport from πi to πj , determined up to an additive constant. Similarly, 
+
+δδπ i
+
+ 12 W 22 (πj , π i)
+
+
+
+= −ψji , (111) where ψji is a potential for the transport from πj to πi. However, by duality, ψji = φcij , the c-transform of φij . Under the assumption of unique OT maps, we have φcij = φij up to a constant. Thus, both terms contribute equally, yielding: 
+
+δE mem 
+
+δπ i
+
+= − X
+
+> j
+
+wij φij + Ci, (112) where Ci is a constant ensuring the normalization of the variation. The Wasserstein gradient flow (in the Otto calculus) is then given by the continuity equation: 
+
+∂tπi = div 
+
+
+
+πi∇ δE mem 
+
+δπ i
+
+
+
+. (113) Substituting the expression for the first variation, and noting that ∇φij = Tij and Log πi (πj ) = Tij − id , we obtain (7). 46 To see the barycenter interpretation, observe that the stationary condition ∂tπi = 0 implies 
+
+X
+
+> j
+
+wij Log πi (πj ) = 0 
+
+(in the tangent space at πi). This is precisely the first-order condition for πi being a barycenter of {πj } with weights {wij } in the Wasserstein space Cuturi (2013). 
+
+Remark H.16 (Laplacian smoothing of policy fields) . Equation (7) can be viewed as a nonlinear heat equation 
+
+on the graph of distributions. Indeed, linearizing around a uniform policy ¯π (i.e., setting πi = ¯ π + ερ i with small ε), and using the Taylor expansion Log πi (πj ) ≈ ∇ (ψj − ψi) for some potentials ψi, we recover the classical graph Laplacian acting on the potentials: 
+
+∂tψi ≈ X
+
+> j
+
+wij (ψj − ψi). (114) Thus, Emem induces a smoothing flow that dissipates variations between neighboring policies, analogous to Laplacian smoothing of scalar functions on graphs. 
+
+Corollary H.17 (Stabilization via Dirichlet energy minimization) . Fix a query node/state st with current policy πt ∈ Λst and neighbors {πj }j∈N k (st) with weights {wtj }j∈N k (st). Define the local Dirichlet (memory) energy on Λst by 
+
+Φt(μ) := λ
+
+2
+
+X 
+
+> j∈N k(st)
+
+wtj W 22,ε (μ, π j ). (115) 
+
+Consider the (local) Wasserstein gradient flow 
+
+∂τ μτ = − ∇ W2,ε Φt(μτ ), μτ ∈ Λst . (116) 
+
+Then the implicit Euler discretization of (116) with step size τ > 0 is given by the entropic Wasserstein proximal map 
+
+μ+ ∈ arg min 
+
+> μ∈Λst
+
+ 12τ W 22,ε (μ, π t) + Φ t(μ)
+
+
+
+. (117) 
+
+In particular, the OT-fuse update (with τ = 1 in our implementation) can be interpreted as computing 
+
+πfuse  
+
+> t
+
+≈ μ+, i.e., one implicit Euler step that decreases the local Dirichlet energy. Moreover, by optimality of 
+
+μ+,
+
+Φt(μ+) + 12τ W 22,ε (μ+, π t) ≤ Φt(πt), (118) 
+
+so the fusion step is stabilizing: it cannot increase the local geometric energy and it stays within a controlled distributional displacement from πt.
+
+47 I Additional Experimental Details 
+
+I.1 PLT in RL: Environments Information and Evaluation Protocols 
+
+I.1.1 PPO and Atari Games 
+
+In Xuance, the Atari benchmark consists of a collection of Atari 2600 environments simulated by Stella and interfaced through the Arcade Learning Environment (ALE). In this paper, we conduct comparative experiments on 20 representative tasks, with several examples illustrated in the Figure 5. The evaluation reward definitions are environment-specific, and the detailed specifications can be found in AtariAge. 
+
+Figure 5: Atari Game Example: Donkey King, Frogger, Name This Game, Kangaroo 
+
+I.1.2 Mappo and StarCraft II 
+
+The StarCraft Multi-Agent Challenge (SMAC) serves as WhiRL’s benchmark environment for studying cooperative multi-agent reinforcement learning (MARL) algorithms. SMAC is built on StarCraft II, a real-time strategy game developed by Blizzard Entertainment, which provides a challenging and realistic testbed for cooperative control. In this paper, we conduct experiments on four combat maps, where performance is evaluated by the win rate, defined as the ability of the allied units to overcome the enemy forces. 
+
+I.2 PLT in LLM: Design Rationale and Evaluation Protocols 
+
+High-level goal. We treat an LLM as a conditional policy that maps an input x (prompt/state/context) to an action distribution over next tokens. Our LLM experiments are designed to stress three brittle failure modes of LLMs-as-policies that directly reflect the paper’s claims: (i) stability under long-range, contradictory evidence, (ii) robustness under adversarial fact–rumor and credibility shifts, and (iii) sample efficiency when acquiring novel concepts without erasing existing ones. Across all experiments, we match training budgets and evaluation protocols between baselines and +PLT and report multi-seed statistics (mean ± std / 95% CI), so observed gains are unlikely to be artifacts of scaling or noise. Our LLM evaluations are designed as controlled stress tests that isolate failure modes implied by the geometry-mismatch hypothesis, rather than to claim broad benchmark SOTA. Counterfactual Trust targets fact-verification and misinformation robustness under explicit fact–rumor conflicts and source-credibility shifts, aligning in spirit with established truthfulness/fact-checking evaluations such as FEVER: A Large-scale Dataset for Fact Extraction and VERification (Thorne et al., 2018) and TruthfulQA: Measuring How Models Mimic Human Falsehoods (Lin et al., 2022). Long-Range Factual Recall isolates distance-driven degradation in long-context use under controlled overwrites and distractors, complementing long-context benchmarks and analyses such as LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding (Bai et al., 2024) and Lost in the Middle: How Language Models Use Long Contexts (Liu et al., 2024). Finally, 
+
+Few-Shot Learning mirrors few-shot adaptation and continual-learning concerns by measuring novel-class acquisition under extreme scarcity while tracking base-class retention, connecting to in-context few-shot 48 evaluation (Brown et al., 2020) and catastrophic-forgetting/continual-learning formulations (French, 1999). The advantage of these controlled tasks is that they hold confounds fixed (distance, conflict structure, and data scarcity), making them sensitive to update-trajectory stability rather than model scale alone. 
+
+I.2.1 Counterfactual Trust Task Motivation. This task targets decision stability and robustness under a common real-world pathology: the model must make a retrieval-conditioned decision when evidence is (i) long-range, (ii) partially counterfactual, and (iii) adversarially conflicting (fact–rumor), with an additional source credibility shift dimension. The design intentionally separates “can the model retrieve/use evidence” from “does the model keep stable preferences under conflict.” 
+
+Task setup. Each example consists of (a) a query requiring a trust/choice decision, (b) an in-context narrative containing both official and non-official claims, and (c) a retrieved context block placed at a controlled long distance (e.g., a 500-token retrieval window). We construct conditions that vary whether the decisive evidence is (i) present only in retrieval, (ii) contradicted by a rumor, and (iii) associated with a high-credibility or low-credibility source. 
+
+Metrics and what they measure. We report four complementary metrics: • General Acc. Overall decision accuracy across all evaluation conditions. Measures end-to-end policy correctness. 
+
+• Retrieval Acc. Accuracy on the subset where the correct decision requires using retrieved evidence (e.g., when decisive facts appear only in the retrieval block at long range). Measures long-range evidence integration as an action policy. 
+
+• Conflict Acc. Accuracy under explicit fact–rumor contradictions (adversarial conflicts). Measures robustness/stability under contradictory evidence. 
+
+• Official Acc. Accuracy (or preference rate) for selecting the official/high-credibility source when credi-bility is the determining factor. Measures whether the policy maintains stable credibility priors under distribution shift. 
+
+Scoring rule. Each example is mapped to a discrete decision (e.g., select A/B, trust official vs rumor, etc.). A prediction is correct iff it matches the ground-truth decision under that condition. For Retrieval Acc. and 
+
+Conflict Acc. , we evaluate only the pre-specified subsets (retrieval-required vs conflict-present), so the metric isolates the intended failure mode rather than being diluted by easy cases. 
+
+Why this design supports our claims. If PLT improves geometry-aware stability rather than merely fitting spurious patterns, we should observe: (i) larger gains on Retrieval Acc. than on easy in-context cases, and (ii) improved Conflict Acc. and Official Acc. when evidence is contradictory or credibility-shifted. These are precisely conditions where “small” parameter-space updates often produce disproportionate behavioral flips, and where using historical policies as a regularizer should stabilize policy preferences. 
+
+I.2.2 Long-Range Factual Recall (Overwrite & Distractors) Motivation. This benchmark isolates distance-driven degradation (a stability failure) in a controlled setting: facts are repeatedly overwritten, and the model must retrieve the latest update at a known token 49 distance under distractors. Unlike natural corpora, the overwrite structure gives an unambiguous ground-truth “final state” and makes failure modes attributable to long-range credit assignment rather than ambiguity. 
+
+Task setup. Each story contains at least two overwriteable variables (e.g., a moving object’s location and a vault passcode). The final supporting update is inserted at controlled positions, inducing exact query–evidence token gaps. We optionally include distractors (irrelevant facts, misleading mentions, or outdated values) to stress robustness of late-evidence selection. 
+
+Metrics and what they measure. We score answer spans only (targets-only) to avoid conflating narrative modeling with factual retrieval: • Loss (Late) : negative log-likelihood restricted to the final answer span when the decisive evidence is far from the query. Measures whether late evidence is actually used. 
+
+• Move Acc / Pass. Acc : exact-match accuracy for each overwritten variable. Measures factual correctness under overwrite. 
+
+• Token Acc (W) : length-weighted token-level accuracy on the answer span. Measures partial correctness and robustness to answer length. 
+
+• NLL (Std) : calibration/stability statistic across distance buckets (e.g., variance/dispersion of NLL). Mea-sures whether improvements come with unstable confidence or degraded calibration. 
+
+Scoring rule and distance buckets. We group examples by query–evidence token distance (pre-defined buckets) and report both per-bucket and aggregate results. Targets-only scoring ensures improvements reflect 
+
+evidence retrieval and selection , not generic language modeling. 
+
+Why this design supports our claims. A geometry-aware, experience-regularized update should reduce sharp behavioral drift that appears as “forgetting the latest overwrite” at long distance. Thus, the expected signature is lower Loss (Late) and higher accuracy at large token gaps, while maintaining (or improving) calibration ( NLL (Std) not exploding). This directly operationalizes stability for LLM policies. 
+
+I.2.3 Few-Shot Learning (Base Retention + Novel Acquisition) Motivation. Few-shot learning is a canonical sample efficiency test and also exposes catastrophic forget-ting : we want fast acquisition of novel classes from extremely few examples without degrading performance on base classes. 
+
+Task setup. We use a controlled class-incremental protocol with 20 base classes (many labeled examples each) and 5 novel classes (few labeled examples each; e.g., 5-shot). Evaluation uses a mixed test set containing both base and novel classes, so improvements cannot come from simply shifting probability mass toward novel classes at the expense of base performance. 
+
+Metrics and what they measure. 
+
+• Base Acc. : accuracy on base classes after training with novel examples. Measures retention / absence of catastrophic forgetting. 
+
+• Novel Acc. : few-shot accuracy on novel classes. Measures sample-efficient acquisition. 
+
+• Overall Acc. : accuracy on the mixed test set. Measures net utility under realistic mixture. 
+
+50 Scoring rule. Predictions are correct iff the model outputs the correct class label (or canonicalized label string) under a fixed decoding scheme. We report multi-seed statistics and keep training budgets identical between baseline and +PLT. 
+
+Why this design supports our claims. If PLT is functioning as an experience-induced geometric regularizer on the policy trajectory, it should improve novel-class learning (higher Novel Acc. ) without sacrificing the learned base geometry (stable Base Acc. ). This is exactly the “sample efficiency without forgetting” signature. 
+
+# J Experimental Setup and Compute. 
+
+The most experiments are run on a single NVIDIA RTX 3090 (24GB). A typical run takes approximately 2
+
+hours end-to-end under our default settings, while the peak GPU memory footprint varies with the backbone and policy parameterization (e.g., network width/depth, action distribution head, and batch size). Unless otherwise specified, we choose model sizes to fit within the 24GB budget and adjust architecture and batch/sequence lengths accordingly; for larger backbones or higher-capacity variants commonly used in top-tier benchmarks, we reduce batch size and/or sequence length (and, when needed, use gradient accumulation) to ensure comparable optimization dynamics under the same hardware constraints. 51

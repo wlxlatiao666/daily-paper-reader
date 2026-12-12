@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-12</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 28 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 06:15:05 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-12 00:15:14 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今天筛完 28 篇论文，精读 15 篇、速读 13 篇，重点锁定两篇 9.0 分工作：自我改进智能体“改进自身改进能力”的 Gödel 式追问，以及 NatureSwarm 用自然启发协调撑起大规模 LLM 多智能体系统。最值得看的方向是智能体元能力评估与多智能体协调/通信基准，速读里 LatentCommBench 与 RLVR 可靠性分析也给出可对照的评测视角。普通读者建议先读这两篇 9.0 精读建立框架，再用三篇 8.0 速读补齐基准与可靠性判断。</p>
+<p>今日共读21篇，精读8篇，聚焦AI智能体自进化与自动化研究。最值得关注的是《Mini-Frontier-Lab》提出的智能体能否从零自动化AI研究并训练语言模型（9.0/10），以及脉冲神经网络递归自我改进方向。普通读者可优先看这两篇精读，再按兴趣速读群体智能体与自进化智能体的相关研究。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Waiting for Gödel: Do Self-Improving Agents Improve at Improving?">Waiting for Gödel: Do Self-Improving Agents Improve at Improving?</span></li><li><span class="dpr-home-dashboard-paper-title" title="NatureSwarm: Nature-Inspired Coordination for Large-Scale LLM Multi-Agent Systems">NatureSwarm: Nature-Inspired Coordination for Large-Scale LLM Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="CoEvo-RSI: A Recursive Self-Improvement Framework for Long-Horizon Model--Harness Co-Evolution">CoEvo-RSI: A Recursive Self-Improvement Framework for Long-Horizon Model--Harness Co-Evolution</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Mini-Frontier-Lab: Can Agents Automate AI Research and Train Language Models from Scratch?">Mini-Frontier-Lab: Can Agents Automate AI Research and Train Language Models from Scratch?</span></li><li><span class="dpr-home-dashboard-paper-title" title="SpikeRSI: Recursive Self-Improvement for Spiking Neural Network Design">SpikeRSI: Recursive Self-Improvement for Spiking Neural Network Design</span></li><li><span class="dpr-home-dashboard-paper-title" title="Fused Multi-Latent Reasoning: Unified Multimodal Reasoning in Latent Space">Fused Multi-Latent Reasoning: Unified Multimodal Reasoning in Latent Space</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>8</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="LatentCommBench: Benchmarking and Diagnosing Latent Communication in Multi-Agent LLM Systems">LatentCommBench: Benchmarking and Diagnosing Latent Communication in Multi-Agent LLM Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning over Imagined Observations for N-Agent Ad Hoc Teamwork">Learning over Imagined Observations for N-Agent Ad Hoc Teamwork</span></li><li><span class="dpr-home-dashboard-paper-title" title="RLVR Makes Agents Win More, but Not Necessarily Reason More Reliably">RLVR Makes Agents Win More, but Not Necessarily Reason More Reliably</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Self-Evolving Swarm of AI Researchers for Open-Ended Optimization">A Self-Evolving Swarm of AI Researchers for Open-Ended Optimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Solver Progress Outruns Selection in Self-Evolving Agents">When Solver Progress Outruns Selection in Self-Evolving Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Structured Experience Distillation for VLA Self-Improvement">Structured Experience Distillation for VLA Self-Improvement</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>9</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
 </section>
 </div>
 

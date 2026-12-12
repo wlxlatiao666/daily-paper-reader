@@ -1,0 +1,2963 @@
+Fused Multi-Latent Reasoning: Unified Multimodal Reasoning
+in Latent Space
+Tianrun Xu1,2,3, Qixun Wang4, Yue Sun5, Yuan Wang6, Fengyun Rao3, Jing LYU3,
+Yifan Sun3, Jing Liu7, Feng Chen1,∗
+1Department of Automation, Tsinghua University
+2Beijing Zhongguancun Academy
+3WeChat Vision, Tencent Inc.
+4Peking University
+5China Agricultural University
+6Department of Electronic Engineering, Tsinghua University
+7Institute of Automation, Chinese Academy of Sciences
+∗Corresponding author
+Abstract
+Vision-language reasoning often unfolds through intermediate steps that mix textual reasoning, visual evidence,
+and cross-modal grounding. Existing latent reasoning methods attempt to move such processes into latent space,
+but they typically rely on unimodal or weakly coupled supervision, leaving latent units poorly aligned with the
+multimodal reasoning steps they replace and prone to losing task-relevant visual evidence or semantic intent during
+compression. Our key insight is that high-dimensional vision-language embeddings can compress interleaved
+textual-visual reasoning sequences into dense representations that, after adaptation, serve as informative latent
+units for multimodal reasoning. In this work, we propose Fused Multi-Latent Reasoning (FMLR), a latent-space
+reasoning framework that learns latent units supervised by fused textual-visual step representations. By distilling
+step-level multimodal embeddings into latent units, FMLR enables the model to reason over implicit multimodal
+states. To further improve latent reasoning and control its length, we introduce Minimum-Sufficient Latent
+GRPO (MSL-GRPO), which combines answer correctness, threshold-based early sufficiency, and a per-unit
+latent cost to learn concise reasoning and explicit stopping decisions. Experiments on challenging vision-language
+reasoning benchmarks show that FMLR improves accuracy while producing substantially fewer output tokens than
+explicit-reasoning baselines. Code, standalone model weights, and full training corpora are publicly released to
+facilitate future research.
+Correspondence: xtr24@mails.tsinghua.edu.cn, chenfeng@mail.tsinghua.edu.cn
+Code:
+https://github.com/tinnel123666888/FMLR
+Model:
+https://huggingface.co/tinnel123/FMLR-8B
+Dataset:
+https://huggingface.co/datasets/tinnel123/FMLR-Dataset
+1
+Introduction
+Multimodal large language models (MLLMs) [1–13] have recently advanced rapidly, significantly improving the
+integration of visual perception and language understanding. These models have demonstrated strong performance on a
+wide range of tasks, including visual question answering, image captioning, and multimodal reasoning. However, as
+tasks become more complex, requiring fine-grained perception and multi-step reasoning, existing MLLMs still struggle
+to reliably ground intermediate reasoning in visual evidence, leading to unfaithful or inconsistent predictions.
+Recent “thinking with images” [14–18] approaches enable MLLMs to perform multi-step reasoning by explicitly
+interleaving textual thoughts with visual grounding operations. As illustrated in Fig. 1(a), this paradigm provides
+interpretable reasoning traces, but it also introduces long textual chains, repeated cross-modal interactions, and
+substantial inference overhead. Latent reasoning methods [19–22] reduce this cost by moving intermediate reasoning
+into hidden space, allowing models to reason with latent states instead of fully verbalized token sequences, as shown
+in Fig. 1(b). Despite this progress, existing latent reasoning methods still leave open how each latent unit should be
+formed. Most approaches obtain latent states through visual alignment, intermediate distillation, or sequential latent
+1
+arXiv:2612.07173v1  [cs.CV]  4 Dec 2026
+
+
+Fused Multi-Latent Reasoning (FMLR)
+“What icon appears on the 
+phone screen?”
+(a) Thinking with image
+(b) Latent Reasoning
+(c) Fused Multi-Latent Reasoning
+image + question
+crop tool
+full scene
+crop desk
+region
+crop 
+notebook
+area
+crop 
+phone 
+screen
+zoom-in
+reasoning
+MLLM
+redundant
+visual context
+zoom-in reasoning
+Model answer: “circle”
+                  × N
+visual encoder + MLLM
+hidden-
+state
+latent visual tokens
+reconstructed visual patches
+                × M ( M < N )
+latent reconstruction
+Semantic 
+Abstraction Gap
+Model answer: “Square”
+latent output 1
+Step 1 
+thinking
+Locate 
+the phone.
+Step 2 
+thinking
+Inspect the 
+screen icon.
+latent output 2
+model answer: “star”
+crop
+crop
+crop
+“What icon appears on the 
+phone screen?”
+image + question
+…
+latent visual reconstruction
+“What icon appears on the 
+phone screen?”
+image + question
+MLLM
+Step 1 subimage
+Step 2 subimage 
+Fused 
+Reasoning
+        × K ( K < M )
+latent alignment
+Figure 1. Comparison of visual reasoning paradigms. (a) “Thinking with images” on repeated visual-text interactions over cropped
+regions. (b) Latent Reasoning reconstructs multi-token visual or textual features. (c) Fused Multi-Latent Reasoning fuses multimodal
+reasoning into compact latent embeddings and aligns them with model hidden states for unified reasoning.
+generation, which improves efficiency but does not directly define what reasoning content a latent unit should preserve.
+In multimodal reasoning, each intermediate step usually contains semantic intent, relevant visual evidence, and their
+cross-modal relation. A high-dimensional vision-language embedding provides a natural carrier for these components,
+since it can condense an interleaved textual-visual sequence into a single dense representation. Recent studies suggest
+that latent states can carry more reasoning information than explicit token-level traces [23], further supporting the use
+of such information-rich representations as reasoning units. This motivates a fused latent reasoning paradigm, where
+condensed step-level vision-language embeddings are adapted into latent units for subsequent multimodal reasoning.
+Building on this motivation, we propose Fused Multi-Latent Reasoning (FMLR), which uses fused vision-language
+representations to supervise latent reasoning slots (Fig. 1(c)). Stage 1 aligns hidden states with targets derived from
+paired reasoning text and visual evidence. Stage 2, Minimum-Sufficient Latent GRPO (MSL-GRPO), optimizes
+a stochastic policy over full latent vectors, stop/continue decisions, and answer tokens. Its reward combines answer
+correctness, early attainment of a sufficiency threshold, and a cost for each generated latent action. This formulation
+encourages confident intermediate states and concise trajectories while explicitly optimizing stopping decisions.
+Our contributions are summarized as follows:
+• We propose Fused Multi-Latent Reasoning (FMLR), a latent-space reasoning framework that converts fused
+vision-language step representations into latent reasoning units carrying semantic intent, visual evidence, and
+cross-modal grounding.
+• We introduce Minimum-Sufficient Latent GRPO (MSL-GRPO) to jointly optimize answer correctness, early
+sufficiency, and latent reasoning length.
+• We construct two datasets, FMLR-400K-SFT for multimodal reasoning traces and FMLR-510K-EMB for fused
+embedding adaptation, supporting the learning of vision-language latent reasoning units.
+2
+Related Work
+Thinking with Images.
+A major line of multimodal reasoning makes visual evidence an explicit part of the reasoning
+process by introducing intermediate images, visual operations, or image-text interleaving during inference. COG-
+COM [24], V* [25], and VisionReasoner [26] treat reasoning as a sequence of grounded visual actions, such as cropping,
+searching, OCR, or region-level inspection, so that the model can progressively acquire missing evidence instead of
+relying on a single static view. GRIT [15], DeepEyes [14], MLLMs Know Where to Look [27], PixelReasoner [17] and
+Chain-of-Focus [28] further improve this paradigm with adaptive region selection or zoom-in policies, enabling the
+model to refine attention over small or ambiguous visual details. Visual-RFT [29] and related reinforcement-based
+approaches improve the faithfulness of these explicit reasoning traces by encouraging closer alignment between inter-
+mediate reasoning steps and visual evidence. Beyond direct image manipulation, StruVis [30] uses structured visual
+2
+
+
+Fused Multi-Latent Reasoning (FMLR)
+states as lightweight intermediate representations, while ThinkMorph [31] studies interleaved image-text reasoning and
+shows that explicitly alternating modalities can provide complementary reasoning steps. Although these methods offer
+strong grounding and interpretability, they usually depend on repeated visual operations or explicit multimodal traces
+at test time, which increases inference cost and makes reasoning tightly coupled to the design of external or visible
+intermediate states.
+Implicit Latent-Space Reasoning.
+Recent work suggests that reasoning is more fundamentally driven by latent-state
+trajectories than by surface chain-of-thought alone [32]. In contrast to explicit visual reasoning, latent reasoning
+methods shift part of the reasoning process into hidden representations, aiming to improve efficiency while avoiding
+repeated explicit visual interaction. In LLMs, COCONUT [33], SIM-CoT [34], and related latent CoT methods [23, 35]
+show that intermediate reasoning can be compressed into continuous hidden states, while adaptive variants such as
+System-1.5 Reasoning [36], Hybrid Latent Reasoning [37], and Inner Thinking Transformer [38] explore when and
+how latent computation should be combined with token-space reasoning. Extending this idea to multimodal settings,
+LVR [19] introduces latent visual reasoning by reconstructing task-relevant visual semantics from hidden states and
+integrating them into autoregressive inference. Follow-up work enriches this latent interface from different angles:
+Monet [20] uses staged supervision and latent-level reinforcement learning, Machine Mental Imagery [39] encourages
+internal visual imagination, Latent Sketchpad [40] provides a sketch-like latent workspace, and Reasoning Within the
+Mind [26] studies dynamic multimodal interleaving inside latent space. Mull-Tokens [41] proposes modality-agnostic
+latent thinking tokens, while CoVT [42] preserves dense perceptual cues such as depth, edges, and segmentation in
+continuous visual thought tokens. RoT [43] and OneLatent [44] show that latent reasoning can also be supervised or
+compressed through more structured bottlenecks. At the same time, CapImagine [21] questions whether current latent
+visual tokens are always causally effective, suggesting that the key challenge goes beyond hiding reasoning in latent
+space to making latent representations semantically informative, stable, and reusable across different reasoning queries.
+3
+Method
+3.1
+Overview
+Figure 2 shows the construction of the multimodal supervision: interleaved traces are generated, checked, and refined.
+Stage 1 aligns latent hidden states with fused targets derived from this supervision. Stage 2 initializes from the Stage-1
+model and optimizes latent actions and stopping with MSL-GRPO on multi-step reasoning prompts, using answer
+correctness, threshold-based early sufficiency, and actual latent count. Figure 3 summarizes the training procedure.
+3.2
+Data Construction
+The data construction pipeline constructs a reasoning-trace resource and a fused-embedding resource to support Stage-1
+alignment and Stage-2 policy optimization. For SFT we start from Visual CoT [45], where each raw sample is
+x = (I, q, a) with image I, question q, and answer a. As shown in Fig. 2, the SFT-stage construction has three steps:
+CoT generation, verification, and filtering with refinement.
+Step 1: CoT Generation. Given (Ii, qi), we prompt an MLLM to generate a multimodal reasoning chain Ti =
+{si,1, . . . , si,Mi}, where each reference step si,j pairs a bounding box with a reasoning statement. Here Mi counts
+reference reasoning steps, not generated latent actions. The output is a reasoning trace and a final answer.
+Step 2: Verification. The generated CoT may contain noisy box references, weak steps, or answer–reasoning
+mismatches, so we run a bidirectional verification. We first crop every box from the image, which gives step-wise
+grounded visual evidence. Forward verification asks the MLLM to predict the answer from the question, the reasoning
+chain, and the crops, testing whether they support the answer. Backward verification asks it to reconstruct the chain
+from the question, the answer, and the crops, testing whether the trace is recoverable. We keep a sample only if an LLM
+judge finds both the forward answer correct and the reconstructed trace consistent with the original. All verification
+uses Qwen3-VL-235B [46]; prompts are in Appendix C.
+Step 3: Filtering and Refinement. Failed samples are refined rather than discarded: we regenerate their boxes and
+reasoning steps with the same MLLM and re-verify. We refine about 71,635 problematic samples this way, yielding the
+verified SFT dataset FMLR-400K-SFT, which keeps for each sample the image, question, answer, reasoning chain,
+and its crops. Examples are in Appendix D.
+Embedding Dataset Construction.
+For the fused embedding dataset we use verified Visual CoT traces plus 117,450
+ZebraCoT [47] samples (after removing 2D-only data). Each reference step’s text and paired visual evidence are
+jointly encoded by Qwen3-VL-Embedding-8B [48], yielding step representations {estep
+i,j }Mi
+j=1. Each example supplies
+3
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Reasoning Chain 
+& Textual BBox
+Step 1: CoT Generation
+<think> (Box + 
+Reasoning) 
+Task Prompt
+Generated Output
+<think>The third 
+dog…</think>
+Forward Verification
+Backward Verification
+think’
+Bi-directional 
+Verification
+if:
+- think’ ≈ think
+- answer correct
+otherwise
+MLLM
+remove
+keep
+Refinement Query
+Input: 
+Failed CoT + Image
+Step 2: Verification 
+<think>…
+</think>
+<answer>…
+</answer>
+Cropped images 
+Grounding
+     <answer>All dogs 
+are…, indicating …. 
+</answer>
+Final Response
+Input image
+   Question
+?
+<answer>
+Output Format:
+answer
+think
+ cropped 
+images
+answer
+ cropped 
+images
+?
+Can you 
+comment on the 
+body language or 
+posture of the 
+dogs in the field?
+ Question
+<box>…</box>
+Step 3: Filtering + Refinement 
+Output: 
+Refined CoT
+Verified 
+Dataset
+Figure 2. Overview of the data construction pipeline, which consists of three steps: multimodal CoT generation, verification, and
+sample filtering with reasoning refinement.
+an ordered list of latent targets Ei = {ei,n}Ni
+n=1 and matching placeholder positions. Ni counts supervised latent slots,
+while Mi counts reference steps. The resulting FMLR-510K-EMB provides fused targets for Stage-1 alignment.
+3.3
+Stage 1: Fused-Latent Alignment
+Stage 1 trains Qwen3-VL-8B via on-policy autoregressive latent unrolling (Ni ≤6) on fused supervision from
+FMLR-510K-EMB. For example i, let Ni count its latent targets, hi,n be the emitted hidden state at step n (fed
+recurrently into slot n to match test-time rollout), and ei,n be the paired fused target (d = 4096). Training combines
+answer cross-entropy, dual MSE–cosine alignment, and binary stop calibration:
+Lalign,i = 1
+Ni
+Ni
+X
+n=1
+∥hi,n −ei,n∥2
+2
+d
++ λcos
+ 1 −cos(hi,n, ei,n)
+
+,
+Lstage1 = Lans + λalign Ei[Lalign,i] + λstop Ei[Lstop,i] .
+(1)
+In Eq. (1), λcos = 0.25, λalign = 0.15, and λstop = 0.15; Lstop,i supervises binary continuation (n < Ni) versus
+termination (n = Ni) over [<latent>, </latent_end>], while Lans supervises only final answer tokens.
+The alignment, stop-calibration, and answer objectives serve complementary purposes. The fused target supplies
+a step-level multimodal signal combining each reasoning statement with its referenced visual crop, stop supervision
+prevents single-step boundary collapse, and answer supervision links latent states to the final task, providing a calibrated
+base for Stage 2.
+3.4
+Stage 2: Minimum-Sufficient Latent GRPO
+MSL-GRPO starts from the frozen Stage-1 weights and trains rank-64 LoRA adapters (α
+=
+128) across
+language-backbone and vision–language merger projections on non-flat multi-step reasoning prompts drawn from
+FMLR-510K-EMB. Given an image-question pair x, the old policy samples G trajectories, each containing full latent
+4
+
+
+Fused Multi-Latent Reasoning (FMLR)
+               MLLM
+Two-Stage Training Pipeline
+Stage 2
+MSL-GRPO
+Answer
+2
+4
+3
+5
+7
+6
+8
+…
+z
+<eos>
+5
+7
+6
+8
+y
+z
+LCE
+1
+<image> Question
+…
+   MLLM
+Compressing
+Qwen3-VL-EMB 
+λ × LMSE
+2
+4
+3
+1
+think + inferred image 
++
+think + crop
+Training
+Frozen
+MLLM Latent
+Dense embedding
+Model
++
+Stage 1
+Fused-Latent Alignment
+Ni slots
+Trajectory-level Reward
+z ∼N(µθ, σ2Id)
+Latent z / Stop b
+Answer y
+Rollout 1:
+b
+y
+Rollout 2:
+b
+y
+Rollout 3:
+b
+y
+Rollout 4:
+b
+y
+G trajectories; shown: G = 4
+Correctness + early sufficiency
+-
+Latent-action cost
+=
+Ri = Ci(1 + λsufSi) −λlen Oi/B
+Illustration: B=8, τ=0.7
+λsuf=0.3, λlen=0.1
+i
+O
+C
+k*
+R
+1
+4
+1
+2
+1.1750
+2
+3
+0
+9
+-0.0375
+3
+2
+1
+1
+1.2375
+4
+1
+0
+9
+-0.0125
+Recorded-action replay; minimize over latent, stop, and answer blocks
+LMSL(θ) = E
+h
+1
+G
+PG
+i=1
+P
+c∈{z,b,y} Avgj∈Ac
+i
+ℓ
+ rc
+i,j, bAi
+ + βKc
+i,j
+	i
+,
+Kc
+i,j = DKL(pc
+θ(· | Hi,j) ∥pc
+ref(· | Hi,j)) .
+Figure 3. Overview of the Fused Multi-Latent Reasoning training pipeline.
+actions z(1:Oi)
+i
+, non-forced binary stopping decisions bi, and answer tokens y
+(1:T y
+i )
+i
+, rewarding answer correctness and
+early sufficiency at threshold τ while penalizing redundant latent steps and spurious abstentions.
+Continuous actions with a common support. Let Hi,k contain the input and all previously recorded actions, and
+let µθ(Hi,k) ∈Rd be the last language-model hidden state before latent action k. We use Gaussian exploration scale
+σ = 0.35 (warm-started from 0.45; Appendix E) and sample a full-dimensional action:
+z(k)
+i
+= µθ(Hi,k) + σεi,k,
+εi,k ∼N(0, Id),
+log pz
+θ(z | H) = −∥z −µθ(H)∥2
+2
+2σ2
+−d
+2 log(2πσ2).
+(2)
+Eq. (2) gives every policy the common support Rd at a fixed history. The sampled latent vectors are retained for
+likelihood evaluation and replay.
+Stopping and answer policies.
+After the minimum of one latent action (k ≥1), the LM-head logits for the latent and
+latent-end tokens define
+qθ(Hi,k) = softmax
+ [ulatent
+θ
+(Hi,k) + bcontI[k < 3], uend
+θ
+(Hi,k)]
+
+,
+b ∼Categorical(qθ),
+(3)
+where b = 0 continues, b = 1 stops, and bcont = 3.82 calibrates early multi-step continuation identically across
+rollout, replay, and adaptive inference within budget B = 8. After exit, a shared latent-end boundary and answer prefix
+condition answer generation, sampled from the full vocabulary at temperature 1.0–1.05 until EOS or 48 tokens (64 at
+inference). Policy probabilities and KL terms cover only sampled actions, excluding forced boundaries and the fixed
+answer prefix.
+Correctness, sufficiency, and latent cost. A deterministic scorer returns Ci ∈{0, 1} by comparing the parsed
+final answer with the reference choice. An unambiguous correct label or uniquely matching option text receives one;
+malformed or conflicting answers receive zero. For each latent prefix, an independent answer branch of the old policy
+scores the canonical choice labels after the shared latent-end boundary and answer prefix. Let p(k)
+i
+be the correct label’s
+probability normalized over these choices. With budget B = 8,
+k∗
+i = min
+
+{1 ≤k ≤Oi : p(k)
+i
+≥τ} ∪{B + 1}
+
+,
+Si = I[k∗
+i ≤B]
+
+1 −|Oi −k∗
+i |
+B
+
+.
+(4)
+Here k∗
+i is the first threshold crossing (B + 1 denotes no crossing and Si = 0), so Si peaks at 1 when the trajectory
+stops right at Oi = k∗
+i . The probe scores in Eq. (4) and resulting rewards are fixed during each update. Combining
+sufficiency, correctness, latent step cost, and a false-abstention penalty γabs on five-choice items where a non-abstention
+item predicts abstention option E (Ei = 1), we define:
+Ri = Ci
+ 1 + λsufSi
+
+−λlen
+Oi −1
+B
+−γabsEi.
+(5)
+We use B = 8, τ = 0.7 (0.72 in high-resolution stages), λsuf = 0.3, λlen = 0.05, and γabs = 0.4. Once k∗
+i is reached,
+appending m extra latent steps at unchanged correctness reduces reward by (λsuf + λlen)m/B; correct trajectories
+score at least 0.956, strictly above any incorrect rollout (≤0).
+5
+
+
+Fused Multi-Latent Reasoning (FMLR)
+For example, a correct trajectory with k∗
+i = 2 receives reward 1.294 when it stops after two latent actions and 1.206
+when it continues to four. Thus, the stopping policy benefits directly from halting at the minimal sufficient prefix rather
+than accumulating redundant latent transitions.
+Replay and clipped optimization. We record the sampled actions, old log-probabilities, and rewards. During
+optimization, the current and reference policies evaluate the same recorded actions and histories. Let Az
+i , Ab
+i, and Ay
+i
+index the latent, sampled stopping, and answer actions. For action j in block c ∈{z, b, y},
+rc
+i,j =
+pc
+θ(ac
+i,j | Hi,j)
+pc
+θold(ac
+i,j | Hi,j),
+bAi =
+Ri −R
+std(R1, . . . , RG) + 10−5 .
+(6)
+The group advantage bAi of Eq. (6) is shared across all three action blocks; groups with zero correct rollouts or near-zero
+dispersion (std ≤10−4) receive bAi = 0. We sample G = 8 trajectories per prompt (G = 6 at high resolution ≥3.8MP)
+and include a lightweight Best-of-G positive-trajectory anchor (λpos = 0.12) on the highest-reward correct rollout.
+Define Avgj∈A as the arithmetic mean for a nonempty block and zero for an empty block. The joint trajectory density
+factorizes over the recorded free actions as
+pθ(Ti | x) =
+Y
+c∈{z,b,y}
+Y
+j∈Ac
+i
+pc
+θ(ac
+i,j | Hi,j).
+(7)
+Eq. (7) factorizes over sampled actions, with deterministic boundaries and the fixed answer prefix forming part of the
+conditioning context. We apply clipping to each action ratio:
+ℓ(r, A) = −min{rA, clip(r, 1 −ϵ, 1 + ϵ)A}.
+(8)
+Let Kc
+i,j = DKL(pc
+θ(· | Hi,j)∥pc
+ref(· | Hi,j)) be the conditional KL for a recorded history. With ϵ = 0.2 and β = 0.04
+(0.035–0.06 across stages; Appendix E), the minimized loss combines Eq. (8) with these conditional KL regularizers:
+LMSL = E
+
+1
+G
+G
+X
+i=1
+X
+c∈{z,b,y}
+Avgj∈Ac
+i
+n
+ℓ(rc
+i,j, bAi) + βKc
+i,j
+o
+
+.
+(9)
+The reference is the same frozen base model with LoRA adapters disabled. The latent KL is exactly
+DKL(pz
+θ∥pz
+ref) = ∥µθ −µref∥2
+2
+2σ2
+.
+(10)
+Together with the latent KL in Eq. (10), we use the exact categorical KL for stopping and answer actions at the same
+recorded history. The positive KL term in Eq. (9) regularizes each action block toward the frozen reference.
+At inference, latent actions equal their means, stopping selects the larger logit in Eq. (3) within [1, B], and answer
+decoding is greedy (up to 64 tokens), paired on high-resolution benchmarks with uncertainty-gated local crop re-
+verification when initial answer confidence is low (Appendix E).
+4
+Experiments
+4.1
+Experiment Setup
+Training Setup.
+Our primary experiments build on Qwen3-VL-8B [46]. While we construct the full FMLR-400K-SFT
+and FMLR-510K-EMB corpora as general-purpose resources, for computational efficiency and strict zero-overlap
+decontamination we train our models on a curated, difficulty-balanced subset: 70,365 samples (≈13.8% of
+FMLR-510K-EMB) for Stage-1 fused-latent alignment, followed by 20,588 non-flat multi-step reasoning prompts
+(≈17.5% of the 117K reasoning pool, or ≈4.0% of FMLR-510K-EMB) for Stage-2 MSL-GRPO. Across all Stage-1,
+Stage-2, and controlled ablation splits, the training set covers 64,432 unique images audited through a four-layer
+decontamination filter (file-byte SHA-256, decoded RGB pixel SHA-256, perceptual dHash, and normalized/9-gram
+question matching), guaranteeing strictly zero overlap with all evaluation benchmarks (Appendices E and F). Notably,
+training on under 14% of our full corpus already achieves strong performance across all benchmarks.
+Benchmarks.
+We evaluate across 8 vision-centric benchmarks totaling 13,266 questions. V∗[25], HRBench-4K [49],
+and HRBench-8K [49] evaluate high-resolution visual question answering and fine-grained visual search. MME-
+RealWorld-Lite [50] focuses on real-world image understanding and reasoning. MMVP [51] tests visually challenging
+perception cases. AI2D [52] evaluates scientific diagram understanding, TextVQA [53] measures text-rich visual
+question answering, and VisualPuzzles [54] assesses abstract visual puzzle-solving across five reasoning categories.
+6
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 1. Comparison of multimodal models across 8 vision-centric benchmarks (13,266 questions total). LVR-8B and Monet-8B
+denote controlled re-implementations on the same Qwen3-VL-8B backbone and clean data budget as FMLR. Among open-source,
+tool-use, and latent reasoning models, best results are in bold and second-best are underlined.
+Model
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-
+RW
+V∗
+TextVQA
+VisPuz
+Closed-source Frontier Models
+GPT-4o [55]
+72.0
+59.0
+55.5
+84.6
+52.0
+67.5
+77.4
+41.3
+Gemini-2.0-Flash [56]
+–
+–
+–
+–
+–
+–
+–
+45.0
+Gemini-2.5-Pro (Thinking) [56]
+–
+87.3
+85.4
+90.9
+–
+83.8
+–
+60.9
+GPT-5 high [57]
+–
+–
+–
+89.7
+–
+72.8
+–
+57.3
+GPT-5 mini high [57]
+–
+78.6
+74.4
+88.2
+–
+78.6
+–
+59.3
+Claude 3.5 Sonnet [58]
+45.5
+–
+–
+81.2
+51.6
+–
+74.1
+42.4
+Open-source Base VLMs (Qwen3-VL-8B)
+Qwen3-VL-8B (Thinking) [46]
+79.3
+69.3
+66.5
+84.2
+46.7
+81.7
+78.6
+36.9
+Qwen3-VL-8B (Instruct) [46]
+78.7
+76.8
+69.5
+82.3
+49.2
+82.7
+83.5
+19.7
+Explicit Visual Tool-Use Models
+PixelReasoner [17]
+67.0
+72.9
+66.9
+–
+49.7
+80.1
+–
+–
+DeepEyes [14]
+–
+75.1
+72.6
+37.0
+53.2
+83.3
+40.4
+–
+DeepEyesV2 [59]
+–
+77.9
+73.8
+–
+64.9
+81.8
+–
+–
+Latent Reasoning Methods
+LVR-7B [19]
+71.7
+70.8
+63.0
+77.3
+50.6
+81.7
+75.1
+29.4
+Monet-7B [20]
+–
+71.0
+68.0
+–
+55.5
+83.3
+–
+35.0
+CapImagine [21]
+–
+74.1
+70.7
+–
+54.8
+85.9
+–
+–
+LVR-8B [19]
+78.3
+75.0
+70.8
+84.8
+51.2
+82.2
+80.8
+34.4
+Monet-8B [20]
+78.3
+74.6
+70.3
+84.8
+52.2
+81.2
+80.2
+33.9
+FMLR-8B (Ours)
+86.3
+78.9
+75.5
+86.5
+58.4
+85.9
+83.8
+36.4
+∆vs. Qwen3-VL-8B (Instruct)
++7.6
++2.1
++6.0
++4.2
++9.2
++3.2
++0.3
++16.7
+Baselines. We compare FMLR against four categories of multimodal models: (1) closed-source frontier models,
+including GPT-4o [55], Gemini-2.0-Flash and Gemini-2.5-Pro (Thinking) [56], GPT-5 variants [57], and Claude 3.5
+Sonnet [58]; (2) open-source base VLMs, Qwen3-VL-8B (Thinking) and Qwen3-VL-8B (Instruct) [46], evaluated
+under the same zero-overlap protocol; (3) explicit visual tool-use models, including PixelReasoner [17], DeepEyes [14],
+and DeepEyesV2 [59]; and (4) latent reasoning baselines, including LVR-7B [19], Monet-7B [20], CapImagine [21], as
+well as our controlled re-implementations LVR-8B and Monet-8B on the identical Qwen3-VL-8B backbone, clean
+supervision data, and Stage-2 RL budget (using K = 8 latent steps at inference).
+4.2
+Main Results
+Table 1 evaluates FMLR-8B across all eight vision-centric benchmarks. Against the Qwen3-VL-8B Instruct base model
+(67.79% macro), FMLR-8B reaches 73.95% macro accuracy (+6.16 points), improving every benchmark including
+MMVP (+7.6), HRBench-8K (+6.0), MME-RealWorld (+9.2), and VisualPuzzles (+16.7). Under a 16,384-token budget
+with official sampling, Qwen3-VL-8B Thinking reaches 67.90% macro accuracy (1,165.3 mean output tokens), yet
+FMLR-8B still surpasses it by +6.05 macro points while emitting only 9.0 output tokens per query (129× fewer).
+Without relying on multi-turn external tool-use trajectories, FMLR-8B outperforms PixelReasoner and DeepEyes
+on all shared benchmarks and exceeds DeepEyesV2 on HRBench-4K (78.9 vs. 77.9), HRBench-8K (75.5 vs. 73.8),
+and V∗(85.9 vs. 81.8). Among latent reasoning methods, FMLR-8B beats LVR-7B and Monet-7B everywhere,
+ties CapImagine on V∗(85.9) while leading by +3.6 to +4.8 on high-resolution and real-world splits, and surpasses
+controlled Qwen3-VL-8B re-implementations LVR-8B (69.68%) and Monet-8B (69.43%) on all eight benchmarks
+using only 1.74 adaptive latent steps rather than 8. Appendix B further confirms consistent gains on InternVL3.5-8B
+(up to +8.7) and Qwen3-VL-4B (up to +9.8) using the exact same precomputed fused targets.
+4.3
+Ablation Studies
+Table 2 ablates supervision quality, explicit versus latent reasoning forms, and RL objectives across all 13,266 questions.
+Figure 4 and Table 3 then examine how MSL-GRPO’s three reward components shape accuracy and difficulty-adaptive
+latent depth from the exact same Stage-1 initialization.
+7
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 2. Ablation of supervision quality, latent representation form, and optimization strategy on Qwen3-VL-8B across 8 benchmarks
+(13,266 questions). Best accuracy per column in bold; second-best underlined.
+Setting
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V∗
+TextVQA
+VisPuz
+Macro
+Mean K
+Tok
+Base models
+Qwen3-VL-8B-Instruct
+78.67
+76.75
+69.50
+82.25
+49.19
+82.72
+83.53
+19.69
+67.79
+—
+265.0
+Qwen3-VL-8B-Thinking
+79.33
+69.25
+66.50
+84.20
+46.74
+81.68
+78.63
+36.90
+67.90
+—
+1,165.3
+Explicit CoT supervision (same image–question pairs, 4,096-token budget)
++ Visual CoT SFT
+77.67
+78.12
+69.38
+82.93
+48.57
+85.86
+83.52
+31.16
+69.65
+—
+364.7
++ Auto-CoT
+78.33
+73.88
+67.12
+83.68
+48.15
+83.77
+86.72
+36.82
+69.81
+—
+404.0
++ Refine CoT
+77.67
+75.38
+69.50
+83.81
+49.71
+83.77
+87.08
+37.41
+70.54
+—
+403.7
+Matched-data explicit supervision (adds ZebraCoT, 4,096–8,192-token budget)
++ Visual CoT SFT + ZebraCoT SFT
+74.67
+77.00
+70.38
+83.03
+52.79
+82.72
+79.23
+34.85
+69.33
+—
+188.7
++ Refine CoT SFT + ZebraCoT SFT
+73.33
+74.38
+69.25
+82.74
+53.88
+79.58
+78.95
+34.25
+68.30
+—
+172.5
++ Refine CoT SFT + ZebraCoT GRPO
+77.33
+77.38
+69.00
+84.42
+51.17
+82.20
+86.74
+40.41
+71.08
+—
+373.5
+Latent form and optimization (controlled comparison)
+Non-latent CoT + GRPO
+79.33
+75.50
+69.12
+85.23
+50.55
+83.25
+86.44
+39.13
+71.07
+—
+438.0
++ Separate Latent (SFT, 10k matched)
+66.67
+72.25
+66.38
+83.06
+44.81
+80.10
+67.12
+34.76
+64.39
+5.27
+33.9
++ Separate Latent + MSL-GRPO
+78.00
+73.62
+69.50
+84.84
+48.31
+80.63
+74.93
+36.56
+68.30
+1.04
+10.7
++ Fused Latent (SFT, 10k matched)
+77.33
+75.00
+69.50
+84.78
+49.71
+79.58
+78.24
+34.76
+68.61
+2.79
+12.9
++ Fused Latent (SFT, Stage-1)
+79.00
+77.62
+74.62
+84.10
+53.31
+85.34
+82.83
+35.45
+71.53
+1.00
+8.7
++ Fused Latent + GRPO (R = C)
+83.00
+78.50
+75.38
+86.40
+58.62
+85.34
+83.84
+36.64
+73.47
+2.30
+9.6
+FMLR-8B (Fused Latent + MSL-GRPO)
+86.33
+78.88
+75.50
+86.46
+58.42
+85.86
+83.77
+36.39
+73.95
+1.74
+9.0
+Stage 1
+(K=1.0)
+C
+(K=2.3)
+C+L
+(K=1.0)
+C+S
+(K=1.0)
+Full
+(K=1.74)
+71
+72
+73
+74
+Macro8 Accuracy (%)
+71.53
+73.47
+73.49
+73.64
+73.95
+(a) Stage-2 Reward Ablation
++2.42% vs. S1
+0
+1
+2
+3
+Mean Latent Steps (K)
+V*
+TextVQA
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+VisPuz
+1.00
+1.05
+1.52
+1.67
+1.71
+1.98
+2.17
+2.81
+(b) Adaptive Depth by Task
+Mean = 1.74
+Figure 4. Stage-2 MSL-GRPO reward synergy and difficulty-aware latent allocation. (a) Jointly optimizing correctness C,
+early sufficiency S, and latent cost L reaches the Pareto sweet spot (73.95%, K = 1.74), avoiding both unregularized rollout drift
+(R = C, K = 2.30) and single-step over-compression (C + L / C + S, K ≈1.00). (b) At test time, FMLR-8B automatically
+scales latent depth with task complexity from direct perception/OCR (K = 1.00–1.05) to abstract visual puzzles (K = 2.81).
+Supervision quality and fused vs. separate latent structure.
+Under a 4,096-token budget, bidirectional verification
+and trace refinement (+ Refine CoT, 70.54%) outperform both raw Visual CoT SFT (69.65%) and unverified +
+Auto-CoT (69.81%), while explicit token-space GRPO variants (Non-latent CoT + GRPO and + Refine
+CoT + ZebraCoT GRPO) reach 71.07%–71.08% at 373.5–438.0 mean output tokens. Moving reasoning into latent
+space with fused targets lifts Stage-1 accuracy to 71.53% at just 8.7 tokens, surpassing all explicit-CoT SFT and GRPO
+variants. Under a strictly matched 10,000-ID Stage-1 budget, + Fused Latent beats alternating crop-and-text +
+Separate Latent by +4.22 macro points (68.61% vs. 64.39%) with 47% fewer latent steps (K = 2.79 vs. 5.27),
+and after MSL-GRPO leads separate latents by +5.65 points (73.95% vs. 68.30%).
+Reward synergy and difficulty-aware depth.
+MSL-GRPO improves Stage-1 across all eight benchmarks (71.53%
+→73.95%). As shown in Fig. 4(a) and Table 3, correctness alone (C, 73.47%) lets trajectories drift to K = 2.30,
+8
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 3. Controlled Stage-2 reward ablation across 8 benchmarks (13,266 questions) from identical Stage-1 initialization and data.
+Best in bold; second-best underlined.
+Benchmark
+Questions
+Stage-1 SFT
+C
+C + L
+C + S
+Full (C + S + L)
+MMVP
+300
+79.00
+83.00
+83.33
+83.67
+86.33
+HRBench-4K
+800
+77.62
+78.50
+78.38
+78.62
+78.88
+HRBench-8K
+800
+74.62
+75.38
+75.38
+75.38
+75.50
+AI2D
+3,088
+84.10
+86.40
+86.08
+85.72
+86.46
+MME-RealWorld-Lite
+1,919
+53.31
+58.62
+58.68
+59.20
+58.42
+V∗
+191
+85.34
+85.34
+85.86
+85.86
+85.86
+TextVQA
+5,000
+82.83
+83.84
+83.73
+83.55
+83.77
+VisualPuzzles
+1,168
+35.45
+36.64
+36.47
+37.16
+36.39
+Eight-benchmark macro (%)
+13,266
+71.53
+73.47
+73.49
+73.64
+73.95
+Mean latent steps (K)
+—
+1.00
+2.30
+1.00
+1.01
+1.74
+Mean output tokens
+—
+8.7
+9.6
+8.3
+8.4
+9.0
+2
+6
+10
+14
+18
+22
+Mean Latency per Query (s)
+72
+74
+76
+78
+80
+Macro4 Accuracy (%)
+FMLR-8B
+LVR-7B
+Visual CoT
+Refine CoT
+Instruct
+Thinking
+(a) Accuracy–Latency Frontier
+12.9× faster, +5.1%
+Learned
+(0.77s)
+Fix-2
+(1.05s)
+Fix-4
+(1.04s)
+Fix-8
+(1.04s)
+K≥0 RL
+(K=0)
+69
+70
+71
+72
+73
+Macro8 Accuracy (%)
+72.34
+72.28
+72.30
+72.33
+69.77
+27% lower latency
+−2.57%
+(b) Stopping & Zero-Latent RL
+Figure 5. Inference efficiency frontier and stopping control. (a) On the same dedicated 8-NPU node (N = 2,091, matched 4MP
+pixel cap, 4,096-token budget for explicit baselines), FMLR-8B dominates the accuracy–latency–token frontier (79.14% Macro4 at
+1.714 s, 12.9× faster than Thinking and 1.58× faster than LVR-7B). (b) Across all 13,266 items at matched 4MP, learned adaptive
+stopping beats Fixed-2/4/8 in both accuracy and latency (27% faster), whereas allowing min K = 0 during RL causes 99.99%
+zero-step shortcut collapse (−2.57%).
+whereas adding only L (73.49%) or only S (73.64%) collapses stopping to K ≈1.00 and limits fine-grained perception
+(MMVP 83.33%–83.67%). Combining C + S + L yields 73.95% macro accuracy (−24% steps vs. C) and wins paired
+head-to-head comparisons against every subset (+287/−282 vs. C, +309/−284 vs. C + L, +325/−298 vs. C + S),
+while scaling K smoothly with benchmark difficulty from 1.00 on V∗to 2.81 on VisualPuzzles (Fig. 4b).
+4.4
+Further Analysis
+Accuracy–latency–token Pareto frontier. To ensure fair single-stream timing across long-trace explicit reasoners
+and K = 8 latent baselines, we benchmark six models back-to-back on an identical dedicated 8-NPU node under a
+matched 4MP pixel cap and a 4,096-token generation cap for explicit models (batch_size = 1, synchronized
+timers, N = 2,091; Fig. 5a and Table 4). Under this identical hardware and visual token budget, FMLR-8B ranks first in
+Macro4 accuracy (79.14%), first in compactness (9.2 sequence tokens; 3.0 answer tokens), and first in wall-clock
+speed (1.714 s mean; 2.465 s P95). Specifically, FMLR-8B runs 12.9× faster than Thinking (22.088 s, +5.08 Macro4
+points), 4.7× faster than Instruct (8.031 s), 4.3× faster than Refine CoT SFT (7.436 s, +2.70 Macro4 points), and
+1.58× faster than LVR-7B (2.712 s, fixed K = 8.0, +7.07 Macro4 points) with zero truncations (Appendix E).
+9
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 4. Same-hardware accuracy, output length, and synchronized latency across 2,091 questions (batch = 1, matched 4MP pixel
+cap, 4,096-token cap for explicit baselines). Best in bold; second-best underlined.
+Model
+Accuracy (%) / Output Tokens
+Macro4
+Latency (s)
+Latent
+MMVP
+HR-4K
+HR-8K
+V∗
+(%)
+Mean
+Med.
+P95
+Steps
+Qwen3-VL-8B (Instruct)
+76.7 / 87.6
+75.1 / 292.3
+69.3 / 261.2
+82.7 / 2.2
+75.94
+8.031
+3.801
+13.863
+—
+Qwen3-VL-8B (Thinking)
+80.7 / 292.6
+69.4 / 772.0
+66.6 / 838.2
+79.6 / 160.2
+74.06
+22.088
+8.183
+68.234
+—
++ Visual CoT SFT
+74.3 / 17.4
+77.5 / 138.4
+70.1 / 170.9
+83.8 / 2.2
+76.43
+5.000
+2.047
+9.213
+—
++ Refine CoT SFT
+77.0 / 62.3
+75.4 / 258.3
+70.1 / 247.5
+83.3 / 2.7
+76.44
+7.436
+2.302
+9.928
+—
+LVR-7B
+73.0 / 21.5
+70.1 / 22.7
+64.0 / 22.5
+81.2 / 20.0
+72.07
+2.712
+2.869
+3.631
+8.00
+FMLR-8B (Ours)
+83.3 / 9.9
+76.4 / 9.4
+71.5 / 9.4
+85.3 / 8.2
+79.14
+1.714
+1.772
+2.465
+2.18
+Alg.
+Ana.
+Ded.
+Ind.
+Spa.
+Per.
+Rea.
+0
+10
+20
+30
+40
+50
+60
+70
+Accuracy (%)
+VisualPuzzles
+MME-RW
++9.5
++7.4
++10.8
+(a) Fine-Grained Category Profile
+Instruct
+Refine CoT (4K)
+FMLR-8B
+Separate
+Monet
+(K=8)
+LVR
+(K=8)
+FMLR
+(Ours)
+64
+66
+68
+70
+72
+Macro8 Accuracy (%)
+68.3
+69.4
+69.7
+71.1
+68.6
+(b) Matched 8B Paradigms
+Stage 1 (10k)
+Stage 2 (RL)
+Figure 6. Fine-grained reasoning profile and matched-budget 8B paradigm comparison. (a) Under a 4,096-token budget
+for explicit CoT, FMLR-8B leads on VisualPuzzles deductive, inductive, and spatial categories (+9.5 over Refine CoT on spatial)
+and both MME-RealWorld-Lite splits (+7.4 perception, +10.8 reasoning). (b) Under identical Qwen3-VL-8B initialization, 10k
+Stage-1 IDs, and 2.4k Stage-2 RL prompts, FMLR-8B outperforms Separate-Latent-8B, Monet-8B, and LVR-8B in both stages
+while requiring 65%–88% fewer latent steps.
+Adaptive stopping vs. fixed budgets and zero-latent RL collapse. Evaluating the standalone Stage-2 checkpoint
+across all 13,266 items at matched 4MP (Fig. 5b; full metrics in Appendix A.6), learned stopping (K ∈[1, 8], averaging
+K = 2.38: 26.4% at K = 1, 18.2% at K = 2, 55.4% at K = 3) achieves 72.34% Macro8 at 0.771 s, beating
+Fixed-2 (72.28%, 1.052 s), Fixed-4 (72.30%, 1.044 s), and Fixed-8 (72.33%, 1.039 s) in both accuracy and
+speed (26%–27% lower latency), and naturally retains K ≥1 even when K = 0 is unlocked at test time (72.35%,
+0.767 s). Conversely, explicitly permitting min K = 0 during RL causes 99.99% collapse to K = 0 under length
+penalty and drops Macro8 to 69.77% (−2.57 points), confirming why enforcing at least one latent transition in
+Section 3.4 is essential.
+Fine-grained reasoning profile and matched-budget 8B paradigms. As visualized in Fig. 6(a) (detailed in Ap-
+pendix A.4), FMLR-8B surpasses Qwen3-VL-8B-Instruct across every VisualPuzzles category, and even against
+4,096-token Refine CoT leads on deductive (50.50% vs. 49.50%), inductive (21.05% vs. 18.66%), and spatial puzzles
+(34.97% vs. 25.52%, +9.45), while dominating both MME-RealWorld perception (62.45% vs. 55.09%) and reason-
+ing (52.13% vs. 41.33%) splits. Furthermore, under an apple-to-apple 10k Stage-1 and 2.4k Stage-2 RL budget on
+Qwen3-VL-8B at matched 4MP (Fig. 6b, Table 5, and Appendix G), FMLR-8B leads Stage 1 (68.61% at K = 2.79
+vs. 67.94%/67.90% at K = 8.00) and Stage 2 (71.07% at K = 1.00, bcont = 0 from Stage-1; 69.61% at K = 3.06
+from 10k SFT, vs. 69.68%/69.43% for LVR-8B/Monet-8B at K = 8.00). Appendix A further establishes non-collapsed
+sequential geometry (cos = 0.3887/0.5581, Fig. 7), monotonic noise sensitivity (67.00% →60.43% →33.86%,
+Fig. 8a), threshold robustness around τ = 0.7 (Fig. 8b), and deterministic crop sensitivity (relative L2 = 0.5262 vs.
+0.0000 repeat drift, Table 9).
+10
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 5. Controlled comparison of 8B latent reasoning paradigms on Qwen3-VL-8B across matched 10k Stage-1 examples and
+matched 2.4k Stage-2 RL prompts on all 8 benchmarks (13,266 questions, matched 4MP evaluation; cost breakdown in Appendix G).
+Best accuracy per stage in bold; second-best underlined.
+Method
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V∗
+TextVQA
+VisPuz
+Macro8
+Mean K
+Tok
+Stage 1: Supervised latent alignment (identical 10,000 IDs, 100 steps)
+Separate-Latent-8B (Interleaved Crop+Text)
+66.67
+72.25
+66.38
+83.06
+44.81
+80.10
+67.12
+34.76
+64.39
+5.27
+33.9
+Monet-8B (K = 8 Continuous Distillation)
+77.00
+74.50
+70.88
+83.35
+47.99
+80.63
+74.77
+34.08
+67.90
+8.00
+18.2
+LVR-8B (K = 8 Visual Patch Latent)
+76.33
+75.25
+70.88
+83.42
+49.51
+80.10
+74.47
+33.56
+67.94
+8.00
+18.3
+FMLR-8B Matched SFT (Fused Target)
+77.33
+75.00
+69.50
+84.78
+49.71
+79.58
+78.24
+34.76
+68.61
+2.79
+12.9
+Stage 2: Latent policy optimization (identical 2,400 RL prompts, matched rollout budget)
+Separate-Latent-8B + MSL-GRPO
+78.00
+73.62
+69.50
+84.84
+48.31
+80.63
+74.93
+36.56
+68.30
+1.04
+10.7
+Monet-8B + GRPO (K = 8)
+78.33
+74.62
+70.25
+84.75
+52.21
+81.15
+80.21
+33.90
+69.43
+8.00
+15.6
+LVR-8B + GRPO (K = 8)
+78.33
+75.00
+70.75
+84.75
+51.22
+82.20
+80.78
+34.42
+69.68
+8.00
+15.7
+FMLR-8B + MSL-GRPO (Stage-1 init, bcont = 0)
+79.67
+75.62
+70.62
+84.75
+54.61
+85.86
+82.88
+34.50
+71.07
+1.00
+8.5
+5
+Conclusion
+We propose Fused Multi-Latent Reasoning (FMLR), a latent-space reasoning framework that uses fused vision-language
+embeddings to construct informative multimodal reasoning units. Stage 1 adapts fused step-level representations into
+latent states, preserving semantic intent, visual evidence, and cross-modal grounding. Stage 2 uses Minimum-Sufficient
+Latent GRPO (MSL-GRPO) to optimize answer correctness, early sufficiency, and latent reasoning length, with explicit
+stopping and a cost for each generated latent unit. We construct FMLR-400K-SFT and FMLR-510K-EMB to support
+multimodal reasoning supervision and fused embedding adaptation. Experiments on vision-centric benchmarks show
+stronger reasoning accuracy with fewer output tokens than explicit-reasoning baselines. Under the same Qwen3-VL-8B
+backbone and a matched data budget, fused supervision outperforms separate latent supervision, highlighting the value
+of combining semantic and visual evidence within each reasoning unit. Experiments on another model family and a
+smaller backbone further examine the transferability of this training recipe. The framework depends on the quality of
+its fused supervision; future work can explore more robust adaptation across embedding models, backbone families,
+and scales.
+Ethics Statement
+This work studies latent multimodal reasoning and does not involve human subjects or personally identifying data.
+All training and evaluation data come from publicly available vision-language benchmarks. Latent reasoning is less
+transparent than explicit chains of thought, so we discuss the resulting need for careful evaluation and human oversight
+in the Broader Impacts section of the appendix.
+Reproducibility Statement
+All training and evaluation scripts, standalone FMLR-8B weights, and the complete FMLR-400K-SFT and
+FMLR-510K-EMB corpora are publicly released at https://github.com/tinnel123666888/FMLR,
+https://huggingface.co/tinnel123/FMLR-8B,
+and
+https://huggingface.co/datasets/
+tinnel123/FMLR-Dataset.
+AI Use Statement
+We used AI-based assistants for minor coding support and for language polishing. All AI-assisted content was reviewed
+and verified by the authors, who take full responsibility for the final text, claims, and results.
+References
+[1] Jean-Baptiste Alayrac, Jeff Donahue, Pauline Luc, Antoine Miech, Iain Barr, Yana Hasson, Karel Lenc, Arthur Mensch,
+Katherine Millican, Malcolm Reynolds, et al. Flamingo: a visual language model for few-shot learning. Advances in neural
+information processing systems, 35:23716–23736, 2022.
+[2] Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. Blip-2: Bootstrapping language-image pre-training with frozen image
+encoders and large language models. In International conference on machine learning, pages 19730–19742. PMLR, 2023.
+[3] Deyao Zhu, Jun Chen, Xiaoqian Shen, Xiang Li, and Mohamed Elhoseiny. Minigpt-4: Enhancing vision-language understanding
+with advanced large language models. In International Conference on Learning Representations (ICLR), 2024.
+11
+
+
+Fused Multi-Latent Reasoning (FMLR)
+[4] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning. Advances in neural information
+processing systems, 36:34892–34916, 2023.
+[5] Haotian Liu, Chunyuan Li, Yuheng Li, and Yong Jae Lee. Improved baselines with visual instruction tuning. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern Recognition, pages 26296–26306, 2024.
+[6] Zhiliang Peng, Wenhui Wang, Li Dong, Yaru Hao, Shaohan Huang, Shuming Ma, and Furu Wei. Kosmos-2: Grounding
+multimodal large language models to the world. In International Conference on Learning Representations (ICLR), 2024.
+[7] Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xiaodong Deng, Yang Fan, Wenbin Ge, Yu Han, Fei Huang, et al.
+Qwen technical report. arXiv preprint arXiv:2309.16609, 2023.
+[8] Gemini Team, Rohan Anil, Sebastian Borgeaud, Jean-Baptiste Alayrac, Jiahui Yu, Radu Soricut, Johan Schalkwyk, Andrew M
+Dai, Anja Hauth, Katie Millican, et al. Gemini: a family of highly capable multimodal models. arXiv preprint arXiv:2312.11805,
+2023.
+[9] Zhe Chen, Jiannan Wu, Wenhai Wang, Weijie Su, Guo Chen, Sen Xing, Muyan Zhong, Qinglong Zhang, Xizhou Zhu, Lewei
+Lu, et al. Internvl: Scaling up vision foundation models and aligning for generic visual-linguistic tasks. In Proceedings of the
+IEEE/CVF conference on computer vision and pattern recognition, pages 24185–24198, 2024.
+[10] Zhe Chen, Weiyun Wang, Hao Tian, Shenglong Ye, Zhangwei Gao, Erfei Cui, Wenwen Tong, Kongzhi Hu, Jiapeng Luo, Zheng
+Ma, et al. How far are we to gpt-4v? closing the gap to commercial multimodal models with open-source suites. Science China
+Information Sciences, 67(12):220101, 2024.
+[11] Tianrun Xu, Guanyu Chen, Ye Li, Yuxin Xi, Zeyu Mu, Ruichen Wang, Tianren Zhang, Haichuan Gao, and Feng Chen. Ouro:
+A self-bootstrapped framework for enhancing multimodal scene understanding. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, pages 18240–18251, 2025.
+[12] 5 Team, Aohan Zeng, Xin Lv, Qinkai Zheng, Zhenyu Hou, Bin Chen, Chengxing Xie, Cunxiang Wang, Da Yin, Hao Zeng,
+Jiajie Zhang, Kedong Wang, Lucen Zhong, Mingdao Liu, Rui Lu, Shulin Cao, Xiaohan Zhang, Xuancheng Huang, Yao Wei,
+Yean Cheng, Yifan An, Yilin Niu, Yuanhao Wen, Yushi Bai, Zhengxiao Du, Zihan Wang, Zilin Zhu, Bohan Zhang, Bosi Wen,
+Bowen Wu, Bowen Xu, Can Huang, Casey Zhao, Changpeng Cai, Chao Yu, Chen Li, Chendi Ge, Chenghua Huang, Chenhui
+Zhang, Chenxi Xu, Chenzheng Zhu, Chuang Li, Congfeng Yin, Daoyan Lin, Dayong Yang, Dazhi Jiang, Ding Ai, Erle Zhu,
+Fei Wang, Gengzheng Pan, Guo Wang, Hailong Sun, Haitao Li, Haiyang Li, Haiyi Hu, Hanyu Zhang, Hao Peng, Hao Tai,
+Haoke Zhang, Haoran Wang, Haoyu Yang, He Liu, He Zhao, Hongwei Liu, Hongxi Yan, Huan Liu, Huilong Chen, Ji Li,
+Jiajing Zhao, Jiamin Ren, Jian Jiao, Jiani Zhao, Jianyang Yan, Jiaqi Wang, Jiayi Gui, Jiayue Zhao, Jie Liu, Jijie Li, Jing Li, Jing
+Lu, Jingsen Wang, Jingwei Yuan, Jingxuan Li, Jingzhao Du, Jinhua Du, Jinxin Liu, Junkai Zhi, Junli Gao, Ke Wang, Lekang
+Yang, Liang Xu, Lin Fan, Lindong Wu, Lintao Ding, Lu Wang, Man Zhang, Minghao Li, Minghuan Xu, Mingming Zhao,
+Mingshu Zhai, Pengfan Du, Qian Dong, Shangde Lei, Shangqing Tu, Shangtong Yang, Shaoyou Lu, Shijie Li, Shuang Li,
+Shuang-Li, Shuxun Yang, Sibo Yi, Tianshu Yu, Wei Tian, Weihan Wang, Wenbo Yu, Weng Lam Tam, Wenjie Liang, Wentao
+Liu, Xiao Wang, Xiaohan Jia, Xiaotao Gu, Xiaoying Ling, Xin Wang, Xing Fan, Xingru Pan, Xinyuan Zhang, Xinze Zhang,
+Xiuqing Fu, Xunkai Zhang, Yabo Xu, Yandong Wu, Yida Lu, Yidong Wang, Yilin Zhou, Yiming Pan, Ying Zhang, Yingli
+Wang, Yingru Li, Yinpei Su, Yipeng Geng, Yitong Zhu, Yongkun Yang, Yuhang Li, Yuhao Wu, Yujiang Li, Yunan Liu, Yunqing
+Wang, Yuntao Li, Yuxuan Zhang, Zezhen Liu, Zhen Yang, Zhengda Zhou, Zhongpei Qiao, Zhuoer Feng, Zhuorui Liu, Zichen
+Zhang, Zihan Wang, Zijun Yao, Zikang Wang, Ziqiang Liu, Ziwei Chai, Zixuan Li, Zuodong Zhao, Wenguang Chen, Jidong
+Zhai, Bin Xu, Minlie Huang, Hongning Wang, Juanzi Li, Yuxiao Dong, and Jie Tang. Glm-4.5: Agentic, reasoning, and coding
+(arc) foundation models, 2025. URL https://arxiv.org/abs/2508.06471.
+[13] Shilin Yan, Jintao Tong, Hongwei Xue, Xiaojun Tang, Yangyang Wang, Kunyu Shi, Guannan Zhang, Ruixuan Li, and Yixiong
+Zou. Act wisely: Cultivating meta-cognitive tool use in agentic multimodal models. arXiv preprint arXiv:2604.08545, 2026.
+[14] Ziwei Zheng, Michael Yang, Jack Hong, Chenxiao Zhao, Guohai Xu, Le Yang, Chao Shen, and Xing Yu. Deepeyes:
+Incentivizing “thinking with images” via reinforcement learning. In International Conference on Learning Representations
+(ICLR), 2026.
+[15] Yue Fan, Xuehai He, Diji Yang, Kaizhi Zheng, Ching-Chen Kuo, Yuting Zheng, Sravana Jyothi Narayanaraju, Xinze Guan, and
+Xin Eric Wang. Grit: Teaching mllms to think with images. In Advances in Neural Information Processing Systems (NeurIPS),
+2025.
+[16] Tianrun Xu, Haoda Jing, Ye Li, Yuquan Wei, Jun Feng, Guanyu Chen, Haichuan Gao, Tianren Zhang, and Feng Chen. Defacto:
+Counterfactual thinking with images for enforcing evidence-grounded and faithful reasoning. arXiv preprint arXiv:2509.20912,
+2025.
+[17] Alex Su, Haozhe Wang, Weiming Ren, Fangzhen Lin, and Wenhu Chen. Pixel reasoner: Incentivizing pixel-space reasoning
+with curiosity-driven reinforcement learning. In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+12
+
+
+Fused Multi-Latent Reasoning (FMLR)
+[18] Zhaochen Su, Peng Xia, Hangyu Guo, Zhenhua Liu, Yan Ma, Xiaoye Qu, Jiaqi Liu, Yanshu Li, Kaide Zeng, Zhengyuan
+Yang, et al. Thinking with images for multimodal reasoning: Foundations, methods, and future frontiers. arXiv preprint
+arXiv:2506.23918, 2025.
+[19] Bangzheng Li, Ximeng Sun, Jiang Liu, Ze Wang, Jialian Wu, Xiaodong Yu, Hao Chen, Emad Barsoum, Muhao Chen, and
+Zicheng Liu. Latent visual reasoning. In International Conference on Learning Representations (ICLR), 2026.
+[20] Qixun Wang, Yang Shi, Yifei Wang, Yuanxing Zhang, Pengfei Wan, Kun Gai, Xianghua Ying, and Yisen Wang. Monet:
+Reasoning in latent visual space beyond images and language. In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2026.
+[21] You Li, Chi Chen, Yanghao Li, Fanhu Zeng, Kaiyu Huang, Jinan Xu, and Maosong Sun. Imagination helps visual reasoning,
+but not yet in latent space. In International Conference on Machine Learning (ICML), 2026.
+[22] Yang Zhang, Danyang Li, Yuxuan Li, Xin Zhang, Tianyu Xie, Mingming Cheng, and Xiang Li. Crystal: Spontaneous
+emergence of visual latents in mllms, 2026. URL https://arxiv.org/abs/2602.20980.
+[23] Wenhui Tan, Jiaze Li, Jianzhong Ju, Zhenbo Luo, Ruihua Song, and Jian Luan. Think silently, think fast: Dynamic latent
+compression of llm reasoning chains, 2026. URL https://arxiv.org/abs/2505.16552.
+[24] Ji Qi, Ming Ding, Weihan Wang, Yushi Bai, Qingsong Lv, Wenyi Hong, Bin Xu, Lei Hou, Juanzi Li, Yuxiao Dong, and Jie
+Tang. Cogcom: A visual language model with chain-of-manipulations reasoning. In International Conference on Learning
+Representations (ICLR), 2025.
+[25] Penghao Wu and Saining Xie. V?: Guided visual search as a core mechanism in multimodal llms. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition, pages 13084–13094, 2024.
+[26] Chengzhi Liu, Yuzhe Yang, Yue Fan, Qingyue Wei, Sheng Liu, and Xin Eric Wang. Reasoning within the mind: Dynamic
+multimodal interleaving in latent space, 2026. URL https://arxiv.org/abs/2512.12623.
+[27] Jiarui Zhang, Mahyar Khayatkhoei, Prateek Chhikara, and Filip Ilievski. Mllms know where to look: Training-free perception
+of small visual details with multimodal llms. In International Conference on Learning Representations (ICLR), 2025.
+[28] Xintong Zhang, Zhi Gao, Bofei Zhang, Pengxiang Li, Xiaowen Zhang, Yang Liu, Tao Yuan, Yuwei Wu, Yunde Jia, Song-
+Chun Zhu, et al. Chain-of-focus: Adaptive visual search and zooming for multimodal reasoning via rl. arXiv preprint
+arXiv:2505.15436, 2025.
+[29] Ziyu Liu, Zeyi Sun, Yuhang Zang, Xiaoyi Dong, Yuhang Cao, Haodong Duan, Dahua Lin, and Jiaqi Wang. Visual-rft: Visual
+reinforcement fine-tuning. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV), pages
+2034–2044, October 2025.
+[30] Yuanhuiyi Lyu, Kaiyu Lei, Ziqiao Weng, Xu Zheng, Lutao Jiang, Teng Li, Yangfu Li, Ziyuan Huang, Linfeng Zhang, and
+Xuming Hu. Struvis: Enhancing reasoning-based text-to-image generation via thinking with structured vision, 2026. URL
+https://arxiv.org/abs/2603.06032.
+[31] Jiawei Gu, Yunzhuo Hao, Huichen Will Wang, Linjie Li, Michael Qizhe Shieh, Yejin Choi, Ranjay Krishna, and Yu Cheng.
+Thinkmorph: Emergent properties in multimodal interleaved chain-of-thought reasoning. In International Conference on
+Learning Representations (ICLR), 2026.
+[32] Wenshuo Wang. Llm reasoning is latent, not the chain of thought, 2026. URL https://arxiv.org/abs/2604.15726.
+[33] Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li, Zhiting Hu, Jason Weston, and Yuandong Tian. Training large language
+models to reason in a continuous latent space. In Conference on Language Models (COLM), 2025.
+[34] Xilin Wei, Xiaoran Liu, Yuhang Zang, Xiaoyi Dong, Yuhang Cao, Jiaqi Wang, Xipeng Qiu, and Dahua Lin. Sim-cot: Supervised
+implicit chain-of-thought. arXiv preprint arXiv:2509.20317, 2025.
+[35] Jingcheng Deng, Liang Pang, Zihao Wei, Shicheng Xu, Zenghao Duan, Kun Xu, Yang Song, Huawei Shen, and Xueqi Cheng.
+Llm latent reasoning as chain of superposition, 2026. URL https://arxiv.org/abs/2510.15522.
+[36] Xiaoqiang Wang, Suyuchen Wang, Yun Zhu, and Bang Liu. System-1.5 reasoning: Traversal in language and latent spaces
+with dynamic shortcuts, 2025. URL https://arxiv.org/abs/2505.18962.
+[37] Zhenrui Yue, Bowen Jin, Huimin Zeng, Honglei Zhuang, Zhen Qin, Jinsung Yoon, Lanyu Shang, Jiawei Han, and Dong Wang.
+Hybrid latent reasoning via reinforcement learning, 2025. URL https://arxiv.org/abs/2505.18454.
+13
+
+
+Fused Multi-Latent Reasoning (FMLR)
+[38] Yilong Chen, Junyuan Shang, Zhenyu Zhang, Yanxi Xie, Jiawei Sheng, Tingwen Liu, Shuohuan Wang, Yu Sun, Hua Wu,
+and Haifeng Wang. Inner thinking transformer: Leveraging dynamic depth scaling to foster adaptive internal thinking. In
+Wanxiang Che, Joyce Nabende, Ekaterina Shutova, and Mohammad Taher Pilehvar, editors, Proceedings of the 63rd Annual
+Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pages 28241–28259, Vienna, Austria, July
+2025. Association for Computational Linguistics. ISBN 979-8-89176-251-0. doi: 10.18653/v1/2025.acl-long.1369. URL
+https://aclanthology.org/2025.acl-long.1369/.
+[39] Zeyuan Yang, Xueyang Yu, Delin Chen, Maohao Shen, and Chuang Gan. Machine mental imagery: Empower multimodal
+reasoning with latent visual tokens, 2025. URL https://arxiv.org/abs/2506.17218.
+[40] Huanyu Zhang, Wenshan Wu, Chengzu Li, Ning Shang, Yan Xia, Yangyu Huang, Yifan Zhang, Li Dong, Zhang Zhang, Liang
+Wang, Tieniu Tan, and Furu Wei. Latent sketchpad: Sketching visual thoughts to elicit multimodal reasoning in mllms, 2025.
+URL https://arxiv.org/abs/2510.24514.
+[41] Arijit Ray, Ahmed Abdelkader, Chengzhi Mao, Bryan A. Plummer, Kate Saenko, Ranjay Krishna, Leonidas Guibas, and
+Wen-Sheng Chu. Mull-tokens: Modality-agnostic latent thinking, 2025. URL https://arxiv.org/abs/2512.10941.
+[42] Yiming Qin, Bomin Wei, Jiaxin Ge, Konstantinos Kallidromitis, Stephanie Fu, Trevor Darrell, and XuDong Wang. Chain-
+of-visual-thought: Teaching vlms to see and think better with continuous visual tokens. In Proceedings of the European
+Conference on Computer Vision (ECCV), 2026.
+[43] Yifan Wang, Shiyu Li, Peiming Li, Xiaochen Yang, Yang Tang, and Zheng Wei. Render-of-thought: Rendering textual
+chain-of-thought as images for visual latent reasoning, 2026. URL https://arxiv.org/abs/2601.14750.
+[44] Bo Lv, Yasheng Sun, Junjie Wang, and Haoxiang Shi. Onelatent: Single-token compression for visual latent reasoning, 2026.
+URL https://arxiv.org/abs/2602.13738.
+[45] Hao Shao, Shengju Qian, Han Xiao, Guanglu Song, Zhuofan Zong, Letian Wang, Yu Liu, and Hongsheng Li. Visual
+cot: Advancing multi-modal language models with a comprehensive dataset and benchmark for chain-of-thought reasoning.
+Advances in Neural Information Processing Systems, 37:8612–8642, 2024.
+[46] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, Wenbin Ge, Zhifang Guo, Qidong Huang, Jie Huang, Fei Huang, Binyuan Hui, Shutong Jiang, Zhaohai Li,
+Mingsheng Li, Mei Li, Kaixin Li, Zicheng Lin, Junyang Lin, Xuejing Liu, Jiawei Liu, Chenglong Liu, Yang Liu, Dayiheng
+Liu, Shixuan Liu, Dunjie Lu, Ruilin Luo, Chenxu Lv, Rui Men, Lingchen Meng, Xuancheng Ren, Xingzhang Ren, Sibo Song,
+Yuchong Sun, Jun Tang, Jianhong Tu, Jianqiang Wan, Peng Wang, Pengfei Wang, Qiuyue Wang, Yuxuan Wang, Tianbao Xie,
+Yiheng Xu, Haiyang Xu, Jin Xu, Zhibo Yang, Mingkun Yang, Jianxin Yang, An Yang, Bowen Yu, Fei Zhang, Hang Zhang,
+Xi Zhang, Bo Zheng, Humen Zhong, Jingren Zhou, Fan Zhou, Jing Zhou, Yuanzhi Zhu, and Ke Zhu. Qwen3-vl technical
+report, 2025. URL https://arxiv.org/abs/2511.21631.
+[47] Ang Li, Charles Wang, Deqing Fu, Kaiyu Yue, Zikui Cai, Wang Bill Zhu, Ollie Liu, Peng Guo, Willie Neiswanger, Furong
+Huang, Tom Goldstein, and Micah Goldblum. Zebra-cot: A dataset for interleaved vision language reasoning. In International
+Conference on Learning Representations (ICLR), 2026.
+[48] Mingxin Li, Yanzhao Zhang, Dingkun Long, Keqin Chen, Sibo Song, Shuai Bai, Zhibo Yang, Pengjun Xie, An Yang, Dayiheng
+Liu, Jingren Zhou, and Junyang Lin. Qwen3-vl-embedding and qwen3-vl-reranker: A unified framework for state-of-the-art
+multimodal retrieval and ranking, 2026. URL https://arxiv.org/abs/2601.04720.
+[49] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou, Li Shen, Yong Luo, Wei Yu, and Dacheng Tao. Divide, conquer and
+combine: A training-free framework for high-resolution image perception in multimodal large language models. In Proceedings
+of the AAAI Conference on Artificial Intelligence, volume 39, pages 7907–7915, 2025.
+[50] Yi-Fan Zhang, Huanyu Zhang, Haochen Tian, Chaoyou Fu, Shuangqing Zhang, Junfei Wu, Feng Li, Kun Wang, Qingsong Wen,
+Zhang Zhang, Liang Wang, Rong Jin, and Tieniu Tan. Mme-realworld: Could your multimodal llm challenge high-resolution
+real-world scenarios that are difficult for humans? In International Conference on Learning Representations (ICLR), 2025.
+[51] Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma, Yann LeCun, and Saining Xie. Eyes wide shut? exploring the visual
+shortcomings of multimodal llms. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), 2024.
+[52] Aniruddha Kembhavi, Mike Salvato, Eric Kolve, Minjoon Seo, Hannaneh Hajishirzi, and Ali Farhadi. A diagram is worth a
+dozen images. In Computer Vision–ECCV 2016: 14th European Conference, Amsterdam, The Netherlands, October 11–14,
+2016, Proceedings, Part IV 14, pages 235–251. Springer, 2016.
+[53] Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang, Xinlei Chen, Dhruv Batra, Devi Parikh, and Marcus Rohrbach.
+Towards vqa models that can read. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition,
+pages 8317–8326, 2019.
+14
+
+
+Fused Multi-Latent Reasoning (FMLR)
+[54] Yueqi Song, Tianyue Ou, Yibo Kong, Zecheng Li, Graham Neubig, and Xiang Yue. Visualpuzzles: Decoupling multimodal
+reasoning evaluation from domain knowledge. In International Conference on Machine Learning (ICML), 2026.
+[55] Microsoft.
+Introducing
+gpt-4o-2024-08-06
+api
+with
+structured
+outputs
+on
+azure.
+https://techcommunity.microsoft.com/blog/azure-ai-services-blog/
+introducing-gpt-4o-2024-08-06-api-with-structured-outputs-on-azure/4232684,
+2024.
+Accessed: 2025-03-07.
+[56] Gheorghe Comanici, Eric Bieber, Mike Schaekermann, Ice Pasupat, Noveen Sachdeva, Inderjit Dhillon, Marcel Blistein, Ori
+Ram, Dan Zhang, Evan Rosen, et al. Gemini 2.5: Pushing the frontier with advanced reasoning, multimodality, long context,
+and next generation agentic capabilities. arXiv preprint arXiv:2507.06261, 2025.
+[57] Aaditya Singh, Adam Fry, Adam Perelman, Adam Tart, Adi Ganesh, Ahmed El-Kishky, Aidan McLaughlin, Aiden Low,
+AJ Ostrow, Akhila Ananthram, et al. Openai gpt-5 system card. arXiv preprint arXiv:2601.03267, 2025.
+[58] Anthropic. Model card addendum: Claude 3.5 haiku and upgraded claude 3.5 sonnet, 2024. URL https://assets.
+anthropic.com/m/1cd9d098ac3e6467/original/Claude-3-Model-Card-October-Addendum.pdf.
+Accessed: 2025-03-07.
+[59] Jack Hong, Chenxiao Zhao, ChengLin Zhu, Weiheng Lu, Guohai Xu, and Xing Yu. Deepeyesv2: Toward agentic multimodal
+model. In International Conference on Learning Representations (ICLR), 2026.
+15
+
+
+Fused Multi-Latent Reasoning (FMLR)
+A
+Latent Representation and Mechanistic Analysis
+This appendix investigates the internal geometry, causal perturbation sensitivity, sufficiency-threshold robustness, fine-grained
+category behavior, and visual crop grounding of FMLR across Stage 1 and Stage 2.
+A.1
+Representation Non-Collapse
+To examine whether sequential continuous latent transitions degenerate into identical representations, we evaluate 900 benchmark
+items and compute both within-question sequential cosine similarity and centered cross-benchmark cosine similarity across Latent
+Position 1 and Latent Position 2 (Fig. 7). Within the same question, the mean cosine similarity between Step 1 and Step 2 is 0.3887
+in Stage 1 and 0.5581 in Stage 2 (both well below 1.0), confirming that successive latent slots encode distinct intermediate reasoning
+states rather than collapsing to a constant vector. Furthermore, removing the shared position-wise mean reveals clear task-dependent
+structure that sharpens after MSL-GRPO: high-resolution perception benchmarks (HRBench-4K and HRBench-8K) form a coherent
+cluster whose cross-similarity increases from 0.23 in Stage 1 to 0.35 in Stage 2 at Position 1, while diagram and abstract reasoning
+benchmarks (AI2D and VisualPuzzles) strengthen their cross-benchmark alignment from 0.27 to 0.35 at Position 1 and from 0.37 to
+0.50 at Position 2.
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V*
+TextVQA
+VisPuz
+0.44 -0.13-0.15 0.01 -0.06-0.09 0.01 0.01
+-0.13 0.23 0.23 -0.06 0.07 -0.12-0.02-0.08
+-0.15 0.23 0.23 -0.07 0.06 -0.10-0.02-0.08
+0.01 -0.06-0.07 0.48 0.05 -0.41 -0.11 0.27
+-0.06 0.07 0.06 0.05 0.27 -0.13-0.12-0.05
+-0.09-0.12-0.10-0.41-0.13 0.83 -0.02-0.35
+0.01 -0.02-0.02 -0.11 -0.12-0.02 0.41 -0.13
+0.01 -0.08-0.08 0.27 -0.05-0.35-0.13 0.47
+(a) Stage 1 — Position 1
+0.34 0.00 0.01 -0.10-0.10 0.15 0.10 -0.20
+0.00 0.05 0.06 0.01 0.02 -0.04-0.02-0.03
+0.01 0.06 0.06 0.00 0.01 0.00 0.02 -0.06
+-0.10 0.01 0.00 0.27 0.19 -0.43-0.40 0.37
+-0.10 0.02 0.01 0.19 0.22 -0.36-0.37 0.30
+0.15 -0.04 0.00 -0.43-0.36 0.89 0.75 -0.73
+0.10 -0.02 0.02 -0.40-0.37 0.75 0.84 -0.71
+-0.20-0.03-0.06 0.37 0.30 -0.73-0.71 0.74
+(b) Stage 1 — Position 2
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V*
+TextVQA
+VisPuz
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V*
+TextVQA
+VisPuz
+0.48 -0.13-0.16 0.12 -0.08-0.20 0.06 0.03
+-0.13 0.34 0.35 -0.09 0.05 -0.15-0.05-0.10
+-0.16 0.35 0.36 -0.08 0.06 -0.15-0.05 -0.11
+0.12 -0.09-0.08 0.51 -0.09-0.43-0.02 0.35
+-0.08 0.05 0.06 -0.09 0.27 -0.02-0.14-0.03
+-0.20-0.15-0.15-0.43-0.02 0.87 -0.18-0.36
+0.06 -0.05-0.05-0.02-0.14-0.18 0.56 -0.10
+0.03 -0.10 -0.11 0.35 -0.03-0.36-0.10 0.50
+(c) Stage 2 — Position 1
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V*
+TextVQA
+VisPuz
+0.28 -0.04-0.06 0.01 -0.10 0.06 0.13 -0.16
+-0.04 0.12 0.13 0.04 0.10 -0.15-0.10 0.06
+-0.06 0.13 0.14 0.05 0.13 -0.18-0.13 0.08
+0.01 0.04 0.05 0.44 0.15 -0.55-0.38 0.50
+-0.10 0.10 0.13 0.15 0.35 -0.39-0.35 0.33
+0.06 -0.15-0.18-0.55-0.39 0.95 0.62 -0.79
+0.13 -0.10-0.13-0.38-0.35 0.62 0.63 -0.65
+-0.16 0.06 0.08 0.50 0.33 -0.79-0.65 0.85
+(d) Stage 2 — Position 2
+−0.6
+−0.4
+−0.2
+0.0
+0.2
+0.4
+0.6
+Centered Cosine Similarity
+Figure 7. Within- and cross-benchmark centered cosine similarity at Latent Position 1 and Position 2 for Stage 1 Fused-Latent
+Alignment (top; mean within-question Pos1–Pos2 cosine = 0.3887) and Stage 2 MSL-GRPO (bottom; mean within-question
+Pos1–Pos2 cosine = 0.5581). Diagonal entries show within-benchmark coherence after removing the shared position mean.
+A.2
+Effect of Latent Perturbations
+We evaluate causal reliance on intermediate latent transitions over 700 questions (100 samples each from MMVP, V∗, HRBench-4K,
+HRBench-8K, MME-RealWorld-Lite, MMStar, and VisualPuzzles) by injecting calibrated Gaussian state/KV perturbations into one
+16
+
+
+Fused Multi-Latent Reasoning (FMLR)
+or two latent positions during inference (Fig. 8a and Table 6). Across both Stage 1 and Stage 2, corrupting more latent positions
+monotonically degrades accuracy: Stage 2 macro accuracy drops from 67.00% to 64.71% (1 latent) and 60.00% (2 latents) under
+moderate perturbation (0.60×), and from 67.00% to 60.43% and 33.86% under strong perturbation (0.85×), confirming that
+downstream answer generation actively depends on the integrity of multi-step latent trajectories.
+Clean
+1 Latent
+2 Latents
+30
+40
+50
+60
+70
+Macro7 Accuracy (%)
+60.0%
+50.0%
+33.9%
+(a) Latent Perturbation Decay
+Stage 2 (0.60×)
+Stage 1 (0.85×)
+Stage 2 (0.85×)
+τ = 0.2
+(K=1.56)
+τ = 0.7
+(K=1.74)
+τ = 0.8
+(K=1.59)
+73.0
+73.2
+73.4
+73.6
+73.8
+74.0
+74.2
+Macro8 Accuracy (%)
+73.34
+73.95
+73.52
+(b) Sufficiency Threshold τ
+Figure 8. Causal perturbation sensitivity and early-sufficiency threshold robustness. (a) Injecting calibrated Gaussian state/KV
+noise into 1 or 2 latent steps monotonically degrades 700-item macro accuracy across both Stage 1 and Stage 2. (b) Sweeping
+τ ∈{0.2, 0.7, 0.8} under identical training confirms that τ = 0.7 achieves optimal Macro8 (73.95%) and perception accuracy.
+Table 6. Effect of injecting calibrated Gaussian perturbations into 1 or 2 latent transitions across 700 samples (100 per benchmark).
+Accuracy (%).
+Stage 1 (0.85× noise)
+Stage 2 (0.60× moderate noise)
+Stage 2 (0.85× strong noise)
+Benchmark
+Clean
+1 Latent
+2 Latents
+Clean
+1 Latent
+2 Latents
+Clean
+1 Latent
+2 Latents
+MMVP
+76.0
+73.0
+45.0
+81.0
+73.0
+58.0
+81.0
+60.0
+20.0
+V∗
+85.0
+84.0
+74.0
+84.0
+83.0
+83.0
+84.0
+77.0
+52.0
+HR-4K
+68.0
+68.0
+67.0
+68.0
+67.0
+68.0
+68.0
+65.0
+49.0
+HR-8K
+63.0
+62.0
+50.0
+64.0
+63.0
+62.0
+64.0
+63.0
+40.0
+MME-RW
+60.0
+57.0
+43.0
+62.0
+61.0
+57.0
+62.0
+59.0
+30.0
+MMStar
+67.0
+61.0
+47.0
+69.0
+68.0
+60.0
+69.0
+65.0
+27.0
+VisPuz
+33.0
+29.0
+24.0
+41.0
+38.0
+32.0
+41.0
+34.0
+19.0
+Macro (700)
+64.57
+62.00
+50.00
+67.00
+64.71
+60.00
+67.00
+60.43
+33.86
+A.3
+Sufficiency-Threshold Sensitivity
+Figure 8(b) and Table 7 evaluate sensitivity to the sufficiency threshold τ ∈{0.2, 0.7, 0.8} in Eq. (4) under strictly identical
+Stage-1 initialization, training data, MSL-GRPO trainer, and evaluation protocol across all 13,266 questions. A loose threshold
+(τ = 0.2) grants early-sufficiency bonuses prematurely (K = 1.56), reducing accuracy on visually demanding benchmarks such as
+MMVP (83.00%) and lowering Macro8 to 73.34%. Conversely, an overly strict threshold (τ = 0.8) withholds sufficiency credit
+on moderately confident prefixes (73.52%, K = 1.59). The default τ = 0.7 achieves the highest overall Macro8 (73.95%) at
+K = 1.74 latent steps.
+A.4
+Fine-Grained Category and Failure-Mode Breakdown
+Table 8 (visualized in Fig. 6a) decomposes performance across the five reasoning categories of VisualPuzzles (algorithmic, analogical,
+deductive, inductive, and spatial) and the perception versus reasoning splits of MME-RealWorld-Lite. Under extended generation
+budgets (16,384 tokens for Thinking and 4,096 tokens for explicit CoT SFT), explicit reasoning models retain an advantage on
+symbolic algorithmic and analogical puzzles (45.42%–46.95% and 50.71%–52.61%), whereas FMLR-8B achieves the highest
+accuracy on spatial puzzles (34.97%, +9.45 over Refine CoT and +19.59 over Instruct), leads all explicit-CoT baselines on inductive
+17
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 7. Sensitivity of FMLR-8B to the early-sufficiency threshold τ under identical Stage-2 training and evaluation across 8
+benchmarks (13,266 questions). Best accuracy per column in bold; second-best underlined.
+Setting
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-RW
+V∗
+TextVQA
+VisPuz
+Macro8
+Mean K
+Tok
+τ = 0.2 (loose)
+83.00
+78.38
+75.12
+86.17
+58.78
+85.34
+83.85
+36.04
+73.34
+1.56
+9.0
+τ = 0.8 (strict)
+84.33
+78.75
+75.75
+86.08
+57.79
+85.34
+83.77
+36.39
+73.52
+1.59
+8.9
+FMLR-8B (τ = 0.7, default)
+86.33
+78.88
+75.50
+86.46
+58.42
+85.86
+83.77
+36.39
+73.95
+1.74
+9.0
+puzzles (21.05% vs. 18.66% for Refine CoT and 15.31% for Thinking), and substantially outperforms every baseline on both
+MME-RealWorld-Lite perception (62.45% vs. 55.09%) and reasoning (52.13% vs. 44.40%, overall 58.42% vs. 49.71%). This
+complementary profile motivates future work on hybrid latent–explicit reasoning for symbolic puzzle classes.
+Table 8. Fine-grained category breakdown (accuracy %; best per column in bold, second-best underlined). Explicit CoT baselines
+use the 4,096-token budget. Left: VisualPuzzles by reasoning category. Right: MME-RealWorld-Lite perception and reasoning
+splits.
+VisualPuzzles (by reasoning category)
+MME-RealWorld-Lite
+Setting
+Overall
+Alg.
+Ana.
+Ded.
+Ind.
+Spa.
+Perception
+Reasoning
+Overall
+Qwen3-VL-8B-Instruct
+19.69
+30.53
+17.54
+30.00
+4.31
+15.38
+52.27
+44.40
+49.19
+Qwen3-VL-8B-Thinking
+36.90
+46.18
+52.61
+51.00
+15.31
+22.73
+49.53
+42.40
+46.74
++ Visual CoT SFT
+31.16
+46.95
+29.86
+42.50
+13.40
+22.73
+54.06
+40.00
+48.57
++ Auto-CoT
+36.82
+46.56
+47.87
+49.50
+18.66
+24.13
+53.21
+40.27
+48.15
++ Refine CoT
+37.41
+45.42
+50.71
+49.50
+18.66
+25.52
+55.09
+41.33
+49.71
++ Fused Latent (Stage-1)
+35.45
+37.02
+33.18
+51.00
+25.84
+31.82
+58.60
+45.07
+53.31
+FMLR-8B (Final)
+36.39
+39.69
+36.02
+50.50
+21.05
+34.97
+62.45
+52.13
+58.42
+A.5
+Step-Conditioned Visual Crop Encoding
+To verify that the 4,096-dimensional supervision targets produced by the pinned Qwen3-VL-Embedding-8B encoder genuinely
+capture step-specific visual crops rather than text alone, we hold the reasoning step text, canvas size, and prompt formatting strictly
+fixed while swapping paired versus mismatched crops across 95 steps from 32 reference images, alongside 191 zero-text-clue target
+versus distractor crops on held-out V∗(Table 9). Across 6 identical-input repetition controls, the pinned local encoder exhibits
+0.0000 relative L2 drift (strictly deterministic). In contrast, replacing a step’s paired crop with a mismatched crop induces a large
+mean relative L2 shift of 0.5262 (cosine 0.8544) under fixed step text, and on V∗target versus distractor crops mean cosine drops to
+0.4385, confirming that Stage-1 targets carry dense region-specific visual information.
+Table 9. Deterministic visual crop sensitivity of the pinned Qwen3-VL-Embedding-8B target encoder.
+Encoding Comparison
+Pairs
+Mean Relative L2
+Mean Cosine
+Identical-input repetition (determinism check)
+6
+0.0000
+1.0000
+Matched vs. mismatched crop (fixed step text)
+95
+0.5262
+0.8544
+Target vs. distractor crop on held-out V∗(zero text clue)
+191
+—
+0.4385
+A.6
+Detailed Stopping Sweep and Zero-Latent RL Metrics
+Table 10 provides the complete numerical breakdown corresponding to Fig. 5(b) across all 13,266 benchmark questions at matched
+4MP resolution, comparing same-checkpoint learned stopping against fixed latent schedules and the explicit zero-latent RL ablation
+(min K = 0 permitted during RL).
+B
+Generalization across Model Families and Scales
+These experiments apply the two-stage FMLR recipe, with the same fused embedding targets, to a backbone from a different model
+family (InternVL3.5-8B) and to a smaller backbone within the Qwen family (Qwen3-VL-4B). The fused targets are reused without
+re-embedding, and the embedding model is used only offline during training. Tables 11 and 12 show that FMLR improves over each
+base model on most benchmarks, so the gains are not tied to a single backbone or scale.
+18
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 10. Complete metrics for learned adaptive stopping, fixed latent budgets, and explicit zero-latent RL across all 8 benchmarks
+(13,266 questions, matched 4MP resolution).
+Stopping Configuration
+Macro8 (%)
+Mean K
+Gen. Tok
+Mean / Med. / P95
+Latency (s)
+K = 0 Rate
+Same Stage-2 checkpoint (inference stopping sweep)
+Learned (K ∈[1, 8], default)
+72.34
+2.38
+9.61
+0.771 / 0.460 / 2.203
+0.00%
+Learned (K ∈[0, 8], unlocked at
+eval)
+72.35
+2.38
+9.61
+0.767 / 0.464 / 2.160
+0.00%
+Fixed-2 (K = 2 forced)
+72.28
+2.00
+9.23
+1.052 / 0.612 / 2.528
+0.00%
+Fixed-4 (K = 4 forced)
+72.30
+4.00
+11.22
+1.044 / 0.603 / 2.459
+0.00%
+Fixed-8 (K = 8 forced)
+72.33
+8.00
+15.22
+1.039 / 0.665 / 2.405
+0.00%
+Zero-latent RL ablation (trained with min K = 0 and length penalty)
+Zero-Latent RL — Learned
+(K ∈[0, 8])
+69.77
+0.00
+8.41
+0.759 / 0.436 / 2.239
+99.99%
+Zero-Latent RL — Fixed-1 (K = 1)
+69.33
+1.00
+9.50
+0.782 / 0.462 / 2.261
+0.00%
+Table 11. Generalization to a different model family (InternVL3.5-8B). Accuracy (%); best in bold, second-best underlined.
+Setting
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-
+RW
+V∗
+TextVQA
+VisPuz
+InternVL3.5-8B (w/o
+think)
+75.3
+61.9
+53.2
+74.8
+48.5
+71.2
+73.9
+31.1
++ Visual CoT SFT
+73.3
+65.1
+55.2
+79.6
+47.9
+72.3
+74.5
+33.0
++ Refine CoT SFT
+74.7
+64.1
+57.5
+80.0
+48.9
+68.1
+75.3
+30.8
++ Refine CoT + GRPO
+76.0
+66.4
+59.2
+80.4
+50.3
+71.2
+75.4
+30.3
+FMLR-InternVL3.5-8B
+78.3
+68.4
+61.9
+80.2
+54.0
+73.3
+75.1
+35.1
+∆vs. w/o think
++3.0
++6.5
++8.7
++5.4
++5.5
++2.1
++1.2
++4.0
+Table 12. Scaling to a smaller backbone (Qwen3-VL-4B). Accuracy (%); best in bold, second-best underlined.
+Setting
+MMVP
+HR-4K
+HR-8K
+AI2D
+MME-
+RW
+V∗
+TextVQA
+VisPuz
+Qwen3-VL-4B-Instruct
+78.7
+78.8
+74.8
+80.2
+46.5
+80.6
+81.0
+30.5
++ Visual CoT SFT
+79.0
+75.8
+68.5
+80.4
+55.8
+80.6
+81.8
+27.7
++ Refine CoT SFT
+76.0
+75.6
+69.5
+80.7
+52.2
+80.6
+82.7
+32.1
++ Refine CoT + GRPO
+76.7
+76.9
+72.4
+80.8
+54.0
+80.6
+82.2
+33.3
+FMLR-4B
+80.3
+78.8
+75.6
+82.2
+56.3
+82.7
+81.6
+36.4
+∆vs. Instruct
++1.6
++0.0
++0.8
++2.0
++9.8
++2.1
++0.6
++5.9
+19
+
+
+Fused Multi-Latent Reasoning (FMLR)
+C
+Verification and Refinement Prompts
+This appendix lists the system prompts for forward verification, backward verification, and reasoning-trace refinement.
+System Prompt for Forward Verification
+You are a vision-language model used for dataset verification.
+Your task is to verify whether a multimodal reasoning chain is sufficient to support the final answer to a given question.
+The input consists of:
+1. an original image,
+2. a question about the image,
+3. a multi-step reasoning chain,
+4. a set of cropped image regions corresponding to the referenced visual evidence in each reasoning step.
+Your goal is to judge whether the provided reasoning chain is visually grounded, logically coherent, and sufficient for
+deriving the final answer.
+Verification principles:
+1. Each reasoning step should be grounded in the corresponding cropped visual region.
+2. The reasoning chain should form a coherent progression toward the answer.
+3. The final answer must be supported by the reasoning chain and the visual evidence.
+4. Do not assume any information that is not visible in the original image or the cropped regions.
+5. If the reasoning is incomplete, unsupported, or inconsistent with the visual evidence, the sample should be regarded
+as invalid.
+Instructions:
+• Read the question carefully.
+• Examine the reasoning chain step by step.
+• Use the cropped image regions as evidence for checking whether each reasoning step is grounded.
+• Determine whether the final answer can be reliably derived from the reasoning chain and the provided visual evidence.
+• Output only the final verified answer.
+• If the reasoning chain is invalid or insufficient, output the token INVALID.
+Output format:
+• If valid: output a single final answer only.
+• If invalid: output exactly INVALID.
+System Prompt for Backward Verification
+You are a vision-language model used for dataset verification.
+Your task is to reconstruct a plausible multi-step reasoning chain from a given question, answer, and grounded visual
+evidence.
+The input consists of:
+1. an original image,
+2. a question about the image,
+3. a final answer,
+4. a set of cropped image regions corresponding to the relevant visual evidence.
+Your goal is to generate a reasoning chain that is consistent with the answer and grounded in the provided visual evidence.
+Reconstruction principles:
+1. Each reasoning step must be supported by the original image and the corresponding cropped region.
+2. The reasoning should explain how the answer is derived from the visual evidence.
+3. The reconstructed reasoning chain should be semantically consistent with the answer.
+4. Do not invent visual details or reasoning steps that are not supported by the image.
+5. The reasoning chain should be concise, stepwise, and visually grounded.
+Instructions:
+20
+
+
+Fused Multi-Latent Reasoning (FMLR)
+• Read the question and the given answer carefully.
+• Examine the cropped image regions and identify the relevant visual evidence.
+• Reconstruct a multi-step reasoning chain that could lead to the answer.
+• Each step should include:
+– a short textual reference to the relevant visual region,
+– a reasoning statement grounded in that region.
+• Keep the reasoning focused on the evidence necessary for deriving the answer.
+Output format:
+<think>
+Step 1: [Region description] Reasoning statement
+Step 2: [Region description] Reasoning statement
+...
+</think>
+Do not output the final answer again. Output only the reconstructed reasoning chain.
+System Prompt for Reasoning Trace Refinement
+You are a vision-language model used for dataset refinement.
+Your task is to repair a failed multimodal reasoning chain when possible, or determine that the sample should be removed if
+the reasoning cannot be reliably corrected.
+The input consists of:
+1. an original image,
+2. a question about the image,
+3. a failed multi-step reasoning chain,
+4. optionally, the associated answer and the failure signal from verification.
+Your goal is to examine the failed reasoning chain, identify whether the failure comes from incorrect visual grounding, weak
+reasoning, missing evidence, or answer inconsistency, and then either:
+• generate a corrected reasoning chain, or
+• decide that the sample is too unreliable and should be removed.
+Refinement principles:
+1. Preserve the original question and remain faithful to the image.
+2. Correct region references if they are inaccurate, ambiguous, or visually unsupported.
+3. Revise reasoning steps if they are logically weak, redundant, or inconsistent with the visual evidence.
+4. Keep the reasoning concise and stepwise.
+5. Do not invent visual details that are not supported by the image.
+6. If the question cannot be answered reliably from the image, or if the reasoning trace cannot be repaired with high
+confidence, mark the sample as REMOVE.
+Instructions:
+• Read the question and inspect the image carefully.
+• Examine the failed reasoning chain step by step.
+• Identify whether each step is visually grounded and logically necessary.
+• If the chain can be fixed, rewrite it into a corrected multi-step reasoning trace.
+• If the chain is fundamentally unreliable, contradictory, or unsupported by the image, output REMOVE.
+Output format:
+• If refinable, output:
+<think>
+Step 1: [Region description] Reasoning statement
+Step 2: [Region description] Reasoning statement
+...
+</think>
+<answer>final answer</answer>
+21
+
+
+Fused Multi-Latent Reasoning (FMLR)
+• If not refinable, output exactly:
+REMOVE
+22
+
+
+Fused Multi-Latent Reasoning (FMLR)
+D
+Dataset Visualization
+The following examples compare original Visual CoT annotations with their refined FMLR-400K-SFT counterparts.
+Original BBox
+FMLR BBox
+Question
+Is the building's entrance visible in the picture where the group is assembled?
+Original Answer
+[170, 474, 832, 952]
+Yes, the building's entrance is visible and it consists of the steps where the group is seated.
+FMLR
+<box>244 0 815 502</box> <think>This region shows the top of a brick building featuring a doorway and 
+signage, which are typical elements of a building's entrance. The group is seated on concrete steps that lead 
+directly up to this doorway, indicating that the steps are part of the entrance structure. The visual alignment 
+between the steps and the doorway suggests a clear connection.</think>
+<box>0 502 1000 900</box> <think>The concrete steps where the group is seated are an integral part of the 
+path leading to the doorway. Since the doorway, signage, and steps are all visible within the frame and form a 
+continuous architectural feature, the entrance is fully visible in the image. There is no obstruction or cropping that 
+hides a critical component of the entrance.</think>
+<answer>Yes, the building's entrance is visible and it consists of the steps where the group is seated, leading up 
+to the doorway and signage.</answer>
+Figure 9. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+23
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Is the man driving the tractor on a rural road or in an urban setting?
+Original Answer
+[370, 252, 582, 610]
+The man is driving the tractor on a main road in the country, suggesting a rural setting.
+FMLR
+<box>372 145 570 640</box> <think>The driver is wearing high-visibility clothing and ear protection, which is 
+typical for agricultural or industrial work environments. While this suggests the tractor is being used professionally, 
+it does not by itself indicate whether the setting is rural or urban. Therefore, the surrounding environment must be 
+analyzed to determine the context.</think>
+<box>0 0 999 470</box> <think>The background features a tall green fence, trees, and open vegetation with no 
+signs of dense building structures, urban infrastructure, or commercial development. These elements are 
+characteristic of open or agricultural land rather than a city or town, pointing toward a rural setting.</think>
+<box>0 460 999 999</box> <think>The tractor is traveling on a paved road with white lane markings, but there 
+are no sidewalks, streetlights, traffic signals, or urban signage typically found in cities. The road appears to be a 
+simple throughway bordered by greenery, further supporting that this is a rural or countryside road. Given the 
+absence of urban features and the presence of natural, open surroundings, the setting is best classified as rural.
+</think>
+<answer>The man is driving the tractor on a rural road.</answer>
+Figure 10. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+24
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Are the musicians gathered in a particular formation and if so, what is it?
+Original Answer
+[178, 348, 348, 574]
+Yes, the musicians are gathered in a circular formation.
+FMLR
+<box>17 179 363 924</box> <think>This region shows two seated individuals facing inward, suggesting they 
+are oriented toward a central point. This initial observation indicates a possible group arrangement with a shared 
+focus, but more context is needed to determine the overall formation.</think>
+<box>374 79 666 991</box> <think>Another individual is seated with their back to the camera, yet their body 
+orientation and posture suggest they are facing toward the same central area as the others. This reinforces the 
+idea of a collective focal point, consistent with a circular or semi-circular setup, though the full layout remains 
+unclear.</think>
+<box>673 118 933 821</box> <think>A third musician is seated and clearly turned toward the center, actively 
+holding an instrument. Their directional focus aligns with the others, continuing a consistent pattern of inward-
+facing positioning, which supports the hypothesis of a circular formation.</think>
+<box>675 239 803 633</box> <think>The fourth individual is also seated and oriented toward the group's 
+center, with musical equipment arranged around them. Their placement completes a coherent pattern of 
+musicians seated around a central space, all facing inward. Given the consistent angular positions and mutual 
+orientation, the arrangement strongly indicates a circular formation.</think>
+<answer>Yes, the musicians are gathered in a circular formation.</answer>
+Figure 11. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+25
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Are the pictures being observed by the skier up for sale, and if so, where are they presented?
+Original Answer
+[108, 614, 180, 740]
+Yes, there is artwork presented in the snow that seems to be offered for sale.
+FMLR
+<box>70 540 354 830</box> <think>The image shows multiple framed items standing upright in the snow, 
+arranged in a deliberate manner that suggests a formal display. Their positioning and visibility in an outdoor, 
+public-appearing setting indicate they are likely part of an exhibition or market setup, possibly for commercial 
+purposes.</think>
+<box>724 271 925 889</box> <think>The skier is facing the displayed items and appears to be observing them 
+closely, which may indicate interest. While observation alone does not confirm a sale, it aligns with the behavior of 
+someone evaluating items that are available for purchase.</think>
+<box>34 253 182 814</box> <think>Another individual is standing near the display, positioned in a way that 
+suggests oversight or stewardship—potentially as a vendor or attendant. This presence supports the interpretation 
+that the display is organized and possibly transactional, especially in a context like an outdoor art market or pop-
+up sale.</think>
+<answer>Yes, there is artwork presented in the snow that seems to be offered for sale.</answer>
+Figure 12. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+26
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+What is the person standing on the ground holding onto?
+Original Answer
+[404, 162, 542, 976]
+The person standing on the ground is holding onto a rope, which is attached to the climbers for their safety.
+FMLR
+<box>216 606 533 984</box> <think>This region shows a person standing on the ground, wearing a red shirt, 
+and holding an object in their hands. The object extends upward toward the climbers, suggesting a physical 
+connection. This area is crucial for identifying the object being held, as it captures the person's interaction with it.
+</think>
+<box>357 168 485 877</box> <think>This region reveals a long, thin, red-colored object extending vertically 
+from the person on the ground toward the climbers above. The object appears taut and linear, consistent with a 
+rope or cord under tension. Its continuity from the person’s hands upward indicates they are actively holding and 
+managing it.</think>
+<box>500 210 772 885</box> <think>This region shows multiple climbers ascending a rock wall, each equipped 
+with climbing harnesses. The red object from the previous region is visually connected to the climbers, running 
+from the person on the ground to at least one climber’s harness. This confirms the object is a safety rope used in 
+belaying, where the person on the ground controls the rope to protect the climbers from falling.</think>
+<answer>The person standing on the ground is holding onto a rope, which is attached to the climbers for their 
+safety.</answer>
+Figure 13. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+27
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+What kind of weather or outdoor conditions can be inferred from what the group of people are doing in the park?
+Original Answer
+[196, 538, 256, 608]
+The group of people are enjoying a beautiful day in the park, indicating that the weather is likely pleasant and 
+conducive to outdoor activities.
+FMLR
+<box>0 0 999 550</box> <think>The sky is visible through the tree canopy and appears bright and clear, with no 
+signs of rain or dense cloud cover, indicating favorable outdoor conditions and suggesting that the weather is dry 
+and likely sunny.</think>
+<box>107 540 999 878</box> <think>Multiple people are seated at picnic tables, some wearing hats and light 
+clothing, which implies they are dressed appropriately for warm, comfortable weather and are engaged in a 
+prolonged outdoor gathering.</think>
+<box>254 447 366 563</box> <think>A colorful inflatable play structure is set up in the background, which is 
+typically used in dry, mild to warm conditions, further supporting the inference that the weather is suitable for 
+outdoor recreational activities, especially for children.</think>
+<box>470 708 562 920</box> <think>A large beverage dispenser and multiple drink containers are present on 
+the table, indicating that hydration is a priority, which is common during warm or sunny weather when people are 
+more likely to perspire and need fluids.</think>
+<answer>The group of people are enjoying a beautiful day in the park, indicating that the weather is likely 
+pleasant and conducive to outdoor activities.</answer>
+Figure 14. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+28
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Is there any specific part of a tree that the dog interacts with in the photo?
+Original Answer
+[2, 522, 1000, 874]
+The dog is interacting with a log, which is part of a fallen tree.
+FMLR
+<box>456 63 708 629</box> <think>This region shows the dog in mid-air with its paws extended toward a large, 
+horizontal, wooden object on the ground. The object has visible bark, knots, and a cylindrical shape, which are 
+characteristic of a tree trunk or large branch. Given the dog's posture and proximity, it is likely engaged in an 
+interaction such as jumping over or landing on this object.</think>
+<box>0 520 999 991</box> <think>The object the dog is interacting with is a thick, fallen wooden structure with 
+clear features of a tree trunk, including bark texture and natural irregularities like knots. Its position on the ground 
+and the dog's motion above it confirm that the dog is interacting with a log—a segment of a fallen tree. This 
+constitutes a specific part of a tree, namely a trunk section, now detached and lying on the ground.</think>
+<answer>The dog is interacting with a log, which is part of a fallen tree.</answer>
+Figure 15. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+29
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Aside from the sprinkler, is there another garden tool or object related to watering that the dog is near?
+Original Answer
+[2, 680, 432, 854]
+Yes, there appears to be a garden hose near the dog.
+FMLR
+<box>192 468 432 709</box> <think>The dog is running across the lawn, and its proximity to objects on the 
+ground may reveal tools or equipment. I need to carefully examine the area around and behind the dog to identify 
+any garden-related items, particularly those associated with watering.</think>
+<box>0 687 788 998</box> <think>There is a long, flexible, green object snaking across the grass near the dog. 
+Its shape, color, and placement are characteristic of a garden hose, a common tool used for watering lawns. 
+However, I must determine whether this is a separate object or simply part of the sprinkler system.</think>
+<box>576 535 999 750</box> <think>The sprinkler is actively spraying water on the right side of the scene, and 
+the spray pattern originates from a different location. The green hose runs independently across the lawn and is 
+not directly connected to the sprinkler in view. This indicates that the hose is a distinct watering tool present near 
+the dog.</think>
+<answer>Yes, there appears to be a garden hose near the dog.</answer>
+Figure 16. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+30
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+What is the ice climber doing in the image?
+Original Answer
+[374, 122, 664, 808]
+The ice climber is scaling a frozen ice wall.
+FMLR
+<box>317 121 735 796</box> <think>The person is equipped with specialized climbing gear such as a helmet, 
+insulated clothing, crampons, and ice axes, and is using ropes for support while positioned against a vertical icy 
+surface. These elements are characteristic of ice climbing, indicating the individual is engaged in ascending an ice 
+formation.</think>
+<box>0 0 999 999</box> <think>The background is dominated by a steep, textured ice wall with visible icicles 
+and frozen structures, confirming the environment is a natural ice formation. The climber’s posture, with ice axes 
+embedded in the ice and feet secured on the surface, along with the use of a rope system, confirms they are 
+actively climbing upward. No other activities such as descending, resting, or performing maintenance are evident.
+</think>
+<answer>The ice climber is scaling a frozen ice wall.</answer>
+Figure 17. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+31
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Original BBox
+FMLR BBox
+Question
+Can you specify the gender of the person taking a rest in the image?
+Original Answer
+[2, 596, 644, 834]
+The person taking a rest appears to be a woman, as indicated by the description "A woman in black pants 
+napping on the couch."
+FMLR
+<box>0 633 633 997</box> <think>This region shows the person resting on the couch, which is central to 
+determining their gender. Visual cues such as facial features, hairstyle, and body shape are visible and may help 
+in identifying gender. The person is described as having long hair and wearing black pants, which, along with 
+facial features, can contribute to gender inference. However, gender should be inferred based on observable 
+characteristics rather than assumptions.</think>
+<box>484 661 604 793</box> <think>This close-up of the person’s face and upper body provides clearer 
+indicators such as facial structure, hair length, and expression. The individual has long hair and softer facial 
+features, which are often culturally associated with women. Although lighting is somewhat dim, these visual cues 
+are sufficient to support a reasonable inference about gender.</think>
+<box>379 620 487 760</box> <think>This area shows the person’s arm and shoulder position, which, while not 
+definitive for gender identification, shows a narrower shoulder structure that aligns with the previous observations. 
+Combined with facial and hairstyle cues, the evidence supports a consistent interpretation of the person as 
+female.</think>
+<answer>The person taking a rest appears to be a woman, as indicated by long hair, facial features, and the 
+description 'A woman in black pants napping on the couch.'</answer>
+Figure 18. Comparison between the original Visual CoT annotation and the refined FMLR annotation.
+32
+
+
+Fused Multi-Latent Reasoning (FMLR)
+E
+Implementation and Evaluation Details
+Table 13 summarizes the complete architectural, optimization, and inference settings for Stage-1 fused-latent alignment and Stage-2
+MSL-GRPO in our final Full model. All optimization hyperparameters, sufficiency thresholds, subspace consolidation weights,
+and uncertainty-gating thresholds are determined on a held-out validation split strictly disjoint from all evaluation benchmarks, and
+a single frozen configuration is evaluated in one pass across all eight test benchmarks. Each retained reference step supplies one
+4,096-dimensional fused multimodal target; during both on-policy training and test-time inference, each continuous latent vector is
+fed autoregressively into the next slot until the stopping policy selects </latent_end> or reaches budget B = 8. In Stage 1,
+complementary multi-domain, high-resolution, and five-choice presence-calibrated alignment experts are consolidated via subspace
+weight interpolation (language backbone, vision encoder, and LM head) into the Stage-1 base model; Stage 2 similarly applies
+multi-stage high-resolution MSL-GRPO, visual-anchored soft-logit self-distillation polish (T = 1.5, αVAD = 0.55), and LoRA
+checkpoint soup consolidation.
+Table 13. Complete configuration for Stage-1 fused-latent alignment, Stage-2 MSL-GRPO, and inference in FMLR-8B (Full).
+Setting
+Configuration
+Stage 1: Fused-Latent Alignment
+Training subset
+70,365 decontaminated samples (≈13.8% of FMLR-510K-EMB)
+Alignment unrolling
+On-policy recurrent latent unrolling (1 ≤Ni ≤6) matching test-time rollout
+Slot target
+4,096-D fused crop + step-text embedding from Qwen3-VL-Embedding-8B
+8B / 4B alignment
+Direct 4,096-D alignment (8B) / 2,560-D to 4,096-D via LayerNorm + MLP (4B)
+Stage-1 loss
+Answer CE + λalign = 0.15 (MSE +0.25 cosine) + λstop = 0.15 stop CE (Eq. 1)
+Stage-1 optimization
+Full-parameter AdamW (lr ∈[4.5 × 10−6, 8 × 10−6], batch size 64, weight decay 0.01, up
+to 4.0MP) + subspace weight soup consolidation
+Stage 2: Minimum-Sufficient Latent GRPO (MSL-GRPO)
+Training subset
+20,588 non-flat reasoning prompts (≈17.5% of 117K reasoning pool)
+RL initialization & policy
+Stage-1 fused-latent base; LoRA (r = 64, α = 128) on 36-layer LM linear projections and
+vision–language merger; frozen base reference for KL
+Rollout & schedule
+G = 8 rollouts/prompt (G = 6 at ≥3.8MP), effective batch 16 prompts; AdamW
+(lr ∈[9 × 10−6, 2.5 × 10−5], cosine decay to 0.1×, weight decay 0.01); PPO clip ϵ = 0.2;
+grad clip 1.0; Best-of-G anchor λpos = 0.12; Latent VAD polish & LoRA soup
+KL and latent exploration
+Conditional KL weight β = 0.04 (0.035–0.06 across stages); Gaussian scale σ = 0.35
+(warm-started from 0.45); rollout temperature 1.0–1.05
+Full MSL-GRPO reward
+Budget B = 8, min K = 1, continuation shift bcont = 3.82 (k < 3); τ = 0.70 (0.72 at
+high-res), λsuf = 0.30 (0.25 at high-res), λlen = 0.05, false-abstain penalty γabs = 0.40
+Inference protocol
+Deterministic mean latents, greedy stop/answer (cap 64 tokens); high-res
+[2,408,448, 16,777,216] pixels with uncertainty-gated hybrid local crop re-verification
+(pmax < 0.93 closed-set / < 0.97 five-choice) for main results; matched
+[100,352, 4,014,080] pixels (no zoom) for paired timing and stopping sweeps
+For the paired inference-efficiency benchmark (Table 4), all six models are evaluated back-to-back on the same dedicated 8-NPU
+node across the identical 2,091 questions (MMVP 300, HRBench-4K 800, HRBench-8K 800, and V∗191) with batch size 1, BF16
+precision, an identical visual pixel budget ([100,352, 4,014,080] pixels), and a 4,096-token generation cap with official sampling
+(T = 0.6, top-p = 0.80, top-k = 20, repetition penalty 1.05) for explicit reasoning models. Device-synchronized wall-clock timers
+record full end-to-end execution from vision encoding through latent rollouts and decoded answer text, excluding one-time model
+loading and warmup. In Table 14, Full Seq. Gen. Tok counts all newly appended sequence positions after the prompt (including latent
+boundary markers, continuous latent steps, answer tokens, and EOS), whereas Extracted Ans. Tok retokenizes the final extracted
+answer text alone. FMLR-8B finishes all 2,091 items with an adaptive mean of K = 2.18 latent steps (18.9% at K = 1, 28.9% at
+K = 2, 52.2% at K = 3), zero hits at the B = 8 ceiling, and zero sequence truncations.
+33
+
+
+Fused Multi-Latent Reasoning (FMLR)
+Table 14. Token breakdown, generation caps, and observed truncations in the 2,091-question same-hardware timing study.
+Model
+Gen. Cap
+Full Seq. Tok
+Extracted Ans. Tok
+Mean K
+Truncated / 2,091
+Qwen3-VL-8B (Instruct)
+4,096
+160.84
+222.58
+—
+57
+Qwen3-VL-8B (Thinking)
+4,096
+515.78
+94.43
+—
+66
++ Visual CoT SFT
+4,096
+82.23
+116.88
+—
+31
++ Refine CoT SFT
+4,096
+142.71
+200.86
+—
+66
+LVR-7B
+4,096
+21.68
+3.15
+8.00
+0
+FMLR-8B (Ours)
+64
+9.22
+3.02
+2.18
+0
+34
+
+
+Fused Multi-Latent Reasoning (FMLR)
+F
+Train–Evaluation Decontamination Audit
+To guarantee zero benchmark leakage across both Stage-1 alignment and Stage-2 RL, we enforce a four-layer decontamination filter
+and audit all Stage-1 (70,365 samples), Stage-2 (20,588 prompts), and controlled ablation subsets drawn from FMLR-510K-EMB
+(covering 64,432 unique training images across 15 training manifests) against all 14,766 evaluation items (13,266 items across the
+eight main benchmarks plus 1,500 items from MMStar, spanning 9,763 unique evaluation images):
+1. Exact raw image file byte-stream SHA-256 matching;
+2. Decoded, canonicalized RGB pixel-array SHA-256 matching (catching re-encoded or recompressed copies);
+3. 64-bit perceptual difference hashing (dHash, Hamming distance ≤6) for near-duplicate visual screening; and
+4. Normalized question exact matching combined with 9-gram token Jaccard matching (≥0.80) to block paraphrased evaluation
+queries on shared source imagery.
+Table 15 summarizes the final post-filtering verification across the entire training corpus: exact file-byte overlaps, decoded RGB
+pixel overlaps, and joint image–question overlaps are strictly zero across all evaluation benchmarks.
+Table 15. Verified overlap audit between all training manifests (64,432 unique images) and evaluation benchmarks (14,766 items
+across 9,763 unique images).
+Evaluation Scope
+Questions
+Exact Byte
+SHA-256
+Decoded RGB
+SHA-256
+Joint Image +
+Question
+Eight main benchmarks (Table 1)
+13,266
+0
+0
+0
+MMStar diagnostic set (Appendix A)
+1,500
+0
+0
+0
+Total audited evaluation scope
+14,766
+0
+0
+0
+G
+Matched-Budget Training Cost Accounting
+Table 16 reports measured wall-clock training times and accelerator device-hours for the controlled 8B latent-reasoning comparison
+in Table 5 on identical 8-device nodes (excluding offline target precomputation and post-training evaluation). Under matched sample
+counts and update budgets, Stage-1 fused-latent alignment in FMLR-8B (1.06 device-hours on 10,000 examples vs. 1.20 hours for
+LVR-8B and 1.22 hours for Monet-8B) is 12%–13% faster than K = 8 sequential latent baselines because Stage 1 aligns only
+nonempty reference steps rather than unrolling 8 fixed latent slots per example. In Stage 2 on the identical 2,400 RL prompt set (96
+rollouts/step), chaining 30 MSL-GRPO updates directly from the 10k SFT checkpoint reaches 69.61% Macro8 at adaptive K = 3.06
+(62% fewer latent steps than K = 8, 9.97 device-hours), while running 60 controlled MSL-GRPO updates from the Stage-1 aligned
+model (bcont = 0, matched 4MP) reaches 71.07% Macro8 (+1.39/+1.64 points over LVR-8B/Monet-8B) in 9.65 device-hours at
+K = 1.00.
+Table 16. Measured wall-clock training cost on 8-device nodes for the controlled 8B latent reasoning comparison (Table 5).
+Stage
+Method
+Dataset Size
+Updates
+Wall-Clock
+(s)
+Device-
+Hours
+Stage 1 (SFT)
+FMLR-8B (Fused Target)
+10,000
+100
+479.3
+1.06
+Separate-Latent-8B
+10,000
+100
+464.5
+1.03
+LVR-8B (K = 8)
+10,000
+100
+538.1
+1.20
+Monet-8B (K = 8)
+10,000
+100
+548.9
+1.22
+Stage 2 (RL)
+FMLR-8B + MSL-GRPO (Stage-1 init,
+bcont = 0)
+2,400
+60
+4,342.3
+9.65
+FMLR-8B Matched MSL-GRPO (from
+10k SFT)
+2,400
+30
+4,485.4
+9.97
+Separate-Latent-8B + MSL-GRPO
+2,400
+40
+5,374.8
+11.94
+LVR-8B + GRPO (K = 8)
+2,400
+30
+3,523.5
+7.83
+Monet-8B + GRPO (K = 8)
+2,400
+30
+3,785.0
+8.41
+H
+Broader Impacts
+FMLR may support multimodal applications with shorter explicit reasoning traces. Its latent states are difficult to inspect, motivating
+careful evaluation and human oversight when outputs inform consequential decisions.
+35

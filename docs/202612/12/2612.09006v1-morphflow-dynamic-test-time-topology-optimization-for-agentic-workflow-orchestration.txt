@@ -1,0 +1,884 @@
+Title: MorphFlow: Dynamic Test-Time Topology Optimization for Agentic Workflow Orchestration
+
+URL Source: https://arxiv.org/pdf/2612.09006v1
+
+Published Time: Tue, 08 Dec 2026 02:37:07 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+# MorphFlow: Dynamic Test-Time Topology Optimization for Agentic Workflow Orchestration 
+
+# Liguang Liu 1, Daoyuan Li 1, Jiawen Kang 1∗, Zuyuan Yang 1∗, Xiaohuan Li 2, Shengli Xie 1
+
+> 1
+
+School of Automation, Guangdong Provincial Key Laboratory of Intelligent Systems and Optimization Integration, Guangdong University of Technology, Guangzhou, 510006, China 
+
+> 2
+
+School of Information and Communication, Guilin University of Electronic Technology, Guilin, China liuliguang1@mails.gdut.edu.cn, daoyuanli0914@aliyun.com, kavinkang@gdut.edu.cn, zuyuangdut@aliyun.com, lxhguet@guet.edu.cn, shlxie@gdut.edu.cn 
+
+Abstract 
+
+Agentic workflow orchestration has emerged as a promising paradigm for improving LLM-based multi-agent systems, yet adapting workflow topology to individual queries remains challenging. Existing workflow search methods commonly optimize reusable structures at the dataset level, while query-adaptive orchestration must balance flexible topology modifi-cation with the constraints required for reliable execution. We propose MorphFlow, a reinforcement learning-based frame-work that treats workflow orchestration as Test-Time Topology Optimization over executable directed acyclic graphs. The key idea is validity-aware graph morphing. Rather than building workflows from scratch, MorphFlow refines existing graphs through typed atomic edit operations, with executability en-forced by validity-aware screening and final-candidate selec-tion. A compact masked Dueling-DQN policy is trained of-fline from execution feedback and paired with a population of high-performing graphs, forming a reusable topology prior. For inference, MorphFlow starts from this prior and performs a small number of graph-editing steps under a task-specific optimization trigger, using execution signals to select the final workflow. MorphFlow achieves 80.64% average performance across five benchmarks, outperforming all compared base-lines. Its 3.48 MB trainable editing policy requires no LLM calls during graph rollout and can be reused without retraining across heterogeneous execution backbones, while remaining on the accuracy–inference-cost frontier. 
+
+# 1 Introduction 
+
+The emergence of Large Language Models (LLMs) has en-abled autonomous agents that are increasingly organized into structured workflows combining generation, aggrega-tion, verification, and repair (Wu et al. 2024; Khattab et al. 2024; Hong et al. 2024; Qian et al. 2024; Li et al. 2023). Such workflows can outperform isolated model calls, but their topology and interaction protocols are often manually designed, an inflexible paradigm that is difficult to adapt across diverse tasks and queries. Automated agentic workflow orchestration reduces this design burden, but existing approaches make different compromises between adaptability and execution reliabil-ity. Dataset-level reusable workflow optimization discovers 
+
+> ∗
+
+Corresponding author. 
+
+strong workflows or agentic systems for repeated use (Zhang et al. 2025c; Hu, Lu, and Clune 2025), which may waste computation on simple queries while providing insufficient reasoning or verification depth for complex ones. Architec-ture selection adapts per query by sampling a structure from a predefined architecture space (Zhang et al. 2025a), but the query-specific workflow must belong to that space, a coarse selection rather than a fine-grained refinement of executable topology. Even more adaptive, generative topology orches-tration constructs a query-dependent team, communication graph, or workflow topology (Li et al. 2026; Wang et al. 2026; Zhang et al. 2026). These generative methods differ substantially in representation and execution constraints, yet any produced topology must pass parsing, type checking, and compilation before execution, making executability an additional concern. Since validation failures are costly and require regeneration, the generative methods often impose routing rules, templates, or handcrafted constraints to in-crease the likelihood of producing valid structures, which in turn limit query-level adaptation. Efficiency-oriented topol-ogy simplification such as AgentDropout and AgentPrune (Wang et al. 2025; Zhang et al. 2025b) primarily removes redundant components from an existing topology rather than actively constructing the verification, aggregation, or repair structure a query may need. This causes a central challenge: how can an orchestrator flexibly adapt workflow topology per query while remaining grounded in executable structures? We solve this challenge by designing MorphFlow, a rein-forcement learning (RL)-based framework that formulates query-level workflow adaptation as a dynamic Test-Time Topology Optimization (TTO) process over executable Di-rected Acyclic Graphs (DAGs). Rather than constructing an entire workflow specification for each query, MorphFlow starts from a reusable topology prior and applies a bounded sequence of atomic graph edits: inserting, forking, merging, pruning, replacing, and reconfiguring operators. Offline pol-icy learning trains a graph-editing policy from workflow ex-ecution feedback alongside a population of high-performing graphs forming the reusable prior. At test time, the frozen policy refines an initialized graph under a small edit bud-get gated by task-specific triggers, and finalized candidates are ranked by inference-available, label-free execution sig-nals. Typed operator interfaces, validity-aware action screen-1arXiv:2612.09006v1 [cs.AI] 5 Dec 2026 Figure 1: Comparison of existing workflow orchestration paradigms. Static orchestration lacks query-level adaptation, whereas generative dynamic orchestration may yield non-executable topologies or rely on restrictive structural priors. ing, and safe final selection ensure that an invalid candidate cannot be returned as the selected workflow, reducing the fragility that structural adaptation can otherwise introduce. MorphFlow learns from graph-editing trajectories with execution feedback, acquiring a policy that decides when to stop, prune redundant structure, or expand the workflow with verification and repair. This edit-based formulation en-ables fine-grained per-query structural adaptation without expensive workflow search from scratch. Across five bench-marks in mathematical reasoning, code generation, and read-ing comprehension, MorphFlow achieves 80 .64% average performance, ranks first on four benchmarks, and maintains a favorable accuracy–cost trade-off; in the evaluated struc-tural error analysis on MBPP it returns no structurally invalid workflow, while the compared generative-orchestration base-line exhibits several topology-induced failures. Our main contributions are summarized as follows: 
+
+• Validity-aware executable graph morphing. We intro-duce MorphFlow, an edit-based orchestration framework that learns a reusable topology prior offline and performs validity-aware, query-conditioned graph optimization us-ing typed atomic operations and inference-available sig-nals, so that valid executable workflows are returned. 
+
+• Test-Time Topology Optimization. We formulate query-level workflow adaptation as Test-Time Topology Opti-mization over DAGs, which allocates test-time computa-tion per query through bounded structural optimization of the workflow topology rather than dataset-level search or selection from a predefined architecture space. 
+
+• Lightweight and reusable orchestration. MorphFlow amortizes costly workflow optimization into a compact 3.48 MB trainable graph-editing policy whose test-time rollouts require no LLM calls. Empirically, the same pol-icy and topology prior can be reused without retraining across heterogeneous execution backbones, while main-taining a favorable accuracy–inference-cost trade-off. 
+
+# 2 Related Work 
+
+Reusable Workflow Optimization and Architecture Se-lection. A growing body of work automates the design of agentic systems by optimizing prompts, operators, control flows, or workflow programs. GPTSwarm, ADAS, AFlow, and AgentSquare search for reusable agent compositions or programs that maximize aggregate performance over a train-ing set (Zhuge et al. 2024; Hu, Lu, and Clune 2025; Zhang et al. 2025c; Shang et al. 2025). These approaches reduce manual workflow engineering, but their optimized designs target repeated use across queries. MaAS introduces query-conditioned adaptation by sampling an architecture from a learned agentic supernet (Zhang et al. 2025a); its adaptation is therefore selection-based, as the query-specific workflow must belong to a predefined architecture space. MorphFlow instead learns how to modify an executable workflow through atomic graph edits, allowing its topology to be refined at test time rather than only reused or selected. 
+
+Query-Adaptive and Generative Topology Orchestration. 
+
+Another line of work constructs task-dependent agent teams, communication graphs, or workflows. AutoAgents gener-ates specialized teams and collaboration plans (Chen et al. 2024); ARG-Designer autoregressively constructs collabo-ration graphs from an extensible role pool (Li et al. 2026); and AgentConductor produces difficulty-aware interaction topologies with an LLM-based orchestrator (Wang et al. 2026). Most closely related, FlowSteer iteratively edits work-flows through interaction with an executable canvas (Zhang et al. 2026). AgentPrune and AgentDropout instead improve efficiency by removing redundant links or agents (Zhang et al. 2025b; Wang et al. 2025). MorphFlow refines an initialized executable graph using a compact value-based policy over a discrete, typed, compiler-compatible action space, with validity-aware masking and bounded test-time rollouts that require no LLM calls during editing. 
+
+# 3 Methodology 
+
+MorphFlow consists of an offline policy-learning stage and a test-time optimization stage (Figure 2). The offline stage learns a query-conditioned graph-editing policy from work-flow executions and retains top-K executable workflows as a population P. For inference, MorphFlow executes the highest-ranked graph from the prior, triggers optimization when needed, and applies the frozen policy for at most Ttest 
+
+edits. Only finalized graphs are compiled and executed, and a candidate is accepted according to inference-available ex-ecution feedback and difficulty-aware topology expansion. 
+
+3.1 Executable Graph Editing 
+
+Executable workflows. Following graph-based formula-tions of language-agent systems, such as GPTSwarm (Zhuge et al. 2024), we represent an agentic workflow as an attributed directed acyclic graph G = ( V, E ). Nodes are typed opera-tors, where each operator wraps an LLM call or deterministic program such as a code executor or answer extractor. Edges encode data or control dependencies, and operator config-urations are stored as node attributes. Unlike dataset-level prompt and connectivity optimization, MorphFlow performs 2Figure 2: Overview of MorphFlow. Stage 1 learns a validity-aware graph-editing policy and retains top-K executable workflows as priors. Stage 2 executes the best prior, conditionally generates bounded workflow edits, and returns the highest-scoring feasible candidate based on test-time execution feedback. query-conditioned edits over typed and compiler-compatible executable graphs. A graph is executable when it has valid start and end nodes, is acyclic, respects the node budget, and has type-compatible interfaces along every edge. It must also belong to the series–parallel structures supported by the compiler. A compiler maps an executable graph to a runnable workflow, and its execution returns the task output and diag-nostic feedback used for training and selection. Given a query 
+
+q, MorphFlow does not search this combinatorial space di-rectly, which requires executing a full workflow to evaluate each candidate. Instead, it starts from an existing executable graph and reaches a query-specific workflow through a small number of edits. The operator catalogue, type interfaces, and prompt templates are given in Appendix B; reachability and feasibility details are provided in Appendix C. 
+
+Atomic edits. The editing process operates on states 
+
+(Gt, q ), where Gt is the current graph and q is the query. The policy selects an edit at, producing Gt+1 = T (Gt, a t). Dur-ing training q is the episode’s anchor query and at inference the test query. The edit library contains Insert, Fork, Merge, Prune, Replace, UpdateParam, and Stop, and each non-Stop action specifies a target node together with a grounded op-erator, connection template, or parameter value. Stop leaves the graph unchanged and ends the trajectory. Together these edits support sequential refinement, parallel generation, ag-gregation, verification, and repair, so the policy edits within a structured, compiler-compatible graph space. 
+
+Validity-aware editing. Before action selection, a low-cost pre-screen constructs At by removing edits that clearly vio-late local type-grammar, operand-signature, or node-budget constraints without materializing every candidate graph (Ap-pendix C.2 details the three-layer feasibility mechanism). The selected edit is then fully checked for acyclicity, type con-sistency, and compiler compatibility; a failed edit leaves the graph unchanged and results in a penalized self-loop in the training trajectory, consuming one step of the edit budget. Stop is always included in At and participates in ϵ-greedy selection. Selecting it ends the trajectory and finalizes the current graph. Reaching the edit horizon also triggers au-tomatic finalization. At test time, finalized graphs undergo validation, compilation, execution, and output parsing before selection, ensuring that structurally invalid edited candidates cannot replace the prior. 
+
+Query-conditioned policy. The query is constant along a trajectory, so it is encoded once and attends to the current graph structure Gt (Figure 3): 
+
+u = Enc q (q), Nt = Enc g (Gt),zt = Enc f ([ u; MHA( u, N t, N t) ]) . (1) Here MHA( ·) denotes multi-head cross-attention (Vaswani et al. 2017) with the query as its query vector, and Nt ∈
+
+R|V (Gt)|× dh is the encoded node representations, with dh
+
+being the hidden dimension. Each node v is represented by concatenating five features, where ϕtype (v) is a one-hot node category, ϕparam (v) holds normalized operator settings, 
+
+ϕstruct (v) stores in/out-degree and normalized topological po-sition, ϕsem (v) is a sentence embedding of the operator’s textual role description, and ϕadj (v) marks local outgoing (successor) connections over the padded order. The node sequence is ordered topologically and padded to a maxi-mum size, and the fused representation zt is passed to the 3Figure 3: Query-conditioned workflow encoder. The work-flow graph is encoded into node tokens Nt, which are at-tended by the query embedding u, and the resulting graph context is fused with u to produce zt.Dueling-DQN head. The sentence embeddings use a frozen 
+
+all-MiniLM-L6-v2 Sentence-Transformer (Reimers and Gurevych 2019; Wang et al. 2020) with dimension D = 384 ,while the policy network hidden dimension is dh = 256 .
+
+3.2 Offline Policy Learning 
+
+We train a query-conditioned graph-editing policy using masked Dueling-DQN (Mnih et al. 2015; Wang et al. 2016; van Hasselt, Guez, and Silver 2016), adapted to a state-dependent feasible action space where graph validity con-straints motivate masking in both behavior selection and tar-get construction. Each episode samples a query minibatch 
+
+Q ⊂ D train , initializes a seed graph G0, and applies at most 
+
+Toff edits, stopping early on Stop. The policy is conditioned on an anchor query qanc ∈ Q , matching the single-query interface at inference, while the finalized graph is evaluated over the full minibatch (see Appendix D.6 for ablations on query conditioning and reward granularity). 
+
+Reward. Let G∗ denote the finalized workflow graph. It is executed over Q, and its terminal reward is 
+
+Rterm = U (G∗; Q) + λimp 1[U (G∗; Q) > U (G0; Q)] 
+
+− λrel 1[η(G∗) < η min ] − λbill C(G∗)
+
+− λV [|V (G∗)| − N0]+ − λE [|E(G∗)| − E0]+ ,
+
+(2) where [x]+ = max(0 , x ) denotes the positive part. Here U
+
+is the minibatch task metric, η is the fraction of queries that compile, execute, and parse, ηmin is a reliability threshold, and C is the LLM token cost. λimp rewards improvement over the seed, λrel penalizes low reliability when η < η min ,
+
+λbill weights the token cost, and λV and λE penalize graph growth beyond the soft size thresholds N0 and E0 for nodes and edges, respectively. The per-step environment reward is 
+
+rt =
+
+
+
+−λval , if the selected edit fails validation ,Rterm , if the trajectory terminates normally ,
+
+0, otherwise .
+
+(3) where λval is the penalty for invalid edits (a self-loop that con-sumes one step). Only the terminal transition carries Rterm .Reaching the horizon on an invalid edit terminates with −λval 
+
+without executing for Rterm .
+
+Credit assignment. Let t′ denote the terminal step of the trajectory. Because the terminal signal is observed only at t′,we propagate it backward to earlier transitions using expo-nential decay that assigns higher credit to recent edits: 
+
+˜rt =
+
+(rt + κ t′−t rt′ , t < t ′,rt′ , t = t′, 0 < κ < 1. (4) This densification improves credit assignment for sparse ter-minal rewards in short-horizon editing trajectories; ˜rt′ = rt′
+
+applies no further propagation at the terminal step itself. 
+
+Action indexing and policy update. Each action indexes an (edit-type, target-node) pair over the topologically ordered node sequence, padded to a maximum size; the grounded action space and index scheme are detailed in Appendix B.4. We train a masked Dueling-DQN (Wang et al. 2016) using Double-DQN targets (van Hasselt, Guez, and Silver 2016) and an ϵ-greedy behavior policy that selects only from the pre-screened set At. The Q-value for state zt and action index 
+
+a decomposes as 
+
+Qθ (zt, a ) = Vθ (zt) + Aθ (zt, a ) − 1
+
+|A t|
+
+X
+
+> a′∈A t
+
+Aθ (zt, a ′),
+
+(5) where Vθ and Aθ are the value and advantage streams. We adapt the standard dueling aggregation by centering the ad-vantage stream over the state-dependent feasible action set 
+
+At. The masked Double-DQN target and loss are 
+
+a∗ = arg max 
+
+> a′∈A t+1
+
+Qθ (zt+1 , a ′),yt = ˜ rt + γ(1 − dt)Q¯θ (zt+1 , a ∗),
+
+LDQN (θ) = EB [ℓHuber (Qθ (zt, a t) − yt)] ,
+
+(6) where Qθ and Q¯θ are the online and target networks, γ is the discount factor, dt is the terminal flag, ℓHuber is the Huber loss, and B is the replay buffer. a∗ is evaluated only for non-terminal transitions. The mask At+1 applies to both behavior selection and target construction, ensuring that only a pre-screened action can be selected as the best next action. 
+
+Population. P is a global population maintained across episodes. Each valid terminal graph is evaluated on a fixed population-ranking batch Qpop and becomes eligible when 
+
+U (G∗; Qpop ) ≥ U (G0; Qpop ). The top-K eligible graphs are retained in P. Population ranking uses task utility alone, making graphs from different episodes comparable. At the start of each episode, the seed graph G0 is sampled from P
+
+according to 
+
+p(G) = (1 − ρ) exp( α ¯U (G)) 
+
+P 
+
+> G′∈P
+
+exp( α ¯U (G′)) + ρ 1
+
+|P| , (7) where ¯U (G) = U (G; Qpop ) is normalized to [0 , 1] via min-max scaling across P, α > 0 is the softmax temper-ature controlling how sharply sampling favors high-utility 4Algorithm 1 Offline Policy Learning  
+
+> 1:
+
+Initialize Qθ , target Q¯θ , buffer B, population P 
+
+> 2:
+
+for each episode do  
+
+> 3:
+
+Sample seed G0 ∼ p(G), minibatch Q, anchor qanc ;set G ← G0, τ ← ∅  
+
+> 4:
+
+for t = 0 to Toff − 1 do  
+
+> 5:
+
+Encode zt; pre-screen At; select at ∈ A t via ϵ-greedy  
+
+> 6:
+
+Append transition (zt, a t) to τ (per-step rt by Eq. (3), terminal Rterm filled during densification); 
+
+break if at = Stop; else G ← T (G, a t) if valid  
+
+> 7:
+
+end for  
+
+> 8:
+
+If the trajectory ends normally, evaluate Rterm and, when U (G∗; Qpop ) ≥ U (G0; Qpop ), set P ←
+
+TopK( P ∪ { G∗}) 
+
+> 9:
+
+Otherwise retain terminal −λval and skip execution  
+
+> 10:
+
+Densify τ ; push to B; update θ; soft-update ¯θ 
+
+> 11:
+
+end for  
+
+> 12:
+
+return Qθ , P
+
+graphs, and ρ ∈ [0 , 1] mixes this distribution with a uni-form one for exploration. The population is initialized with a minimal 3-node, 2-edge single-operator seed workflow (Start → Solver → End ). Reward coefficients are given in Appendix A. 
+
+3.3 Test-Time Topology Optimization 
+
+For a query q, MorphFlow executes the highest-ranked graph 
+
+Gpri ∈ P , the prior workflow, to obtain the prior output 
+
+h0. Optimization is triggered by task-specific fixed rules. For code generation, it triggers on failed executable checks (compilation, entry-point, or a single example test case). For mathematical reasoning and reading comprehension, where no comparable oracle exists, it is enabled by default. When active, the frozen policy generates R rollouts of at most 
+
+Ttest edits ( R = 1 greedy by default; otherwise stochastic selection with R > 1 yields diverse candidates). Rollouts manipulate graph objects without LLM calls. Only finalized graphs are validated, compiled, executed, and parsed. 
+
+Candidate score. A candidate with output h is scored by 
+
+S(G, q, h ) = ˆU (G, q, h ) − λtok C(G, q )+  λd ˆd(q) − β [|V (G)| − | V (Gpri )|]+ .
+
+(8) 
+
+ˆU is an inference-available proxy for output quality, evaluat-ing only feasible candidates that pass validation, compilation, execution, and parsing. For code generation, ˆU rewards ex-ample test pass rate and entry-point completeness; for math-ematical reasoning, it uses self-consistency across multiple samples; for reading comprehension, it scores answer com-pleteness and extraction confidence. C is the LLM token cost as in Eq. (2) and λtok weights it. The final term adjusts topology expansion using a fixed text-only difficulty estimate 
+
+ˆd(q) ∈ [0 , 1] (a normalized query length), where λd scales the difficulty-driven adjustment and β is a fixed baseline penalty on each added operator: expansion is rewarded only 
+
+Algorithm 2 Test-Time Topology Optimization 
+
+Require: query q, frozen policy Qθ , population P 
+
+> 1:
+
+Gpri ← highest-ranked graph in P; execute for output 
+
+h0 
+
+> 2:
+
+if trigger inactive then  
+
+> 3:
+
+return h0 
+
+> 4:
+
+end if  
+
+> 5:
+
+H ← ∅  
+
+> 6:
+
+for r = 1 to R do  
+
+> 7:
+
+G ← Gpri  
+
+> 8:
+
+for t = 0 to Ttest − 1 do  
+
+> 9:
+
+Encode zt; pre-screen At; select at =arg max a∈A t Qθ (zt, a ) 
+
+> 10:
+
+break if at = Stop; else G ← T (G, a t) 
+
+> 11:
+
+end for  
+
+> 12:
+
+Finalize G for output h; if feasible, add (G, h ) to H
+
+with score S(G, q, h ) (Eq. (8))  
+
+> 13:
+
+end for  
+
+> 14:
+
+return h0 if H = ∅; else (Gc, h c) ← arg max H S 
+
+> 15:
+
+return hc if Gpri is infeasible or S(Gc) ≥ S(Gpri ) + δ;else h0
+
+when λd ˆd(q) > β . Easy queries are thus biased toward com-pact graphs, whereas harder queries may allocate additional operators, so per-query compute allocation emerges from two opposing scalar terms. The proxy weights, constants, and task-specific definitions of ˆU are given in Appendix A. 
+
+Safe selection. Candidates failing the feasibility filter (va-lidity, compilation, execution, or output parsing) are dis-carded. If the prior executes successfully and at least one valid candidate exists, a candidate replaces it only when its score exceeds the prior score by a margin δ. If the prior fails and at least one candidate is valid, MorphFlow returns the highest-scoring valid candidate. If both the prior and all can-didates fail, it falls back to the prior output, so the query al-ways receives a response. An active query therefore requires one prior execution and at most R candidate executions. 
+
+# 4 Experiments 
+
+4.1 Experiment Setup 
+
+Tasks and Benchmarks. We evaluate MorphFlow on five public benchmarks across three domains: (1) mathemati-cal reasoning, GSM8K (Cobbe et al. 2021) and MATH (Hendrycks et al. 2021); (2) code generation, MBPP (Austin et al. 2021) and HumanEval (Chen et al. 2021); and (3) multi-hop reading comprehension, HotpotQA (Yang et al. 2018). We report accuracy for GSM8K and MATH, pass@1 for MBPP and HumanEval, and F1 for HotpotQA. Following established practices in workflow optimization (Zhang et al. 2025c), we divide each benchmark into training and test sets using a 1:4 ratio for offline policy learning and evaluation. For code-generation tasks, we expose one benchmark-provided example test per problem as an inference-available execution signal, following AFlow and MaAS. All methods with code-execution capability have access to the same example test, while methods that do not execute code (e.g., IO, CoT) are 5Method MBPP HumanEval MATH GSM8K HotpotQA Average IO (GPT-4o-mini) 71.83 88.13 46.40 87.10 68.12 72.32 CoT 72.36 ↑0.53 87.49 ↓0.64 46.53 ↑0.13 86.89 ↓0.21 67.88 ↓0.24 72.23 ↓0.09 
+
+CoT-SC (5-shot) 73.60 ↑1.77 88.60 ↑0.47 47.91 ↑1.51 87.57 ↑0.47 68.87 ↑0.75 73.31 ↑0.99 
+
+LLM-Debate 70.29 ↓1.54 88.68 ↑0.55 48.54 ↑2.14 89.47 ↑2.37 70.45 ↑2.33 73.49 ↑1.17 
+
+MultiPersona 73.19 ↑1.36 88.32 ↑0.19 45.43 ↓0.97 87.50 ↑0.40 69.25 ↑1.13 72.74 ↑0.42 
+
+MacNet 65.28 ↓6.55 84.57 ↓3.56 45.18 ↓1.22 87.95 ↑0.85 69.75 ↑1.63 70.55 ↓1.77 
+
+GPTSwarm 77.43 ↑5.60 89.32 ↑1.19 47.88 ↑1.48 89.14 ↑2.04 69.88 ↑1.76 74.73 ↑2.41 
+
+ADAS 68.13 ↓3.70 84.19 ↓3.94 43.18 ↓3.22 86.12 ↓0.98 64.50 ↓3.62 69.22 ↓3.10 
+
+AFlow 81.67 ↑9.84 90.93 ↑2.80 51.28 ↑4.88 91.16 ↑4.06 73.50 ↑5.38 77.71 ↑5.39 
+
+MaAS 82.17 ↑10.34 92.85 ↑4.72 51.82 ↑5.42 92.30 ↑5.20 70.38 ↑2.26 77.90 ↑5.58 
+
+ARG-Designer 68.91 ↓2.92 89.31 ↑1.18 50.00 ↑3.60 90.81 ↑3.71 70.13 ↑2.01 73.83 ↑1.51 
+
+FlowSteer 85.34 ↑13.51 90.84 ↑2.71 54.73 ↑8.33 88.53 ↑1.43 70.63 ↑2.51 78.01 ↑5.69 
+
+MorphFlow 89.44 ↑17.61 93.89 ↑5.76 52.67 ↑6.27 92.70 ↑5.60 74.52 ↑6.40 80.64 ↑8.32 
+
+Table 1: Main results (%, means over three independent runs). MorphFlow achieves 80.64% average, ranking first on four of five benchmarks. Arrows show absolute percentage-point differences relative to the IO baseline. Best and second-best results are in bold and underlined. inherently unable to leverage it, which reflects a difference in method capability rather than data access. All reported quan-titative scores are arithmetic means over three independent runs. 
+
+Baselines. We compare MorphFlow with four groups of baselines. Single-agent prompting : IO, CoT (Wei et al. 2022), and CoT-SC (Wang et al. 2023). Hand-crafted multi-agent systems : LLM-Debate (Du et al. 2024), MultiPersona (Wang et al. 2024), and MacNet (Qian et al. 2025). Reusable work-flow optimization and architecture selection : GPTSwarm (Zhuge et al. 2024), ADAS (Hu, Lu, and Clune 2025), AFlow (Zhang et al. 2025c), and MaAS (Zhang et al. 2025a). Query-adaptive topology orchestration : ARG-Designer (Li et al. 2026) and FlowSteer (Zhang et al. 2026). The paradigm dis-tinctions among these groups follow the taxonomy of Sec-tion 2. Dataset statistics, per-benchmark sampling protocol, and baseline implementation and reproduction details are provided in Appendix D. 
+
+Implementation Details. Unless otherwise stated, all meth-ods use the closed-source gpt-4o-mini (OpenAI 2024) as the execution backbone, accessed via API under the same data splits and evaluation protocol. To test back-bone transfer, MorphFlow is additionally evaluated with the open-source DeepSeek-V3.1 (DeepSeek-AI 2024) and 
+
+Qwen3-235B-A22B (Yang et al. 2025) in Section 4.4. Mor-phFlow uses a masked Dueling-DQN policy with a cross-attention state encoder (hidden width 256 , 4 heads); node se-mantics and query context use all-MiniLM-L6-v2 em-beddings ( D = 384 ), with graph budget Nmax = 10 . The trainable policy contains 870 ,153 parameters ( 3.48 MB in FP32), excluding the frozen sentence encoder. We train for 
+
+300 episodes with edit horizon Toff = 4 , discount γ = 0 .99 ,and a top-K population ( K = 5 ) ranked by a population score on a fixed training subset. For inference, MorphFlow initializes from the population prior and, when optimization is active, produces one greedy edit rollout by default ( R = 1 )of up to Ttest = 4 edits, executing only finalized candidates. The rollout itself performs no LLM calls. Full hyperparam-eters are in Appendix A. 
+
+4.2 Performance Analysis 
+
+Table 1 compares MorphFlow against 12 baselines across the five benchmarks. 
+
+Obs. 1: MorphFlow achieves the best average perfor-mance and ranks first on four of five benchmarks. Mor-phFlow attains 80 .64% average, surpassing hand-crafted multi-agent systems by 7.15 ∼ 10 .09 points and automated workflow-search methods by 2.74 ∼ 11 .42 points. It improves on the strongest automated methods FlowSteer ( 78 .01% ), MaAS ( 77 .90% ), and AFlow ( 77 .71% ). Across three in-dependent runs on representative benchmarks spanning all three domains, MorphFlow exhibits low run-to-run variance (mean ± SD): 89 .44 ± 0.29% vs. 87 .97 ± 0.29% (w/o TTO) on MBPP, 52 .67 ± 0.21% vs. 51 .03 ± 0.21% on MATH, and 74 .52 ± 0.12% vs. 74 .05 ± 0.12% on HotpotQA; paired bootstrap tests over test instances confirm statistically signif-icant improvements over both w/o TTO and compared base-lines ( p < 0.01 ). The largest gains are on code generation, consistent with the availability of executable feedback. On MATH, FlowSteer attains higher accuracy ( 54 .73% vs. our 
+
+52 .67% ) using an end-to-end fine-tuned orchestration policy; MorphFlow ranks second and remains above the comparable automated methods MaAS ( 51 .82% ) and AFlow ( 51 .28% ). 
+
+4.3 Cost and Latency Analysis 
+
+We use MATH as a representative benchmark to examine the accuracy–cost trade-off, separating one-time offline training cost from recurring inference cost. Table 2 reports token consumption, and Figure 4 visualizes the trade-off. 
+
+Obs. 2: MorphFlow achieves a favorable accuracy–cost and wall-clock latency trade-off. For inference, MorphFlow reaches 52 .67% accuracy with 2.10 M tokens, placing it on the non-dominated frontier with FlowSteer. It uses 2.22 ×
+
+fewer tokens than AFlow while improving accuracy by 1.39 
+
+6Figure 4: Accuracy–cost trade-off on MATH; the dashed line marks the non-dominated inference frontier.                            
+
+> Method Acc. (%) Inference Train ADAS 43.18 6.11 88.95 GPTSwarm 47.88 3.89 27.70 LLM-Debate 48.54 13.73 —ARG-Designer 50.00 4.30 5.09 AFlow 51.28 4.66 62.88 MaAS 51.82 2.16 9.74 FlowSteer 54.73 3.20 —†
+> MorphFlow 52.67 2.10 13.12
+
+Table 2: Accuracy and token cost on MATH (millions). 
+
+> †
+
+FlowSteer fine-tunes an 8B policy model, whose cost is not directly comparable in tokens. points, and achieves 0.85 points higher accuracy than MaAS at a comparable cost. FlowSteer is more accurate but con-sumes 52% more tokens and fine-tunes an 8B policy model, whose offline cost is not represented in the token comparison. MorphFlow uses 13 .12 M offline training tokens, substan-tially fewer than AFlow, ADAS, and GPTSwarm, although more than MaAS and ARG-Designer. This one-time cost is amortized across test queries, while its recurring cost remains on the inference frontier. Beyond token counts, policy encoding, pre-screen mask-ing, and Ttest -step graph rollouts manipulate compact in-memory DAG tensors ( 3.48 MB policy, zero LLM calls) and local proxy evaluation uses only deterministic parsing or lo-cal example-test execution, keeping combined non-LLM or-chestration overhead below 45 ms per query. At R = 1 , TTO adds at most one finalized workflow execution per query, av-eraging 1.26 workflow executions/query on MBPP ( 26 .10% 
+
+trigger rate) and 2.00 executions/query on MATH. Conse-quently, MorphFlow achieves lower end-to-end wall-clock latency per query than both AFlow and FlowSteer on MBPP and MATH under identical API conditions (Table 3). 
+
+4.4 Framework Analysis 
+
+Effect of test-time topology optimization and optimizer flexibility. TTO improves all five benchmarks under Dueling-        
+
+> Method MBPP (s/query) MATH (s/query) AFlow 12.8 31.4 FlowSteer 18.6 38.5
+> MorphFlow (Ours) 10.2 26.2
+
+Table 3: Mean end-to-end inference latency (seconds per query) under R = 1 . Non-LLM controller rollout and local proxy evaluation account for < 45 ms/query.                          
+
+> DQN PPO Task w/o TTO w/o TTO GSM8K 92.61 92.70 90.43 73.55 MATH 51.03 52.67 52.47 51.23 HumanEval 93.13 93.89 90.84 92.37 MBPP 87.97 89.44 82.40 83.58 HotpotQA 74.05 74.52 72.64 74.23
+
+Table 4: Effect of TTO under Dueling-DQN and PPO. DQN with TTO improves all five benchmarks; PPO improves only three and degrades sharply on GSM8K. DQN (Table 4), with the largest gains on MATH ( +1 .64 ) and MBPP ( +1 .47 ). The small gain on GSM8K ( +0 .09 ) reflects its already high baseline accuracy and limited remaining headroom. The graph-editing formulation is not restricted to a single RL optimizer: replacing Dueling-DQN with Proxi-mal Policy Optimization (Schulman et al. 2017, 2016) while retaining the encoder, action space, pre-screen mask, validity mechanism, and reward shows that PPO improves with TTO on three of five benchmarks but degrades sharply on GSM8K, whereas DQN improves consistently across all tasks. We therefore default to Dueling-DQN. 
+
+Isolating prior, learned editing, and candidate-execution controls. To separate the contributions of the population prior P, learned graph-editing policy Qθ , and additional test-time candidate executions, Table 5 compares seven variants under identical priors, trigger rules, public-test access, proxy scoring, and cautious acceptance rules: (i) w/o Prior ( R = 1 )
+
+applies Qθ directly from the minimal 3-node single-solver seed ( Start → Solver → End ); (ii) Prior only (w/o TTO) 
+
+executes Gpri once; (iii) Fixed + resampling ( R = 1 , 2)                                     
+
+> Variant MBPP MATH Pass@1 Tokens Acc. Tokens w/o Prior ( R= 1 )85.63 568k 50.21 1.74M Prior only (w/o TTO) 87.97 612k 51.03 1.93M Fixed + resamp. ( R= 1 )88.26 799k 52.06 1.99M Fixed + resamp. ( R= 2 )88.37 984k 52.26 2.05M Random edits ( R= 1 )88.56 851k 49.59 2.16M Heuristic ( Fork →Merge )88.56 815k 51.85 2.24M
+> MorphFlow ( R= 1 )89.44 730k 52.67 2.10M
+
+Table 5: Component, candidate-execution, and heuristic-search controls on MBPP (pass@1, %) and MATH (accuracy, %). “Tokens” reports total test-set inference tokens. 7Task Trig. Acc. Edits W →C C →W ∆Score Infeas. (%) (%) /q (pts) (%) MBPP 26.10 13.78 0.41 9 4 +1 .47 0.00 MATH 100.00 100.00 2.00 37 29 +1 .64 0.00 HotpotQA 100.00 100.00 4.00 75 12 +7 .88 0.00 
+
+Table 6: Outcome-level test-time editing behavior averaged over three runs. Trigger (Trig.) and acceptance (Acc.) rates use all test queries as the denominator; Edits/q denotes mean applied edits per query; infeasibility (Infeas.) is measured over finalized edited-candidate attempts prior to selection. W→C and C →W count prior errors repaired and regressions remaining after selection. HotpotQA uses normalized exact match (EM) here, whereas Table 1 reports F1.                                          
+
+> Budget ( Ttest , R )MBPP MATH Pass@1 Tokens Acc. Tokens w/o TTO ( 0,0)87.97 612k 51.03 1.93M
+> Ttest = 1 , R = 1 88.27 654k 51.65 1.98M
+> Ttest = 2 , R = 1 88.86 692k 52.06 2.04M
+> Ttest = 4 , R = 1 (Ours) 89.44 730k 52.67 2.10M
+> Ttest = 4 , R = 2 89.54 846k 52.88 2.26M
+> Ttest = 4 , R = 3 89.74 962k 52.88 2.43M
+
+Table 7: Scaling test-time edit horizon Ttest and rollout count 
+
+R on MBPP and MATH. Default setting ( Ttest = 4 , R = 1 )is underlined; highest accuracy is in bold .decodes 1 or 2 additional executions from the unchanged prior Gpri under the same selection rule; (iv) Random ed-its ( R = 1 ) samples uniformly from the pre-screened ac-tion set At; and (v) Heuristic ( Fork →Merge ) deterministi-cally adds a parallel generation branch and verifier/ensemble merge. Even without P, TTO from the minimal seed reaches 
+
+85 .63% on MBPP and 50 .21% on MATH (well above IO at 71 .83% and 46 .40% ), while initializing from P lifts ac-curacy to 89 .44% and 52 .67% . Crucially, learned graph ed-its outperform fixed-topology resampling at both R = 1 
+
+(+1 .18 pts on MBPP while saving 68 ,890 tokens via non-LLM Test /CandidateFallback , and +0 .61 pts on MATH) and R = 2 (+1 .07 pts on MBPP with 254 k fewer tokens, and +0 .41 pts on MATH), as well as random masked edits and deterministic Fork →Merge expansion at lower token cost. 
+
+Outcome-level test-time editing behavior. Table 6 sum-marizes runtime editing diagnostics across MBPP, MATH, and HotpotQA. On MBPP, the code-specific trigger activates TTO on only 26 .10% of test queries (those failing com-pilation, entry-point, or public-example checks), yielding a 
+
++5 .62 -point pass@1 gain on the triggered subset ( +1 .47 
+
+points overall across 341 queries) with an average of just 
+
+0.41 applied edits/query. On MATH and HotpotQA (always-on trigger), TTO applies 2.00 and 4.00 edits/query, repairing 
+
+37 and 75 prior errors (with HotpotQA diagnostic ∆Score measured in normalized EM over 800 queries). Across all three benchmarks, finalized edited-candidate infeasibility is 
+
+0.00% .               
+
+> Variant MBPP MATH HotpotQA w/o TTO 87.97 51.03 74.05 Parameter-only TTO 88.27 51.44 74.52
+> Topology-only TTO 89.15 52.26 74.05
+> Full MorphFlow 89.44 52.67 74.52
+
+Table 8: Action-category ablation separating structural topol-ogy edits from parameter updates (MBPP pass@1, MATH accuracy, HotpotQA F1; %).                
+
+> Backbone Variant MATH MBPP DeepSeek-V3.1 IO 73.66 76.54 w/o TTO 74.85 93.25 TTO 76.95 95.60 Qwen3-235B-A22B IO 78.19 72.73 w/o TTO 78.40 96.18 TTO 79.01 95.89
+
+Table 9: Backbone transfer with the editing policy and topol-ogy prior frozen. MorphFlow outperforms all four IO back-bones; TTO improves over w/o TTO in three of four. 
+
+Test-time budget scaling and edit-type disentanglement. 
+
+Even at R = 1 , MorphFlow performs closed-loop execute– edit–verify–select optimization guided by runtime proxy 
+
+S(G, q, h ) rather than open-loop graph prediction. Varying 
+
+Ttest ∈ { 1, 2, 4} and stochastic rollouts R ∈ { 1, 2, 3} (Ta-ble 7) shows steady improvement up to Ttest = 4 —the hori-zon needed to assemble a parallel generate–verify–fallback motif (Section 4.5)—while R > 1 yields modest extra gains at higher token cost, motivating Ttest = 4 , R = 1 as the default operating point. Masking action categories at test time (Table 8) confirms that structural topology edits ( Insert ,
+
+Fork , Merge , Prune , Replace ) drive the primary gains on code ( +1 .18 of +1 .47 pts on MBPP) and math ( +1 .23 of 
+
++1 .64 pts on MATH), while UpdateParam synergizes with newly forked branches and captures the +0 .47 F1 gain on HotpotQA where the compact 3-node prior suffices under expansion penalty β.
+
+Backbone and cross-dataset transfer. Replacing 
+
+gpt-4o-mini at inference with DeepSeek-V3.1 
+
+and Qwen3-235B-A22B while keeping Qθ and P frozen (Table 9) outperforms IO across all four settings, and TTO improves over w/o TTO in three of four cases ( −0.29 pts on Qwen3 MBPP). Moreover, while transferring across distinct domains (e.g., math to code) requires retraining due to domain-specific typed operators, within a domain the          
+
+> Method Errors Structural-failure Content FlowSteer 50 545
+> MorphFlow 36 036
+
+Table 10: Error decomposition on MBPP. Validity-aware editing yields zero structural failures for MorphFlow, versus 5 for FlowSteer; MorphFlow’s 36 errors are all content-level. 8Figure 5: Query-adaptive Test-Time Topology Optimization trajectories on MBPP. (a) Easy queries ( 73 .9% of MBPP) pass executable checks on the initial 3-node prior and exit early with zero edits and zero extra tokens. (b) On the difficult 
+
+max_aggregate query, a failed public test triggers four LLM-free policy edits ( < 45 ms) that morph the 3-node prior (205 tokens, FAIL ) into a 6-node parallel generate–verify–fallback DAG ( 1,874 tokens, PASS ). frozen policy and prior transfer zero-shot to unseen datasets, reaching 92 .37% on HumanEval (from MBPP) and 92 .23% 
+
+on GSM8K (from MATH), closely tracking in-dataset MorphFlow ( 93 .89% and 92 .70% ; Appendix D.4). 
+
+Structural validity. Generative topology construction adds a validation burden, since a query-dependent topology must be checked for executability before it can run, whereas MorphFlow prevents infeasible finalized edited can-didates from replacing the prior. On MBPP (Table 10), MorphFlow produces no structural-failure errors, whereas FlowSteer produces 5 such errors among its 50 total, where generated topologies terminate on structures such as Plan → Decompose without reaching an executable answer-producing operator. Appendix D.5 further verifies that equipping FlowSteer with identical post-hoc safeguards leaves its error count unchanged, confirming that Mor-phFlow’s gains extend beyond validation and fallback alone. 
+
+4.5 Qualitative Trajectory Analysis 
+
+Figure 5 illustrates how MorphFlow dynamically allocates workflow structure across easy and difficult queries on MBPP. For straightforward queries whose initial 3-node, 2-edge prior (Start → CodeGenerate → End) passes compila-tion, entry-point verification, and the public example test on the first call ( 73 .90% of MBPP test queries; Figure 5a), the trigger remains inactive, returning the prior solution imme-diately with zero graph edits and no extra tokens. Conversely, on the harder max_aggregate query— which requires returning the (name, total) pair with the maximum aggregated score rather than the scalar maxi-mum alone (Figure 5b)—the single-generator prior ( 205 to-kens) misreads the specification and returns 212 instead of 
+
+('A', 212) , failing the public test and activating TTO. Without invoking any LLM during rollout, the frozen pol-icy applies four grounded edits from Table 11: (1) Fork on Initial_Solver to add a parallel MultiCodeGenerate branch ( 3n/ 2e → 4n/ 4e), (2) UpdateParam on MultiCode-Generate (num_candidates = 5 ) to diversify prompt vari-ants, (3) Merge via CodeVerifierEnsemble ( 4n/ 4e → 5n/ 5e), and (4) Insert of CandidateFallback ( 5n/ 5e → 6n/ 6e). Exe-cuting the finalized 6-node workflow consumes 1,874 tokens, where 3/5 diversified candidates pass public verification and CandidateFallback forwards a valid tuple-returning imple-mentation (FAIL → PASS). Complete operator-level code and I/O traces are provided in Appendix E. 
+
+# 5 Conclusion 
+
+We introduced MorphFlow, a framework for query-adaptive workflow orchestration through Test-Time Topology Opti-mization. MorphFlow amortizes workflow optimization into a compact query-conditioned graph-editing policy and a reusable population of executable topology priors, then ap-plies bounded, validity-aware optimization with label-free selection at inference. Across five benchmarks, it achieves 9the best average performance and maintains a favorable accuracy–cost and wall-clock latency trade-off. The frozen controller transfers to alternative execution backbones and unseen within-domain datasets without retraining, and value-based Dueling-DQN proves more stable than PPO in this masked editing space. Future work includes extending typed operator interfaces beyond bounded series–parallel DAGs to open-ended multimodal and interactive tool-use environ-ments (Appendix F). 
+
+# Acknowledgments 
+
+This work was supported in part by the National Natural Sci-ence Foundation of China (NSFC) under Grants U22A2054 and 62572132, in part by the Guangdong Basic and Applied Basic Research Foundation under Grant 2025A1515010137, and in part by the Guangxi Natural Science Foundation of China under Grant 2026GXNSFGB00640004. 
+
+# References 
+
+Austin, J.; Odena, A.; Nye, M.; Bosma, M.; Michalewski, H.; Dohan, D.; Jiang, E.; Cai, C.; Terry, M.; Le, Q. V.; et al. 2021. Program Synthesis with Large Language Models. arXiv:2108.07732. Chen, G.; Dong, S.; Shu, Y.; Zhang, G.; Sesay, J.; Karls-son, B.; Fu, J.; and Shi, Y. 2024. AutoAgents: A Frame-work for Automatic Agent Generation. In Proceedings of the Thirty-Third International Joint Conference on Artificial Intelligence, IJCAI-24 , 22–30. Main Track. Chen, M.; Tworek, J.; Jun, H.; Yuan, Q.; Pinto, H. P. d. O.; Kaplan, J.; Edwards, H.; Burda, Y.; Joseph, N.; Brockman, G.; et al. 2021. Evaluating Large Language Models Trained on Code. arXiv:2107.03374. Cobbe, K.; Kosaraju, V.; Bavarian, M.; Chen, M.; Jun, H.; Kaiser, L.; Plappert, M.; Tworek, J.; Hilton, J.; Nakano, R.; et al. 2021. Training Verifiers to Solve Math Word Problems. arXiv:2110.14168. DeepSeek-AI. 2024. DeepSeek-V3 Technical Report. arXiv:2412.19437. Du, Y.; Li, S.; Torralba, A.; Tenenbaum, J. B.; and Mordatch, I. 2024. Improving Factuality and Reasoning in Language Models through Multiagent Debate. In Proceedings of the 41st International Conference on Machine Learning , volume 235, 11733–11763. Hendrycks, D.; Burns, C.; Kadavath, S.; Arora, A.; Basart, S.; Tang, E.; Song, D.; and Steinhardt, J. 2021. Measuring Mathematical Problem Solving With the MATH Dataset. In 
+
+Thirty-fifth Conference on Neural Information Processing Systems Datasets and Benchmarks Track (Round 2) .Hong, S.; Zhuge, M.; Chen, J.; Zheng, X.; Cheng, Y.; Wang, J.; Zhang, C.; Wang, Z.; Yau, S. K. S.; Lin, Z.; et al. 2024. MetaGPT: Meta Programming for a Multi-Agent Collabora-tive Framework. In The Twelfth International Conference on Learning Representations .Hu, S.; Lu, C.; and Clune, J. 2025. Automated Design of Agentic Systems. In The Thirteenth International Conference on Learning Representations (ICLR 2025) .Khattab, O.; Singhvi, A.; Maheshwari, P.; Zhang, Z.; San-thanam, K.; Vardhamanan, S.; Haq, S.; Sharma, A.; Joshi, T. T.; Moazam, H.; et al. 2024. DSPy: Compiling Declar-ative Language Model Calls into State-of-the-Art Pipelines. In The Twelfth International Conference on Learning Repre-sentations .Li, G.; Hammoud, H. A. A. K.; Itani, H.; Khizbullin, D.; and Ghanem, B. 2023. CAMEL: Communicative Agents for “Mind” Exploration of Large Language Model Society. In Advances in Neural Information Processing Systems , vol-ume 36, 51991–52008. Li, S.; Liu, Y.; Wen, Q.; Zhang, C.; and Pan, S. 2026. As-semble Your Crew: Automatic Multi-agent Communication Topology Design via Autoregressive Graph Generation. Pro-ceedings of the AAAI Conference on Artificial Intelligence ,40(28): 23142–23150. Mnih, V.; Kavukcuoglu, K.; Silver, D.; Rusu, A. A.; Ve-ness, J.; Bellemare, M. G.; Graves, A.; Riedmiller, M.; Fidje-land, A. K.; Ostrovski, G.; et al. 2015. Human-level control through deep reinforcement learning. Nature , 518(7540): 529–533. OpenAI. 2024. GPT-4o mini. https://developers.openai.com/ api/docs/models/gpt-4o-mini. Model snapshot: gpt-4o-mini-2024-07-18. Accessed: 2026-08-01. Qian, C.; Liu, W.; Liu, H.; Chen, N.; Dang, Y.; Li, J.; Yang, C.; Chen, W.; Su, Y.; Cong, X.; et al. 2024. ChatDev: Communicative Agents for Software Development. In Pro-ceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , 15174– 15186. Qian, C.; Xie, Z.; Wang, Y.; Liu, W.; Zhu, K.; Xia, H.; Dang, Y.; Du, Z.; Chen, W.; Yang, C.; et al. 2025. Scaling Large Language Model-based Multi-Agent Collaboration. In The Thirteenth International Conference on Learning Represen-tations .Reimers, N.; and Gurevych, I. 2019. Sentence-BERT: Sen-tence Embeddings using Siamese BERT-Networks. In Pro-ceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the 9th International Joint Conference on Natural Language Processing (EMNLP-IJCNLP) , 3982–3992. Schulman, J.; Moritz, P.; Levine, S.; Jordan, M. I.; and Abbeel, P. 2016. High-Dimensional Continuous Control Using Generalized Advantage Estimation. In International Conference on Learning Representations .Schulman, J.; Wolski, F.; Dhariwal, P.; Radford, A.; and Klimov, O. 2017. Proximal Policy Optimization Algorithms. arXiv:1707.06347. Shang, Y.; Li, Y.; Zhao, K.; Ma, L.; Liu, J.; Xu, F.; and Li, Y. 2025. AgentSquare: Automatic LLM Agent Search in Modular Design Space. In The Thirteenth International Conference on Learning Representations .van Hasselt, H.; Guez, A.; and Silver, D. 2016. Deep Rein-forcement Learning with Double Q-Learning. In Proceed-ings of the Thirtieth AAAI Conference on Artificial Intelli-gence , 2094–2100. 10 Vaswani, A.; Shazeer, N.; Parmar, N.; Uszkoreit, J.; Jones, L.; Gomez, A. N.; Kaiser, Ł.; and Polosukhin, I. 2017. At-tention Is All You Need. In Advances in Neural Information Processing Systems , volume 30, 5998–6008. Wang, S.; Lu, R.; Yang, Z.; Wang, Y.; Zhang, Y.; Xu, L.; Xu, Q.; Yin, G.; Chen, C.; and Guan, X. 2026. AgentConduc-tor: Topology Evolution for Multi-Agent Competition-Level Code Generation. In Forty-third International Conference on Machine Learning .Wang, W.; Wei, F.; Dong, L.; Bao, H.; Yang, N.; and Zhou, M. 2020. MiniLM: Deep Self-Attention Distillation for Task-Agnostic Compression of Pre-Trained Transformers. In 
+
+Advances in Neural Information Processing Systems , vol-ume 33, 5776–5788. Wang, X.; Wei, J.; Schuurmans, D.; Le, Q. V.; Chi, E. H.; Narang, S.; Chowdhery, A.; and Zhou, D. 2023. Self-Consistency Improves Chain of Thought Reasoning in Lan-guage Models. In The Eleventh International Conference on Learning Representations .Wang, Z.; Mao, S.; Wu, W.; Ge, T.; Wei, F.; and Ji, H. 2024. Unleashing the Emergent Cognitive Synergy in Large Lan-guage Models: A Task-Solving Agent through Multi-Persona Self-Collaboration. In Proceedings of the 2024 Conference of the North American Chapter of the Association for Computa-tional Linguistics: Human Language Technologies (Volume 1: Long Papers) , 257–279. Wang, Z.; Schaul, T.; Hessel, M.; van Hasselt, H.; Lanctot, M.; and de Freitas, N. 2016. Dueling Network Architectures for Deep Reinforcement Learning. In Proceedings of the 33rd International Conference on Machine Learning , volume 48, 1995–2003. Wang, Z.; Wang, Y.; Liu, X.; Ding, L.; Zhang, M.; Liu, J.; and Zhang, M. 2025. AgentDropout: Dynamic Agent Elimina-tion for Token-Efficient and High-Performance LLM-Based Multi-Agent Collaboration. In Proceedings of the 63rd An-nual Meeting of the Association for Computational Linguis-tics (Volume 1: Long Papers) , 24013–24035. Wei, J.; Wang, X.; Schuurmans, D.; Bosma, M.; Ichter, B.; Xia, F.; Chi, E. H.; Le, Q. V.; and Zhou, D. 2022. Chain-of-Thought Prompting Elicits Reasoning in Large Language Models. In Advances in Neural Information Processing Sys-tems , volume 35, 24824–24837. Wu, Q.; Bansal, G.; Zhang, J.; Wu, Y.; Li, B.; Zhu, E.; Jiang, L.; Zhang, X.; Zhang, S.; Liu, J.; et al. 2024. AutoGen: En-abling Next-Gen LLM Applications via Multi-Agent Con-versations. In First Conference on Language Modeling .Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.; Yu, B.; Gao, C.; Huang, C.; Lv, C.; et al. 2025. Qwen3 Technical Report. arXiv:2505.09388. Yang, Z.; Qi, P.; Zhang, S.; Bengio, Y.; Cohen, W. W.; Salakhutdinov, R.; and Manning, C. D. 2018. HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question An-swering. In Proceedings of the 2018 Conference on Empiri-cal Methods in Natural Language Processing , 2369–2380. Zhang, G.; Niu, L.; Fang, J.; Wang, K.; Bai, L.; and Wang, X. 2025a. Multi-agent Architecture Search via Agentic Su-pernet. In Proceedings of the 42nd International Conference on Machine Learning , volume 267, 75834–75852. Zhang, G.; Yue, Y.; Li, Z.; Yun, S.; Wan, G.; Wang, K.; Cheng, D.; Yu, J. X.; and Chen, T. 2025b. Cut the Crap: An Economical Communication Pipeline for LLM-based Multi-Agent Systems. In The Thirteenth International Conference on Learning Representations .Zhang, J.; Xiang, J.; Yu, Z.; Teng, F.; Chen, X.-H.; Chen, J.; Zhuge, M.; Cheng, X.; Hong, S.; Wang, J.; et al. 2025c. AFlow: Automating Agentic Workflow Generation. In The Thirteenth International Conference on Learning Represen-tations .Zhang, M.; Liu, W.; Shen, T.; Lin, Q.; Mao, R.; Cambria, E.; Tang, X.; and Luo, H. 2026. FlowSteer: Towards Agents Designing Agentic Workflows via Reinforced Progressive Canvas Editing. arXiv:2602.01664. Zhuge, M.; Wang, W.; Kirsch, L.; Faccio, F.; Khizbullin, D.; and Schmidhuber, J. 2024. GPTSwarm: Language Agents as Optimizable Graphs. In Proceedings of the 41st Inter-national Conference on Machine Learning , volume 235, 62743–62767. 11 A Hyperparameters and Coefficients 
+
+A.1 Encoder Architecture and Policy Network 
+
+The query-conditioned workflow-graph encoder introduced in Eq. (1) uses the following architecture. Each operator node 
+
+v ∈ V (Gt) is represented by concatenating five feature vec-tors: 
+
+• ϕtype (v): one-hot encoding over operator classes (with dedicated slots for start /end ; padded rows are all-zero). Dimension: 19. Besides the 15 public library classes of Appendix B.1 and the two terminals, the implementation retains two internal compiler-compatibility/control slots (a generic operator slot and a composite fallback-or-repair slot). These internal slots stabilize checkpoint shape and are not additional grounded atomic operators in the re-ported action catalogue. 
+
+• ϕparam (v): fixed-key vector encoding operator config-uration (temperature; normalized max_retries ,
+
+num_candidates , min_k ; boolean flags 
+
+code_rerank , candidate_fallback ,
+
+repair_fallback , etc.), with 0 for absent keys. Dimension: 12. 
+
+• ϕstruct (v): structural features (in-degree, out-degree, nor-malized topological position). Dimension: 3. 
+
+• ϕsem (v): semantic embedding of the operator’s textual role description, obtained via a frozen 
+
+all-MiniLM-L6-v2 sentence encoder. Dimension: 384. 
+
+• ϕadj (v): adjacency indicator marking outgoing edges over the padded topological order. Dimension: Nmax = 10 .The five blocks give a per-node input width of 19 + 12 + 3 + 384 + 10 = 428 , which the encoder projects to dh = 256 .The node sequence Nt ∈ RNmax ×dh is ordered topolog-ically (Kahn ordering with ties broken by node-insertion order) and padded to Nmax = 10 . The Nmax − | V (Gt)|
+
+padded rows are masked in the multi-head cross-attention, so the length-|V (Gt)| sequence of Eq. (1) and this fixed-width padded form are equivalent for computing zt. The raw query branch concatenates the 384-dimensional frozen query embedding with one zero-valued compatibility channel be-fore projection to u = Enc q (q); the channel is fixed at zero at inference and introduces no label or execution signal. Multi-head cross-attention ( M = 4 heads, head dimen-sion dh/M = 64 ) lets the query token attend to the node se-quence, producing a context-aware representation fused with the query embedding: zt = Enc f ([ u; MHA( u, N t, N t)]) .The fused feature zt (dh = 256 ) feeds dueling value and advantage heads: 
+
+Vθ (zt) = MLP V (zt),Aθ (zt, a ) = MLP A(zt)a,Qθ (zt, a ) = Vθ (zt) + Aθ (zt, a ) − 1
+
+|A t|
+
+X
+
+> a′∈A t
+
+Aθ (zt, a ′),
+
+(9) where MLP V and MLP A are two-layer perceptrons of hid-den width 256. The head has 10 × 52 = 520 outputs: 46 fully grounded atomic-edit slots per node plus six checkpoint-compatibility macro slots that are masked in all reported experiments. The complete policy network contains 870 ,153 
+
+trainable parameters ( 3.48 MB in FP32), excluding the frozen sentence encoder. 
+
+A.2 Offline Training Details 
+
+Each training episode samples a query minibatch Q ⊂ D train 
+
+of size 8 and an anchor query qanc ∈ Q , initializes the seed graph G0 by sampling from P according to Eq. (7), and applies at most Toff = 4 edits. The policy selects actions via ϵ-greedy over At, with 
+
+ϵ annealed from 1.0 to 0.05 over the first 33% of train-ing episodes. A post-transition check verifies acyclicity, type consistency, node budget Nmax , and compiler com-patibility; a failed edit results in a self-loop transition 
+
+(Gt, a t, −λval , G t) consuming one horizon step. If an invalid edit occurs at the final horizon step, the episode terminates with −λval and no terminal execution. Otherwise, only a valid finalized graph is executed on Q to obtain Rterm (Eq. (2)). Credit assignment applies Eq. (4) with decay factor κ =0.95 before storing transitions in replay buffer B (capacity 10,000). Each gradient update samples 64 transitions and minimizes Huber loss (Eq. (6)); up to 20 replay updates run per episode once B contains a full minibatch. Target network 
+
+Q¯θ uses soft-update rate τsoft = 0 .05 . We use Adam with learning rate 10 −4, max-norm gradient clipping at 1.0, and 
+
+300 episodes per benchmark. 
+
+A.3 Reward Coefficients and Population Maintenance 
+
+The terminal reward coefficients in Eq. (2) and Eq. (3) are: 
+
+• λimp = 0 .5: improvement bonus weight. 
+
+• λrel = 1 .0, ηmin = 0 .5: reliability penalty weight and threshold (fraction of queries that compile, execute, and parse without runtime error; failing a correctness test alone does not reduce η). 
+
+• λbill = 0 .25 : billed execution-cost coefficient over Q.
+
+• λV = 0 .015 , λE = 0 .005 , N0 = 5 , E0 = 5 : node and edge complexity weights and unpenalized size thresholds (including start and end ). 
+
+• λval = 1 .0: per-step invalid-edit penalty. Population P retains the top-K = 5 executable workflows ranked on a fixed subset Qpop (up to 50 training queries), requiring U (G∗; Qpop ) ≥ U (G0; Qpop ). Sampling in Eq. (7) uses α = 2 .0 and ρ = 0 .1.
+
+A.4 Test-Time Proxy Score and Difficulty Estimate 
+
+The candidate score in Eq. (8) uses λtok = 0 .002 , λd = 8 , and 
+
+β = 2 . On code generation tasks with public example tests, cautious prior replacement uses margin δ = 1 .0; on open-ended mathematical reasoning and reading comprehension tasks without executable test oracles ( δ = 0 , always-on trig-ger), S(G, q, h ) ranks the feasible edited candidates HF and selects (Gc, h c) ∈ H F whenever HF̸ = ∅ (falling back to h0
+
+otherwise). For every finalized candidate, the runtime records 
+
+compile_success (Icomp ), entry_defined (eentry ), 
+
+execution_success (Iexec ), structural validity ( Igraph ), 12 and public-test pass rate pex ∈ [0 , 1] . A candidate is marked 
+
+feasible when Igraph = Icomp = eentry = Iexec = 1 
+
+and output parsing succeeds (excluding public-test correct-ness from feasibility). Task-specific proxies ˆU (G, q, h ) are: 
+
+• Code generation (MBPP, HumanEval): 
+
+ˆUcode = 5 Icomp + 5 Iexec + 2 Igraph 
+
++ 15 pex + 5 eentry (1 − pex ). (10) 
+
+• Mathematical reasoning (GSM8K, MATH): Over an-swer samples H(G, q ) = {hi}mi=1 already produced in-side G with normalized answers ν(hi),
+
+SC( H) = 1
+
+m max 
+
+> ym
+
+X
+
+> i=1
+
+1[ν(hi) = y], (11) and ˆUmath = 15 SC( H) + 2 Inonempty (no extra LLM calls). 
+
+• Reading comprehension (HotpotQA): ˆUread =15 Ispan + 2 Inonempty , where Ispan indicates extraction of a well-formed answer span. The label-free query difficulty estimate in Eq. (8) is 
+
+ˆd(q) = min 
+
+
+
+1, |q|tok 
+
+L0
+
+
+
+, (12) where |q|tok counts word tokens under \w+ and L0 = 140 .
+
+A.5 PPO Variant 
+
+The PPO baseline (Schulman et al. 2017, 2016) shares the encoder, action space, pre-screen mask, validity mechanism, and reward, using clip ratio 0.2, entropy coefficient 0.01 ,value coefficient 0.5, GAE λ = 0 .95 , 4 epochs per episode, and minibatch size 32 .
+
+# B Operator Library and Interfaces 
+
+B.1 Operator Catalogue 
+
+The operator library O contains 14 core typed operators plus the auxiliary Format operator, grouped into seven functional categories: 
+
+• Direct Generation: AnswerGenerate , CodeGener-ate .
+
+• Diverse Generation: MultiCodeGenerate , CodeGen-erateVariant .
+
+• Aggregation / Selection: ScEnsemble , MdEnsemble ,
+
+CodeVerifierEnsemble .
+
+• Verification: Test , Programmer .
+
+• Reflection / Review: Review .
+
+• Repair / Fallback: Revise , CodeRepair , TestRepair-Fallback , CandidateFallback .
+
+• Auxiliary: Format .
+
+B.2 Type Interface Signatures 
+
+Let q denote the query, a an answer, c a code solution, C =
+
+{ci} a candidate set, Tpub public tests, e the required entry-point descriptor, ℓ auxiliary analysis text, and f execution or review feedback. Code verification emits a compiler-level bundle 
+
+CodeBundle = ( c∗, C, f ), (13) retaining candidate and verification metadata for downstream fallback while returning a single final code solution. The typed signatures are: 
+
+• AnswerGenerate : q 7 → a
+
+• CodeGenerate : (q, e ) 7 → c
+
+• CodeGenerateVariant : (q, e ) 7 → c (parameterized by 
+
+variant_id )
+
+• MultiCodeGenerate : (q, e ) 7 → C 
+
+• ScEnsemble : (q, {ai}) 7 → a
+
+• MdEnsemble : (q, {ai}) 7 → a
+
+• CodeVerifierEnsemble : (q, C, Tpub , e ) 7 → CodeBundle 
+
+• Test : (c, Tpub ) 7 → f
+
+• Programmer : (q, ℓ, f ) 7 → a
+
+• Review : (q, a ) 7 → (verdict , f )
+
+• Revise : (q, a, f ) 7 → a′
+
+• CodeRepair : (q, c, f ) 7 → c′
+
+• TestRepairFallback : (q, c, Tpub , e ) 7 → cout 
+
+• CandidateFallback : (q, CodeBundle , Tpub , e ) 7 → cout 
+
+• Format : (q, a ) 7 → a
+
+CodeVerifierEnsemble ranks candidates via determinis-tic syntax, entry-point, and public-test checks (falling back to semantic LLM ranking only when needed). CandidateFall-back is a non-LLM operator that verifies c∗ and substitutes a passing alternative from C if c∗ fails. TestRepairFallback 
+
+executes Tpub and invokes CodeRepair on failure, retaining 
+
+c if repair does not improve the result. 
+
+B.3 Prompt Templates 
+
+Direct Generation. AnswerGenerate (q 7 → a):                                     
+
+> Think step by step and solve the problem. 1. In the "thought" field, explain your thinking process in detail. 2. In the "answer" field, provide the final answer concisely and clearly. The answer should be adirect response to the question, without including explanations or reasoning. Your task: {input}
+
+CodeGenerate ((q, entry_point ) 7 → c):                  
+
+> You are solving aPython programming task. Required entry point: ‘{entry_point}‘ Write acomplete Python solution that defines the required function exactly. Follow these
+
+13 rules: 1. Preserve the required function name, parameter names, and parameter count implied by the prompt. 2. Do not read from stdin, print output, include a main block, or include test code. 3. You may define helper functions or import standard-library modules when useful. 4. Use the examples, assertions, docstring, and function signature in the prompt to infer edge cases. 5. Do not hard-code the visible examples; implement the general algorithm. 6. Return only valid Python code. Additional guidance (if any): {instruction} Problem: {problem} 
+
+Diverse Generation. MultiCodeGenerate fills 
+
+{instruction} with diversifying guidance: 
+
+- Write a concise, general solution. Preserve the exact required function signature. - Write an alternative implementation. Pay special attention to edge cases. - Write a robust implementation using the examples only as clues, not as hard-coded cases. - Write the simplest correct implementation .Avoid input(), print(), test code, and main blocks. - Write a defensive implementation that handles empty inputs and boundary values when appropriate. 
+
+Aggregation / Selection. ScEnsemble ((q, {ai}) 7 → a): 
+
+Given the question described as follows: {question} Several solutions have been generated to address the given question. They are as follows: {solutions} Carefully evaluate these solutions and identify the answer that appears most frequently across them. This consistency in answers is crucial for determining the most reliable solution. In the "thought" field, provide a detailed explanation of your thought process. In the "solution_letter" field, output only the single letter ID (A, B, C, etc.) corresponding to the most consistent solution. 
+
+MdEnsemble ((q, {ai}) 7 → a): 
+
+Given the question described as follows: {question} Several solutions have been generated to address the given question. They are as follows: {solutions} Carefully evaluate these solutions and identify the solution most capable of solving the problem among the candidates. In the "thought" field, provide a detailed explanation of your thought process. In the "solution_letter" field, output only the single letter ID (A, B, C, etc.) corresponding to the solution. 
+
+CodeVerifierEnsemble ((q, C, Tpub , e ) 7 → CodeBundle ): 
+
+You are selecting the best Python solution for a coding benchmark. Required entry point: ‘{entry_point}‘ Problem: {question} Candidate solutions: {solutions} Choose the candidate most likely to be correct on the required functionality. Prefer a candidate that: 1. Defines the required entry point exactly .2. Preserves the function signature implied by the prompt. 3. Returns values instead of reading stdin or printing output. 4. Is complete, executable Python code without tests or a main block. 5. Implements the general algorithm rather than hard-coding examples. 6. Handles edge cases suggested by examples ,assertions, constraints, or docstrings. In the "thought" field, briefly explain why the chosen candidate is most reliable. In the "solution_letter" field, output only the single letter ID (A, B, C, etc.) corresponding to the best candidate. 
+
+14 Verification. Test executes code locally against public tests without LLM calls. Programmer ((q, ℓ, f ) 7 → a): 
+
+You are a professional Python programmer. Your task is to write complete, self-contained code based on a given problem and output the answer. Problem description: {problem} Other analysis: {analysis} {feedback} Your code should: 1. Implement the calculation steps described in the problem. 2. Define a function named ‘solve‘ that performs the calculation and returns the result, obtaining all necessary inputs from within the function. 3. Return the final calculation result from ‘solve‘. Ensure the code is efficient, well-commented, and follows best practices. The output should be limited to basic data types (strings, integers, floats). 
+
+Reflection / Review. Review ((q, a ) 7 → (verdict , f )): 
+
+Given a problem and a thoughtful solution, your task is to use critical thinking to review the solution’s correctness and provide a review result in boolean format. problem: {problem} solution: {solution} If you are highly confident that the final answer is incorrect, return False and give feedback for the error. Otherwise, return True and give an explanation for the correctness .
+
+Repair / Fallback. Revise ((q, a, f ) 7 → a′): 
+
+Given a problem and a thoughtful solution that was just reviewed as incorrect, your task is to revise the solution to solve the problem correctly. problem: {problem} solution: {solution} feedback: {feedback} Ensure the output is self-contained, without any additional text or test cases. 
+
+CodeRepair ((q, c, f ) 7 → c′): 
+
+Given a code problem and a Python solution that failed to pass tests or execute, analyze the reason for the failure and propose a better solution. ### problem {problem} ### Code Solution {solution} ### Execution Result {exec_pass} #### Failed Test Case {test_fail} Provide a reflection on the failure, followed by a better code solution without any additional text or test cases. 
+
+Re-implementation repair template when exact function re-emission is required: 
+
+You are a professional Python programmer. Implement the required function for a coding benchmark. Required entry point: ‘{entry_point}‘ Problem description: {problem} Feedback from previous attempt, if any: {feedback} Requirements: 1. Define the function ‘{entry_point}‘ exactly as required. 2. Preserve the function signature implied by the prompt. 3. Do not read from stdin, print output, add amain block, or include tests. 4. Return the correct value from the function. 5. Handle edge cases suggested by examples, assertions, constraints, or docstrings. 6. Avoid hard-coding visible examples; implement the general algorithm. 7. Return only complete, runnable Python code. 
+
+Auxiliary. Format ((q, a ) 7 → a): 
+
+For the question described as {problem_description}, extract a short and concise answer containing only one word or a
+
+15 Edit Grounded choices and local effect Insert Add a grounded operator after the target: An-swerGenerate, CodeGenerate, MultiCodeGener-ate, CodeGenerateVariant, CodeVerifierEnsem-ble, ScEnsemble, Test, TestRepairFallback, Can-didateFallback, CodeRepair, or Programmer. Fork Add a compatible sibling branch using An-swerGenerate, CodeGenerate, MultiCodeGener-ate, CodeGenerateVariant, or Programmer. Merge Join compatible branches using ScEnsemble or CodeVerifierEnsemble. Prune Remove the target operator and reconnect its pre-decessors and successors. Replace Replace the target class with MultiCodeGenerate or CodeGenerate. UpdateParam Update one typed attribute: temperature ∈{0.0, 0.7}; max_retries ∈ {1, 5}; min_k ∈{3, 7}; num_candidates ∈ { 3, 5}; instruction_id   
+
+> ∈ { 0.. 3}; variant_id ∈ { 0.. 4}; code_rerank, can-didate_fallback, or repair_fallback set to true; repair_on_exec_only or use_code_output set to true/false.
+> Stop Finalize the current graph.
+
+Table 11: Grounded realizations of the atomic edit library used in our experiments. Every realization is paired with a target node and remains subject to the type and feasibility mask.                
+
+> few words from the following solution: {solution}. Make sure there are no additional comments or explanations in your response.
+
+B.4 Grounded Action Space and Index Scheme 
+
+The grounded primitive set Aprim enumerates 46 realizations of Insert , Fork , Merge , Prune , Replace , UpdateParam ,and Stop (with P = 52 physical positions including six always-masked checkpoint-compatibility slots). Over the padded topological node sequence ( Nmax = 10 ), flat action index a decodes as node_idx = ⌊a/P ⌋ , prim_idx = a mod P. (14) 
+
+Stop is active only at the start -node slot, and padded node slots are always masked. Table 11 summarizes the grounded edit realizations. Mathematical reasoning exposes AnswerGenerate ,
+
+ScEnsemble , and Programmer ; reading comprehension exposes answer generation and aggregation; code generation exposes the typed code operators of Section B.2. Library operators MdEnsemble , Review –Revise , and Format re-serve vocabulary slots for extensibility without altering en-coder dimensions. 
+
+# C Reachability and Feasibility 
+
+C.1 Valid Graphs and Grounded Reachability 
+
+Let Ωvalid denote compiler-supported workflow graphs sat-isfying designated start/end nodes, acyclicity, |V | ≤ Nmax ,typed interface compatibility, an output-producing path from start to end, and series–parallel structure. For graph G and query q, define 
+
+Avalid (G, q ) = {a ∈ A flat : T (G, a ) ∈ Ωvalid }, (15) and starting from executable seed G0 (R0 = {G0}), 
+
+Rk+1 = Rk ∪ { T (G, a ) : G ∈ R k, a ∈ A valid (G, q )},
+
+(16) giving reachable class Ωreach = S 
+
+> k≥0
+
+Rk.
+
+Proposition 1 (offline validity closure). Every graph ac-cepted by the offline post-transition validator lies in Ωvalid ;hence any finite sequence of accepted training edits starting from G0 remains in Ωreach ⊆ Ωvalid .
+
+Justification. G0 ∈ Ωvalid , and at step t an invalid edit pro-duces the self-loop Gt+1 = Gt; closure follows by induc-tion. Restricting adaptation to typed series–parallel DAGs (Nmax = 10 ) excludes cyclic loops or untyped cross-branch edges in exchange for fast screening and guaranteed com-pilability, while still expressing sequential chaining, parallel branching, verification-guided selection, and fallback from the minimal 3-node seed. 
+
+C.2 Three-Layer Feasibility and Safe Selection 
+
+MorphFlow enforces executability across three stages: 1. Approximate pre-screen ( At): filters local operand-signature, producer–consumer type, and node-budget vi-olations without materializing candidate graphs. 2. Offline post-transition validation: verifies full acyclic-ity, typed interfaces, reachability, budget, and compiler compatibility during training, penalizing invalid edits via self-loops ( −λval ). 3. Test-time final validation: checks structural valid-ity, compilation, safe execution, and output parsing (F (G, q, h ) = 1 ) on finalized rollout graphs, forming feasible candidate set 
+
+HF = {(G, h ) : F (G, q, h ) = 1 }. (17) 
+
+Proposition 2 (safe final selection). No infeasible edited candidate can replace Gpri ; moreover, if either Gpri is feasi-ble or HF̸ = ∅, the selected workflow is feasible. 
+
+Justification. By Algorithm 2, Gpri is only ever replaced by a feasible candidate in HF (subject to margin δ when cautious prior gating is active), and HF = ∅ returns h0.
+
+# D Dataset, Reproduction, and Extended Ablations 
+
+D.1 Dataset Statistics and Sampling Protocol 
+
+Table 12 summarizes the benchmark problem pools, each partitioned once into disjoint policy-training and held-out test subsets at a 1:4 ratio. GSM8K uses the standard 1,319-problem test split; HumanEval uses all 164 problems; MBPP uses all 427 sanitized problems; HotpotQA uses a fixed 1,000-question validation sample; and MATH uses 605 level-5 problems across four subareas following MetaGPT. Population-ranking batch Qpop contains up to 50 training-partition queries (all 33 for HumanEval). Held-out labels are never accessed for population ranking, hyperparameter tuning, prompt design, or test-time selection. 16 Domain Dataset #Train #Test Metric Code HumanEval 33 131 pass@1 MBPP 86 341 pass@1 Math GSM8K 264 1055 Accuracy MATH 119 486 Accuracy Reading HotpotQA 200 800 F1 
+
+Table 12: Problem-pool statistics under the fixed 1:4 policy-training / held-out evaluation split. 
+
+D.2 Token Cost Accounting Protocol 
+
+Offline token totals include all finalized-workflow executions on episode minibatches Q and population-ranking batches 
+
+Qpop (invalid terminal edits skip workflow execution). In-ference token totals include one prior execution per query plus up to R finalized-candidate evaluations on triggered queries; during candidate evaluation on a given query, un-changed deterministic upstream operators from Gpri reuse cached execution outputs rather than re-invoking the LLM, so only newly added, stochastic, or downstream-affected op-erators incur incremental token cost. Deterministic valida-tion, compilation, parsing, local public-test execution, and policy rollouts invoke zero LLM tokens. 
+
+D.3 Baseline Implementation Details 
+
+All baselines share the fixed data splits, gpt-4o-mini 
+
+task-execution backbone, public example-test protocol on code benchmarks, and task evaluators: 
+
+• IO, CoT, CoT-SC: Direct prompting, chain-of-thought, and 5-sample majority-vote self-consistency. 
+
+• LLM-Debate, MultiPersona, MacNet: 5-agent 2-round debate; multi-persona independent solving plus joint dis-cussion and voting; and fully connected MacNet-MESH .
+
+• GPTSwarm, ADAS, AFlow: Official configurations of Zhuge et al. (2024) and Hu, Lu, and Clune (2025), and 20-iteration MCTS workflow search for AFlow. 
+
+• MaAS: Official four-layer agentic supernet with MiniLM operator embeddings and task-specific operator pools. 
+
+• ARG-Designer: Official three-stage pipeline (10-iteration cold-start batch size 4, 80 -epoch autoregressive DAG generator training with 256-d Transformer states, and FinalRefer/FinalWriteCode evaluation). 
+
+• FlowSteer: Released FlowSteer-8b (Qwen3-8B Flow-Director) paired with gpt-4o-mini executor over 8 progressive canvas-editing rounds. 
+
+D.4 Within-Domain Zero-Shot Dataset Transfer 
+
+While distinct task domains (e.g., math vs. code) use distinct typed operator signatures and require separate offline train-ing, benchmarks within the same domain share the typed operator vocabulary, encoder representation, and selection proxy. Table 13 evaluates zero-shot transfer of the frozen policy Qθ and population prior P trained on MBPP di-rectly to HumanEval, and from MATH directly to GSM8K,           
+
+> Method / Setting HumanEval GSM8K IO (in-dataset) 88.13 87.10 AFlow (in-dataset) 90.93 91.16 MorphFlow (zero-shot) ‡92.37 92.23
+> MorphFlow (in-dataset) 93.89 92.70
+
+Table 13: Within-domain zero-shot dataset transfer (gpt-4o-mini backbone, %) with Qθ and P frozen from the source dataset (‡MBPP →HumanEval and MATH →GSM8K).                       
+
+> Method Errors Struct. Content Pass@1 FlowSteer 50 545 85.34 FlowSteer + Safeguards 50 545 85.34 Random edits ( R= 1 )39 039 88.56
+> MorphFlow ( R= 1 )36 036 89.44
+
+Table 14: MBPP error decomposition and pass@1 (%) under identical validation and fallback safeguards (means over three runs across 341 test queries). without retraining. Zero-shot MorphFlow closely tracks in-dataset MorphFlow and outperforms in-dataset AFlow on both benchmarks. 
+
+D.5 Structural-Failure Taxonomy and Safeguard Isolation 
+
+In Table 10 of Section 4.4, each incorrect MBPP prediction is classified into: (1) Structural failure , where the selected workflow violates the task-output contract or fails graph val-idation, code loading, entry-point definition, runtime exe-cution, or output parsing; or (2) Content error , where an executable workflow defines the required entry point and runs without runtime failure, but fails held-out correctness assertions. To verify that MorphFlow’s advantage over FlowSteer stems from learned editing over an executable prior rather than post-hoc validation alone, Table 14 applies Mor-phFlow’s exact structural, compilation, entry-point, and run-time checks to FlowSteer ( FlowSteer + Safeguards ) and compares against Random edits ( R = 1 ). Adding our safe-guards to FlowSteer leaves its error breakdown unchanged (5 structural, 45 content; 85 .34% ), because FlowSteer gen-erates a single progressive canvas trajectory without an exe-cutable prior workflow to fall back to when generation termi-nates on a non-answer-producing topology. Random masked edits eliminate structural failures via P and safe selection (88 .56% ), while learned MorphFlow edits further reduce content errors to 36 (89 .44% ). 
+
+D.6 Query Conditioning and Minibatch Reward Design 
+
+During offline training, Qθ is conditioned on a single an-chor query qanc ∈ Q to match single-query inference, while terminal utility U (G∗; Q) and reliability η(G∗) in Eq. (2) are evaluated over an 8-query minibatch Q to avoid the high 17 Variant MBPP MATH Query-independent policy 88.56 51.65 Shuffled-query policy 88.27 51.23 Anchor-only reward ( qanc ) 88.47 51.44 Hybrid reward ( 0.5 qanc + 0 .5 Q) 89.15 52.26     
+
+> MorphFlow ( qanc + minibatch Q)89.44 52.67
+
+Table 15: Ablations on query conditioning and offline reward granularity on MBPP and MATH (%, means over three runs). variance of binary single-query utility in {0, 1} on the im-provement bonus and reliability penalty. Table 15 shows that zeroing out or shuffling query embeddings degrades perfor-mance by 0.88 –1.17 pts on MBPP and 1.02 –1.44 pts on MATH, confirming genuine instance-specific conditioning, while minibatch reward evaluation outperforms both anchor-only and hybrid rewards. 
+
+# E Operator-Level Code Trace for Case Study 
+
+Complementing the trajectory visualization in Fig-ure 5b (Section 4.5), we provide the complete operator-level code and I/O trace for the MBPP query max_aggregate(stdata) executed with 
+
+gpt-4o-mini-2024-07-18 :           
+
+> Query (entry point: max_aggregate) input :[(’A’,90),(’B’,88),(’A’,122)] expect: (’A’, 212) #(name, total) pair
+
+Listing 1: Case-study query and expected output. 
+
+Initial workflow ( 205 tokens, FAIL ). The top-ranked pop-ulation prior executes a single CodeGenerate operator con-nected directly to the sink:         
+
+> Start -> Initial_Solver -> End (3n, 2e) Initial_Solver (CodeGenerate, temp=0.0)
+
+Listing 2: Initial workflow: population prior before TTO. The single generator returns the scalar maximum value rather than the (name, total) tuple, failing the public example test and activating the TTO trigger:                         
+
+> [Initial_Solver] -> single candidate final: from collections import defaultdict def max_aggregate(stdata): aggregate =defaultdict(int) for key, value in stdata: aggregate[key] += value return max(aggregate.values(), default=0) tests FAIL: returns scalar total only, not the (name, total) pair
+
+Listing 3: Initial workflow: operator-level I/O trace (fails). 
+
+Test-time policy rollout ( 0 LLM tokens, < 45 ms). TTO applies four grounded atomic edits from Table 11:                         
+
+> 1. Fork(Initial_Solver, MultiCodeGenerate) 3n/2e -> 4n/4e: add parallel branch 2. UpdateParam(MultiCodeGenerate, num_candidates=5) 4n/4e -> 4n/4e: five prompt variants 3. Merge(Initial_Solver, CodeVerifierEnsemble) 4n/4e -> 5n/5e: merge via verifier 4. Insert(CodeVerifierEnsemble, CandidateFallback) 5n/5e -> 6n/6e: append fallback node
+
+Listing 4: Test-time edits: grounded atomic MorphFlow actions. 
+
+Optimized workflow ( 1,874 tokens, PASS ). Every inter-mediate graph remains a valid compilable DAG, and ex-ecuting the finalized 6-node workflow produces a verified tuple-returning solution:                                         
+
+> Start -> {Initial_Solver, MultiCodeGenerate} -> CodeVerifierEnsemble -> CandidateFallback -> End (6n, 6e) [Initial_Solver] temp=0.0 -> value-only candidate [MultiCodeGenerate] num_candidates=5 -> five prompt-variant candidates [CodeVerifierEnsemble] runs public tests -> 3/5 pass, value-only candidate fails; selects tuple-returning candidate [CandidateFallback] forwards passing code final: from collections import defaultdict def max_aggregate(stdata): aggregate_scores =defaultdict(int) for name, score in stdata: aggregate_scores[name] += score return max(aggregate_scores.items(), key=lambda x: x[1]) tests PASS
+
+Listing 5: Optimized workflow: operator-level I/O trace (passes). 
+
+# F Framework Extensibility and Limitations 
+
+Extending to tool-intensive and multimodal workflows. 
+
+Although our experiments focus on mathematical reason-ing, code generation, and multi-hop reading comprehen-sion to isolate topology optimization from external tool-engineering variance, MorphFlow already incorporates non-LLM tool and execution operators— Test , CandidateFall-back , TestRepairFallback , and code-executing Program-mer —within the same typed DAG compiler (Appendix B). Extending the framework to multimodal or tool-intensive agentic workflows (where operators process images, docu-ments, web retrieval, or environment observations) follows the same modular contract: 1. Typed modality and tool interfaces. External tools and perceptual modules can be registered by declaring explicit input–output types (e.g., Image , DocChunk , WebResult ,
+
+EnvObs ), allowing the pre-screen mask and compiler to enforce producer–consumer compatibility without alter-ing the constrained graph-editing MDP. 2. Architecture-preserving representation. Because op-erator semantics enter the graph encoder through frozen 18 sentence embeddings ϕsem (v) of natural-language role descriptions (Appendix A), newly registered tool or mul-timodal operators obtain semantic representations imme-diately, while extending the discrete type slot ϕtype (v)
+
+and grounded catalogue Aprim leaves the cross-attention encoder and node-slot indexing rule unchanged. 
+
+Scope and limitations. First, MorphFlow restricts candi-date workflows to bounded series–parallel DAGs ( Nmax =10 ) built from a predefined typed operator library; while this eliminates structural failures and enables fast LLM-free rollouts, it does not express cyclic multi-turn agent loops or synthesize unseen operator prompts from scratch. Second, because typed operator vocabularies and runtime proxies are domain-specific, transferring across substantially different task domains (e.g., math to code) requires offline policy re-training and population rebuilding, although learned policies and priors transfer zero-shot across datasets within the same domain (Appendix D.4). Exploring open-ended multimodal and interactive tool-use benchmarks under this typed graph-morphing paradigm is an important direction for future work. 19

@@ -1,0 +1,867 @@
+Title: Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+URL Source: https://arxiv.org/pdf/2612.08167v1
+
+Published Time: Tue, 08 Dec 2026 01:09:11 GMT
+
+Number of Pages: 29
+
+Markdown Content:
+# Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution 
+
+Lijinghua Zhang 1,* Wenbo Zhang 1,* Hengrui Cai 1 
+
+> *These authors contributed equally to this work. 1
+
+University of California, Irvine Reinforcement learning with verifiable rewards (RLVR) improves the reasoning capabilities of large language models through outcome-based supervision and has achieved substantial success on tasks with a single verifiable answer. However, some real-world reasoning tasks call for set-valued gen-eration, which requires a language model to produce a collection whose contents and size depend on the input. Evaluation must account for both element correctness and collective properties such as coverage, redundancy, or diversity. In such settings, standard group relative policy optimization (GRPO), which assigns a homogeneous advantage to the entire reasoning trajectory, fails to distinguish the heterogeneous contributions of individual components. To address this limitation, we introduce 
+
+Structured Optimization via Deliberation and Attribution (SODA), which organizes deliberation around candidate proposal and selection decisions and assigns each decision credit according to its contribution to a task-defined utility. These credits are computed by rescoring candidate pools and selected sets under local edits, yielding differentiated training signals without additional policy rollouts or a learned critic. Experiments on set-valued question answering and clinical diagnosis tasks show that SODA consistently improves final-set quality over state-of-the-art methods, with ablations supporting the complementary gains from structured deliberation and fine-grained attribution. 
+
+## 1. Introduction 
+
+Reinforcement learning with verifiable rewards (RLVR) has achieved substantial success in training large language models (LLMs) for reasoning tasks, particularly those with a single verifiable an-swer (see e.g., Shao et al., 2024). However, many real-world questions call for set-valued generation ,which requires a model to produce a collection whose contents and size depend on the input. Eval-uating such outputs requires considering both the correctness of individual elements and collective properties, such as coverage, redundancy, or diversity. For example, a set of plausible diagnoses better reflects the uncertainty in a patient’s symptoms than a single definitive diagnosis (Figure 1). However, generating such sets remains challenging, as evidenced by recent work (Puri et al., 2026, Hu et al., 2026) and our motivating study (Section 2), which shows that zero-shot prompting on the base model alone does not reliably adapt answer-set size to individual inputs. The reasoning underlying set-valued generation has a natural proposal–selection structure: the model can first propose candidate elements and then decide which to include in the final set. While standard Group Relative Policy Optimization (GRPO; Shao et al., 2024) can directly reward final-set quality, a shared advantage is applied homogeneously across the entire trajectory, failing to distinguish the heterogeneous contributions of individual decisions. For example, a correct but discarded proposal receives no distinct credit for having been generated, illustrating how useful information in the intermediate reasoning can remain underutilized. This raises a natural question: 
+
+Can we exploit the structure of set-valued generation to directly evaluate individual decision contributions and derive fine-grained training signals? arXiv:2612.08167v1 [cs.CL] 3 Dec 2026 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution PATIENT 45 y/o female Fever Cough Shortness of breath Fatigue 
+
+Single Answer Set-valued Answer 
+
+> (Free-form Reasoning)
+
+Set-valued Answer   
+
+> (Structured Reasoning)
+> QUESTION
+> What is the most likely disease?
+> QUESTION
+> Which diseases are possible?
+> QUESTION
+> Which diseases are possible?
+> REASONING
+> Fever and cough suggest ... Most likely diagnosis ...
+> REASONING
+> Respiratory causes ... Several plausible diagnoses ...
+> THINKING Compare causes ...
+> RETHINKING Check evidence ...
+> CANDIDATE 1
+> Pneumonia
+> CANDIDATE 2
+> Bronchitis
+> CANDIDATE 3
+> Asthma
+> VERDICT 1
+> KEEP
+> VERDICT 2
+> KEEP
+> VERDICT 3
+> DROP
+> ANSWER
+> Pneumonia
+> ANSWER
+> Pneumonia; Bronchitis; Asthma
+> ANSWER
+> Pneumonia; Bronchitis
+
+Figure 1: Response structures for single-answer and set-valued generation. The structure of set-valued generation provides a basis for fine-grained evaluation through three ingredients: (1) identifiable decision units , which correspond to candidate proposals and inclusion decisions, and can be made explicit as distinct spans through structured deliberation; (2) admissible local edits , which modify a decision while leaving the resulting collection evaluable without regenerating the response; and (3) task-defined utilities , which evaluate the quality of the generated set and can capture different objectives, such as precision and recall in set-valued QA, coverage in software test-suite generation (Alshahwan et al., 2024), relevance and diversity in document selection (Sun et al., 2023). Building on these structural ingredients, we introduce Structured Optimization via Deliberation and Attribution (SODA) , a GRPO variant for set-valued generation. As illustrated in Figure 1, SODA makes the task’s proposal–selection structure explicit in the model’s output through a structured prompt, organizing reasoning into two stages: in the thinking stage, the model reasons about the input in a free-form span and then lists its candidate proposals; in the rethinking stage, it considers the full candidate pool in a second free-form span and issues a keep/drop verdict for each candidate. We treat each candidate proposal and the corresponding verdict as a decision unit .Making this structure explicit in the output allows otherwise implicit decisions to be individually evaluated and assigned credit. For each decision unit, SODA compares the utility of the corresponding candidate pool or selected set before and after a local edit. The resulting difference measures the unit’s local contribution to collection quality and provides a distinct training signal to its corresponding token span. For the free-form reasoning spans, we compute group-relative credits from the corresponding stage-level utility scores across responses to the same input. Both forms of credit are computed from task-defined utility scores without additional policy rollouts or a learned critic. Our contributions are summarized as follows: • Conceptually , our empirical study characterizes the challenges of set-valued generation, which motivates an explicit proposal–selection structure in model outputs to support fine-grained credit 
+
+> 2Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+assignment. To our knowledge, we are the first to use the construction of fine-grained training signals as a guiding principle for designing reasoning structures for set-valued generation. • Methodologically , we introduce SODA, which makes reasoning decisions explicit through structured reasoning and translates their local utility contributions into decision-specific training signals. For the recall- and F1-based utilities used in our experiments, we establish theoretical properties showing how these credits align with attainable answer-set quality. • Empirically , we evaluate SODA on set-valued QA and clinical diagnosis tasks. Results show improved answer-set quality, with ablations supporting the contributions of structured deliberation and fine-grained credit assignment. 
+
+1.1. Related Work Reinforcement Learning with Verifiable Rewards (RLVR). Group Relative Policy Optimization (GRPO) (Shao et al., 2024) computes group-relative advantages from outcome rewards and broadcasts each response’s advantage to all tokens. Subsequent work identifies optimization issues in this formulation: Liu et al. (2025) remove normalization terms to mitigate length and difficulty biases; Yu et al. (2025) improve training stability through revised clipping, sampling, and loss aggregation. These refinements improve optimization but still broadcast a single response-level advantage to all tokens, without explicitly distinguishing their contributions within the response. 
+
+Fine-grained and Counterfactual Credit Assignment. Fine-grained signals can be derived from process reward models (Wang et al., 2024), generative critiques (Xie et al., 2025), reward aggrega-tion (Cheng et al., 2025), and model-internal signals (Sheng et al., 2026, Shan et al., 2026, He et al., 2026, Jin et al., 2026). Other approaches derive step or process signals through Monte Carlo con-tinuations (Kazemnejad et al., 2025, Guo et al., 2025), grouping trajectories by shared states or tree structure (Feng et al., 2025, Ji et al., 2026), tracking reference-answer likelihood improvements (Wang et al., 2026b,a), or contrasting token predictions under different prompts (Li et al., 2026a). An important approach is counterfactual attribution, which evaluates contributions by comparing original and modified outcomes. Related methods use token perturbations (Li et al., 2026b), resampled continua-tions (Samanta et al., 2026), or reasoning-path subset evaluation (Zhang et al., 2026b). SODA instead assigns proposal and selection credits by directly rescoring locally edited candidate pools and selected sets, without additional policy rollouts or a learned critic. 
+
+Structured Reasoning. Prior work uses structure to guide multi-step reasoning and the exploration of solutions through explicit steps (Wei et al., 2022), subproblem decomposition (Zhou et al., 2023), tree-based exploration (Yao et al., 2023), and graph-based aggregation and refinement (Besta et al., 2024). Other approaches structure the revision of intermediate content to identify errors and improve initial solutions, using prompted feedback (Madaan et al., 2023), reinforcement learning for self-correction (Kumar et al., 2025), reflection and exploration (Shen et al., 2025), and self-verification (Ma et al., 2025). More closely related, Jiang et al. (2026) use an external LLM to transform reference rea-soning chains into verifiable subproblems and assign advantages to answer spans accordingly. SODA makes the proposal–selection structure of set-valued generation explicit to support local attribution through collection-level utility comparisons. 
+
+Set-valued Question Answering. Set-valued QA requires generating a set of semantically distinct answers whose cardinality varies across questions. Training-time methods optimize F1 (Zhang et al., 2026a), elicit answer sets of a fixed size using recall-based rewards (Puri et al., 2026), or assign credit to                     
+
+> 3Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution 30% 010 20 30
+> Final-set size  |S|
+> Share Gold-set size N
+> Mean set size: 3.19 Spearman ρ(| S|, N): 0.06
+> (a) Direct Generate
+> 30% 010 20 30
+> Final-set size  |S|
+> Share Gold-set size N
+> Mean set size: 5.70 Spearman ρ(| S|, N): 0.03
+> (b) Propose–Select
+> 1510 12 15
+> Stated count
+> 0% 20% 40% 60% 80%
+> Share of cases
+> 29.3% 66.4%
+> 95.7% at 5 or 12
+> (c) Count
+
+Figure 2: Prompting Qwen3-8B on DDXPlus without task-specific training. (a,b) Final-set sizes under 
+
+Direct Generate and Propose–Select prompts. (c) Answer counts predicted by the LLM. Without targeted training, LLMs show limited adaptation of answer-set size to individual questions. retrieval steps (Shi et al., 2026). Inference-time methods use conformal calibration to construct answer sets with controlled miscoverage risk (Hu et al., 2026). We introduce structured intermediate reasoning into set-valued QA to support fine-grained credit assignment. 
+
+## 2. Motivating Study: Set Quality and Cardinality under Zero-shot Prompting 
+
+In this section, we use zero-shot prompting to examine the challenges of set-valued generation. We examine how explicit candidate proposal and selection affect model behavior and what limitations remain. We use DDXPlus (Tchango et al., 2022), a clinical diagnosis dataset where a patient case can admit multiple semantically distinct diagnoses, and evaluate Qwen3-8B under three prompting settings: (1) Direct Generate , in which the model uses free-form reasoning to generate a final answer set, choosing both its contents and size; (2) Propose–Select , in which the model first proposes 15 candidate answers and then assigns each a keep/drop verdict to form the final answer set; and (3) Count , in which the model predicts only the number of valid answers without generating them. Prompts are provided in Appendix C.3. 
+
+Observation 1: prompting yields limited size adaptation. Answer-set sizes from Direct Generate 
+
+correlate weakly with ground-truth sizes (Figure 2a), while 95.7% of explicit count predictions are either 5 or 12 (Figure 2c). This concentration resembles mode collapse in output cardinality, with the model favoring two answer counts across different inputs. Together with the weak correlation between generated and ground-truth set sizes, this suggests that the base model does not reliably adapt output cardinality to individual questions through zero-shot prompting alone. 
+
+Observation 2: explicit structure helps, but leaves a gap. Propose–Select improves overall performance (Appendix D.1) and produces larger and more varied final answer-set sizes than Direct Generate , but its final-set size remains weakly associated with gold-set size (Figure 2b). Thus, explicitly separating proposal and selection produces more varied output sizes, but this increased variation does not translate into reliable adaptation to individual inputs. 
+
+Implication: from structured deliberation to targeted learning. These observations suggest that making proposal and selection explicit at inference time is not sufficient for reliable adaptation. This explicit structure provides a way to distinguish two sources of missing answers: failure to propose a valid candidate and failure to include it in the final set. This motivates using set-level utilities to derive separate training signals for candidate proposal and selection. 
+
+> 4Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+## 3. SODA for Set-Valued Generation 
+
+To address the limitations identified in Section 2, we propose Structured Optimization via Deliberation and Attribution (SODA), which provides finer-grained training signals for each candidate proposal and selection. 
+
+3.1. Task and Structured Generation 
+
+Given an input q and a candidate budget M, SODA uses a structured prompt to make the task’s proposal–selection structure explicit in the model’s output. As shown in Figure 3, the policy πθ (· | q)
+
+generates a response y organized as follows: 
+
+y =(︁ hthink , u1, . . . , uM
+
+⏟ ⏞
+
+> Thinking stage
+
+, hrethink , v1, . . . , vM
+
+⏟ ⏞
+
+> Rethinking stage
+
+, houtcome )︁ ,
+
+where h terms denote text spans for reasoning and reporting the outcome, uj and vj denote the proposal of candidate j and the verdict on its inclusion, respectively. Specifically, in the thinking stage, the model reasons about the input in a free-form span hthink 
+
+and proposes a candidate pool U = ( u1, . . . , uM). In the rethinking stage, it jointly considers these candidates in hrethink and produces verdicts V = ( v1, . . . , vM), where vj ∈ { keep, drop } indicates whether to include uj. The candidates marked keep form an indexed subcollection S, reported in 
+
+houtcome . The prompt fixes M, while the model determines the final-set size |S|. We treat each candidate proposal uj and each verdict vj as a separate decision unit .
+
+3.2. Utility-Based Local Credits for Decision Units Structured Response               
+
+> Δthink
+> j
+> Δrethink
+> j
+> THINKING Compare causes … A1
+> CANDIDATE 1 Pneumonia
+> CANDIDATE 2 Bronchitis
+> CANDIDATE 3 Asthma
+> RETHINKING Check evidence … A2
+> VERDICT 1 KEEP Pneumonia
+> VERDICT 2 DROP Bronchitis
+> VERDICT 3 KEEP Asthma
+> ANSWER Pneumonia; Asthma A3
+> Credit direction and magnitude
+> Negative Zero Positive
+
+Figure 3: Credit assignment in SODA. The reference answers are Pneumonia and Bron-chitis. Let Uthink (U ) and Urethink (U , V ) be task-defined utility functions that score the candidate pool and its selected subcollection, respectively. Local edits act on the candi-date pool or selected subset extracted from a response, and we compare set utilities before and after each edit and assign the difference to the corresponding decision-unit span in the original response. 
+
+Thinking-unit credit. Let U−j denote the candidate collection after removing uj. The credit measures the utility lost upon removal. A positive value rewards content that contributes beyond what the remaining collection provides: 
+
+∆think  
+
+> j
+
+= Uthink (U ) − Uthink (U−j). (1) 
+
+Rethinking-unit credit. For each verdict vj, let ̃︀ vj be the opposite verdict: keep becomes drop, and drop becomes keep. Holding U and all other rethinking units fixed, define V(j) = ( v1, . . . , ̃︀ vj, . . . , vM). Positive credit favors the observed decision over the specified alternative; negative credit identifies an improving replacement. The corresponding credit is 
+
+∆rethink  
+
+> j
+
+= Urethink (U , V ) − Urethink (U , V (j)). (2) 
+
+> 5Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Both credits are computed by directly rescoring structured objects, without regenerating downstream text, additional policy rollouts, or a learned critic. They are applied to the corresponding unit spans in the original response without group centering. 
+
+3.3. Stage-Level Credits and Policy Optimization 
+
+The remaining free-form spans receive group-relative credits. For each input q, we sample G responses from the current policy. For response g, task-defined utility scores r1, g, r2, g, and r3, g measure the overall quality of the intermediate collection, the reconsidered result, and the final output, respectively. Stage-level scores may use same or different utilities from local credits, depending on needs. Following Liu et al. (2025), we mean-center these scores within each group to derive the group-relative credits, A1, g, A2, g, and A3, g, and assign them to hthink , hrethink , and houtcome , respectively: 
+
+Ak,g = rk,g − 1/ G∑︁ Gg′ =1 rk,g′ , k ∈ { 1, 2, 3 }. (3) 
+
+Policy optimization. For response g, each token receives an advantage according to its enclosing span: free-form spans receive the corresponding group-relative credit Ak,g, while decision-unit spans receive ∆think  
+
+> g,j
+
+or ∆rethink  
+
+> g,j
+
+. Figure 3 illustrates this assignment. Following the formulation of GRPO (Shao et al., 2024), these token-level advantages weight an importance-sampling policy objective. The loss formulation and implementation details are provided in Appendix A.1. 
+
+3.4. Utilities Used in Main Experiments 
+
+While task-defined utilities can capture different objectives in set-valued generation, our experiments focus on precision and recall, two central measures of answer-set quality. We use candidate-pool recall to encourage coverage and final-set F1 to balance precision and recall. For an input q, let Y∗ 
+
+> q
+
+be its reference set and N = |Y ∗ 
+
+> q
+
+| ≥ 1. We use maximum one-to-one matching between candidate entries and reference answers: each candidate and each reference answer can participate in at most one matched pair. Matching is recomputed after each local edit. For a candidate collection A, let TP (A) denote the maximum number of such pairs with Y∗ 
+
+> q
+
+. To allow distinguishing answer-set sizes when no answer is matched, we use a smoothed F1 score with a smoothing constant 
+
+ε > 0: 
+
+Fε(A) = 2 TP (A) + ε
+
+|A| + N + ε .
+
+Thinking-unit credits. We use Uthink (U ) = TP (U )/N to measure candidate-pool recall, so positive credit rewards additional coverage rather than correctness alone. Removing candidate uj yields 
+
+∆think  
+
+> j
+
+= 1
+
+N[︀ TP (U ) − TP (U−j)]︀ . (4) 
+
+Rethinking-unit credits. We use Urethink (U , V ) = Fε(S) to evaluate the final answer set, so negative credit identifies a keep/drop decision whose flip improves answer-set quality. Let S(j) denote the selection obtained by reversing vj, removing entry j if kept and adding it if dropped: 
+
+∆rethink  
+
+> j
+
+= Fε(S) − Fε(S(j)). (5) 
+
+> 6Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Free-form span credits. We score hthink by the candidate-pool ceiling , the best answer-set Fε attainable from its candidate pool, placing candidate-pool potential and final answer quality on a common utility scale: 
+
+> C
+
+(U ) = max  
+
+> S⊆U Fε
+
+(S) = 2 TP (U ) + ε
+
+> TP
+
+(U ) + N + ε .
+
+For a consistent response, we score both hrethink and houtcome by Fε(S), measuring the quality of the final answer set. Thus, the three scores are  
+
+> r1, g
+
+= C(Ug), r2, g = r3, g = Fε(Sg). (6) 
+
+Centering these scores according to Equation 3 gives the credits A1, g, A2, g, and A3, g for the corre-sponding free-form spans. 
+
+## 4. Experimental Results 
+
+4.1. Experimental Setup Datasets. We train separate policies on four datasets: DDXPlus (Tchango et al., 2022), our primary benchmark of synthetic patient cases with symptoms, medical history, and diagnosis annotations; ProtoQA (Boratko et al., 2020) for commonsense QA; BioASQ (Krithara et al., 2023) for biomedical QA; and MIMIC-III (Johnson et al., 2016) for ICD-9 diagnosis coding from discharge summaries. All predictions are normalized before matching. DDXPlus and ProtoQA use no additional alias mappings, BioASQ uses official aliases, and MIMIC-III lists diagnosis titles associated with ICD-9 codes in the prompt. Preparation, matching, and prompt details are provided in Appendix B.1. To assess sensitivity to answer wording, we additionally conduct a semantic evaluation on ProtoQA, which has no alias table, in Appendix Table D.6. 
+
+Training. Our main experiments use Qwen3-8B with 32 questions per batch, 8 responses per question, and 15 candidates for structured generation. Full configurations are provided in Appendix B.2. We also report results with a candidate budget of 10 in Appendix Table D.5. 
+
+Baselines. We first evaluate the untrained base model under both direct and structured prompting. We compare SODA with five trained baselines (configurations are provided in Appendix B.3): • GRPO (direct) generates the final answer set directly, using outcome-only supervision. • GRPO (structured) uses the same thinking/rethinking structure and candidate budget as SODA, but retains outcome-only supervision with a shared response-level advantage. • Fixed-K (Puri et al., 2026) optimizes recall while requiring exactly K distinct answers. We train separate policies at K ∈ { 6, 9, 12 }.• GRPO-λ (Parthasarathi et al., 2025) uses eligibility traces over token log-probabilities for credit assignment, with the same response structure and candidate budget as SODA. • OAR-G (Li et al., 2026b) assigns token-level credit using outcome-sensitivity signals, with the same response structure and candidate budget as SODA. 
+
+Evaluation. We generate one response per question and evaluate the resulting set along complementary dimensions: candidate-pool recall measures proposal coverage; precision, recall, and unsmoothed F1
+
+measure final-set quality against the reference set; and mean output size and Spearman correlation ( ρ)between predicted and reference set sizes characterize cardinality adaptation. 
+
+> 7Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Table 1: Results on DDXPlus with Qwen3-8B. A dash ( −) indicates undefined metrics: pool recall for methods without candidate proposal and Spearman ρ for constant-size outputs. Throughout the tables, bold and underlined values indicate the best and second-best quality and correlation scores.         
+
+> Proposal quality Answer-set quality Set-size behavior Method Pool recall F1Precision Recall Mean
+
+|S| Spearman ρ 
+
+> Without task-specific training
+> Direct generation
+
+− 0.15041 0.28971 0.1324 3.12.99 0.064 Structured generation 0.276 0.171 0.270 0.180 5.70 0.03   
+
+> With task-specific training
+> Fixed K
+
+= 6 − 0.481 0.636 0.469 6.00 −  
+
+> Fixed K
+
+= 9 − 0.478 0.524 0.546 9.00 −  
+
+> Fixed K
+
+= 12 − 0.447 0.434 0.588 12.00 − 
+
+> GRPO (direct)
+
+− 0.576 0.760 0.492 6.01 0.87 GRPO (structured) 0.507 0.531 0.707 0.459 5.91 0.81 GRPO-λ (structured) 0.472 0.524 0.760 0.430 5.10 0.83 OAR-G (structured) 0.522 0.561 0.764 0.476 5.84 0.84 SODA 0.628 0.657 0.821 0.580 6.48 0.89 
+
+4.2. Main Results 
+
+We first compare SODA with the full baseline suite on DDXPlus, then evaluate its performance across additional datasets and base models. Each setting uses separately trained policies. 
+
+Comparison with baselines on DDXPlus. Table 1 shows that SODA achieves the highest pool recall, final-set F1, precision, and cardinality correlation among the evaluated methods. Its final-set recall is slightly below Fixed K = 12, which is constrained to return more answers per question. Notably, structured generation outperforms direct generation before training, yet GRPO (structured) underperforms GRPO (direct) after training. One possible explanation is that structured intermediate reasoning creates opportunities for candidate exploration and reconsideration, but shared outcome-level credit provides limited guidance for learning these distinct decisions. The improvement of SODA over GRPO (structured) supports the value of decision-specific credit assignment for learning to use the proposal–selection structure effectively. 
+
+Results across datasets. Table 2 reports results with Qwen3-8B on ProtoQA, BioASQ, and MIMIC-III. SODA achieves better proposal and final answer-set quality on all three datasets. Cardinality correlation also improves on ProtoQA and MIMIC-III. On BioASQ, despite lower cardinality correlation, SODA improves precision while maintaining similar recall, yielding better answer-set quality. 
+
+Results across base models. We further evaluate SODA using gpt-oss-20b and Qwen3-30B-A3B on DDXPlus (Table 3). The consistent gains over outcome-only GRPO with structured responses across all three base models support the effectiveness of fine-grained credit assignment for set-valued generation across model families and sizes. Additional comparisons with direct GRPO on MIMIC-III and Qwen3-30B-A3B are reported in Appendix D.7. 
+
+> 8Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Table 2: Results across additional datasets with Qwen3-8B. 
+
+Proposal quality Answer-set quality Set-size behavior Dataset Method Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+ProtoQA GRPO (structured) 0.445 0.312 0.347 0.309 4.11 0.090 SODA 0.493 0.332 0.388 0.313 3.74 0.112 
+
+BioASQ GRPO (structured) 0.308 0.224 0.241 0.227 2.17 0.738 
+
+SODA 0.398 0.242 0.285 0.230 1.55 0.630 MIMIC-III GRPO (structured) 0.714 0.551 0.548 0.620 4.89 0.659 SODA 0.860 0.606 0.599 0.679 5.14 0.699 
+
+Table 3: Results across additional base models on DDXPlus. 
+
+Proposal quality Answer-set quality Set-size behavior Model Method Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+gpt-oss-20b GRPO (structured) 0.321 0.286 0.552 0.228 3.01 0.297 SODA 0.552 0.407 0.419 0.490 10.22 0.307 
+
+Qwen3-30B-A3B GRPO (structured) 0.250 0.193 0.575 0.139 1.54 0.094 SODA 0.567 0.500 0.622 0.480 6.35 0.589 
+
+Table 4: Ablation of local credits on DDXPlus with Qwen3-8B. A checkmark ( ✓) indicates that local credits are enabled. The gray row marks SODA. 
+
+Local credit Proposal quality Answer-set quality Set-size behavior Thinking Rethinking Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+− − 0.595 0.570 0.698 0.518 6.79 0.852 
+
+− ✓ 0.633 0.614 0.754 0.559 6.98 0.860 
+
+✓ − 0.621 0.636 0.800 0.557 6.40 0.890 
+
+✓ ✓ 0.628 0.657 0.821 0.580 6.48 0.887 
+
+4.3. Ablation Studies 
+
+We examine the contributions of local credit assignment on DDXPlus with Qwen3-8B by independently enabling or disabling local credits for the thinking and rethinking units (Table 4). When disabled, each unit receives its corresponding stage’s group-relative credit; free-form span credits remain unchanged. Detailed span-level credit assignments are provided in Appendix Table A.1. Both thinking- and rethinking-unit credits individually improve answer-set quality. Combining them yields the highest F1, precision, and recall, supporting their complementary contributions. Although using only rethinking-unit credits achieves slightly higher candidate-pool recall, it does not translate into better final answers. The full method achieves higher final-answer quality despite 
+
+> 9
+
+Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution 100 200 300 400 500 600                  
+
+> Training step
+> 40% 60% 80% 100%
+> Questions (%)
+> (a) Nonzero credit
+> SODA GRPO (direct) GRPO (structured)
+> 100 200 300 400 500 600
+> Training step
+> 0% 25% 50% 75% 100%
+> Questions (%)
+> 8.2% 14.8% 16.8% 20.7% 25.4%
+> (b) SODA: reward ties
+> Unequal rewards Tied rewards, nonzero credit 510 15 20 30
+> Candidate budget M
+> 0.3 0.4 0.5 0.6
+> F1
+> (c) Answer-set quality
+> SODA GRPO (structured) 510 15 20 30
+> Candidate budget M
+> 0.3 0.5 0.7 0.9
+> Precision / recall
+> (d) Precision and recall
+> SODA GRPO (structured) Precision Recall
+> Credit availability Test-time candidate budget
+
+Figure 4: Diagnostic analyses on DDXPlus. (a) Fraction of questions with at least one nonzero token credit. (b) Decomposition of active questions for SODA. (c,d) Performance under varying test-time candidate budgets; models are trained with M = 15 and evaluated without retraining. slightly lower pool recall, suggesting more effective selection from the available candidates. Additional comparisons of centering strategies are reported in Appendix Table D.2. Appendix D.3 further compares the proposed two-stage structure with other reasoning structures. 
+
+4.4. Diagnostic Analyses Credit availability under outcome ties. We resample responses from each method’s checkpoints on a held-out set and compute token credits under its corresponding credit rule. Sampling details are provided in Appendix B.4. As shown in Figure 4, as training progresses, credit availability decreases for baselines but remains high for SODA. When all responses to a question receive the same outcome reward, group centering yields zero outcome-based advantages, thus providing no training signals. By evaluating local changes in set utility, SODA can still assign nonzero local credits. It can also assign opposite credit signs within a response, distinguishing beneficial from detrimental decisions. These results show that SODA provides more persistent and differentiated training signals when outcome-level feedback no longer distinguishes sampled responses. 
+
+Robustness to candidate budgets. At inference time, we vary the candidate budget without retraining models. SODA outperforms the baseline at every tested budget (Figure 4). Apart from the smallest budget, final-set F1 remains largely stable: larger pools increase recall while reducing precision. This stability indicates that the learned proposal and selection behavior remains effective beyond the training budget. We additionally test sensitivity to training-time budget with M = 10 and observe stable performance. Detailed results are provided in Appendix Table D.4 and D.5. 
+
+## 5. Conclusion 
+
+We introduce SODA, a GRPO variant for set-valued generation that assigns distinct training signals to candidate proposals and selection decisions. Task-defined utilities measure how each local edit changes candidate-pool or final-set quality, enabling attribution through rescoring without additional policy rollouts or a learned critic. Using pool recall and final-set F1, our experiments show improved answer-set quality across QA and clinical diagnosis tasks, with analyses of coverage, precision, and input-dependent output cardinality. 
+
+10 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution 
+
+Our empirical evaluation focuses on reference-based precision and recall. The utility-based formu-lation permits exploration of other set-level objectives, including diversity or coverage subject to a cost budget, when these properties can be verified on edited collections. Such objectives require further evaluation, and the theoretical properties established here apply to the specified matching and scoring assumptions. All training signals remain derived from collection quality; they do not independently verify the correctness of the free-form reasoning. A further direction is preference-conditioned training, enabling a model to adjust the precision–recall tradeoff to user requirements at inference time. 
+
+## References 
+
+Nadia Alshahwan, Jubin Chheda, Anastasia Finogenova, Beliz Gokkaya, Mark Harman, Inna Harper, Alexandru Marginean, Shubho Sengupta, and Eddy Wang. Automated unit test improvement using large language models at meta. In Companion Proceedings of the 32nd ACM International Conference on the Foundations of Software Engineering , FSE 2024, page 185–196, New York, NY, USA, 2024. Association for Computing Machinery. ISBN 9798400706585. doi: 10.1145/3663529.3663839. URL https://doi.org/10.1145/3663529.3663839 .Maciej Besta, Nils Blach, Ales Kubicek, Robert Gerstenberger, Michał Podstawski, Lukas Gianinazzi, Joanna Gajda, Tomasz Lehmann, Hubert Niewiadomski, Piotr Nyczyk, and Torsten Hoefler. Graph of thoughts: solving elaborate problems with large language models. In Proceedings of the Thirty-Eighth AAAI Conference on Artificial Intelligence and Thirty-Sixth Conference on Innovative Applications of Artificial Intelligence and Fourteenth Symposium on Educational Advances in Artificial Intelligence ,AAAI’24/IAAI’24/EAAI’24. AAAI Press, 2024. ISBN 978-1-57735-887-9. doi: 10.1609/aaai.v38i16. 29720. URL https://doi.org/10.1609/aaai.v38i16.29720 .Michael Boratko, Xiang Lorraine Li, Tim O’Gorman, Rajarshi Das, Dan Le, and Andrew McCallum. ProtoQA: A question answering dataset for prototypical common-sense reasoning. In Bonnie Webber, Trevor Cohn, Yulan He, and Yang Liu, editors, Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing (EMNLP) , pages 1122–1136, Online, November 2020. Association for Computational Linguistics. doi: 10.18653/v1/2020.emnlp-main.85. URL https://aclanthology. org/2020.emnlp-main.85/ .Jie Cheng, Gang Xiong, Ruixi Qiao, Lijun Li, Chao Guo, Junle Wang, Yisheng Lv, and Fei-Yue Wang. Stop summation: Min-form credit assignment is all process reward model needs for reasoning. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https: //openreview.net/forum?id=3Sxby0hH1q .Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for LLM agent training. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https://openreview.net/forum?id=QXEhBMNrCW .Yiran Guo, Lijie Xu, Jie Liu, Dan Ye, and Shuang Qiu. Segment policy optimization: Effective segment-level credit assignment in RL for large language models. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https://openreview.net/forum?id=9osvTOYbT4 .Yuhang He, Haodong Wu, Siyi Liu, Hongyu Ge, Hange Zhou, Keyi Wu, Zhuo Zheng, Qihong Lin, Zixin Zhong, and Yongqi Zhang. Where hindsight credit can reside: A signed-capacity view of token updates in RLVR, 2026. URL https://arxiv.org/abs/2604.11056 .
+
+> 11 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Anqi Hu, Zhiyuan Wang, Zijun Jia, and Bo Fu. MiRD: Reliable set-valued prediction for open-ended question answering via miscoverage risk decomposition, 2026. URL https://arxiv.org/abs/2605. 27091 .Yuxiang Ji, Ziyu Ma, Yong Wang, Guanhua Chen, Xiangxiang Chu, and Liaoni Wu. Tree search for LLM agent reinforcement learning. In The Fourteenth International Conference on Learning Representations ,2026. URL https://openreview.net/forum?id=ZpQwAFhU13 .Xitai Jiang, Zihan Tang, Wenze Lin, Yang Yue, Shenzhi Wang, and Gao Huang. From reasoning chains to verifiable subproblems: Curriculum reinforcement learning enables credit assignment for LLM reasoning, 2026. URL https://arxiv.org/abs/2605.22074 .Hongbo Jin, Rongpeng Zhu, Zhongjing Du, Xu Jiang, Jingqi Tian, Qiaoman Zhang, and Jiayu Ding. DGPO: Distribution guided policy optimization for fine grained credit assignment, 2026. URL 
+
+https://arxiv.org/abs/2605.03327 .Alistair EW Johnson, Tom J Pollard, Lu Shen, Li-wei H Lehman, Mengling Feng, Mohammad Ghassemi, Benjamin Moody, Peter Szolovits, Leo Anthony Celi, and Roger G Mark. MIMIC-III, a freely accessible critical care database. Scientific data , 3(1):160035, 2016. Amirhossein Kazemnejad, Milad Aghajohari, Eva Portelance, Alessandro Sordoni, Siva Reddy, Aaron Courville, and Nicolas Le Roux. VinePPO: Refining credit assignment in RL training of LLMs. In Forty-second International Conference on Machine Learning , 2025. URL https://openreview.net/ forum?id=Myx2kJFzAn .Anastasia Krithara, Anastasios Nentidis, Konstantinos Bougiatiotis, and Georgios Paliouras. BioASQ-QA: A manually curated corpus for biomedical question answering. Scientific data , 10(1):170, 2023. Aviral Kumar, Vincent Zhuang, Rishabh Agarwal, Yi Su, John D Co-Reyes, Avi Singh, Kate Baumli, Shariq Iqbal, Colton Bishop, Rebecca Roelofs, Lei M Zhang, Kay McKinney, Disha Shrivastava, Cosmin Paduraru, George Tucker, Doina Precup, Feryal Behbahani, and Aleksandra Faust. Training language models to self-correct via reinforcement learning. In The Thirteenth International Conference on Learning Representations , 2025. URL https://openreview.net/forum?id=CjwERcAU7w .Shufan Li, Konstantinos Kallidromitis, Akash Gokul, Yuta Kyuragi, and Aditya Grover. Guidance contrastive token credit assignment for discrete policy optimization, 2026a. URL https://arxiv. org/abs/2605.29198 .Ziheng Li, Liu Kang, Feng Xiao, Luxi Xing, Qingyi Si, Zhuoran Li, Weikang Gong, Deqing Yang, Yanghua Xiao, and Hongcheng Guo. Outcome-grounded advantage reshaping for fine-grained credit assignment in mathematical reasoning. In Maria Liakata, Viviane P. Moreira, Jiajun Zhang, and David Jurgens, editors, Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 24681–24693, San Diego, California, United States, July 2026b. Association for Computational Linguistics. ISBN 979-8-89176-390-6. doi: 10.18653/v1/2026. acl-long.1132. URL https://aclanthology.org/2026.acl-long.1132/ .Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi, Tianyu Pang, Chao Du, Wee Sun Lee, and Min Lin. Understanding R1-Zero-like training: A critical perspective. In Second Conference on Language Modeling , 2025. URL https://openreview.net/forum?id=5PAF7PAY2Y .
+
+> 12 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Ruotian Ma, Peisong Wang, Cheng Liu, Xingyan Liu, Jiaqi Chen, Bang Zhang, Xin Zhou, Nan Du, and Jia Li. S 2R: Teaching LLMs to self-verify and self-correct via reinforcement learning. In Wanxiang Che, Joyce Nabende, Ekaterina Shutova, and Mohammad Taher Pilehvar, editors, Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 22632– 22654, Vienna, Austria, July 2025. Association for Computational Linguistics. ISBN 979-8-89176-251-0. doi: 10.18653/v1/2025.acl-long.1104. URL https://aclanthology.org/2025.acl-long.1104/ .Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha Dziri, Shrimai Prabhumoye, Yiming Yang, Shashank Gupta, Bodhisattwa Prasad Majumder, Katherine Hermann, Sean Welleck, Amir Yazdanbakhsh, and Peter Clark. Self-Refine: Iterative refinement with self-feedback. In Thirty-seventh Conference on Neural Information Processing Systems ,2023. URL https://openreview.net/forum?id=S37hOerQLB .James Mullenbach, Sarah Wiegreffe, Jon Duke, Jimeng Sun, and Jacob Eisenstein. Explainable predic-tion of medical codes from clinical text. In Marilyn Walker, Heng Ji, and Amanda Stent, editors, 
+
+Proceedings of the 2018 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long Papers) , pages 1101–1111, New Orleans, Louisiana, June 2018. Association for Computational Linguistics. doi: 10.18653/v1/N18-1100. URL 
+
+https://aclanthology.org/N18-1100/ .Prasanna Parthasarathi, Mathieu Reymond, Boxing Chen, Yufei Cui, and Sarath Chandar. GRPO-
+
+λ: Credit assignment improves LLM reasoning, 2025. URL https://openreview.net/forum?id= iRWqcnBlLQ .Isha Puri, Mehul Damani, Idan Shenfeld, Marzyeh Ghassemi, Jacob Andreas, and Yoon Kim. Reaching beyond the mode: RL for distributional reasoning in language models, 2026. URL https://arxiv. org/abs/2603.24844 .Ankur Samanta, Akshayaa Magesh, Ayush Jain, Youliang Yu, Daniel Jiang, Kavosh Asadi, Kaveh Hassani, Paul Sajda, Jalaj Bhandari, and Yonathan Efroni. Credit assignment with resets in language model reasoning, 2026. URL https://arxiv.org/abs/2605.25507 .Yingyu Shan, Yuhang Guo, Zihao Cheng, Zeming Liu, Xiangrong Zhu, Xinyi Wang, Jiashu Yao, Wei Lin, Hongru Wang, and Heyan Huang. Learning from own solutions: Self-conditioned credit assignment for reinforcement learning with verifiable rewards, 2026. URL https://arxiv.org/abs/2606.18810 .Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits of mathematical reasoning in open language models, 2024. URL https://arxiv.org/abs/2402.03300 .Maohao Shen, Guangtao Zeng, Zhenting Qi, Zhang-Wei Hong, Zhenfang Chen, Wei Lu, Gregory W. Wornell, Subhro Das, David Daniel Cox, and Chuang Gan. Satori: Reinforcement learning with chain-of-action-thought enhances LLM reasoning via autoregressive search. In Forty-second International Conference on Machine Learning , 2025. URL https://openreview.net/forum?id=j4FXxMiDjL .Yuepeng Sheng, Yuwei Huang, Shuman Liu, Anxiang Zeng, and Haibo Zhang. ESPO: Entropy importance sampling policy optimization, 2026. URL https://arxiv.org/abs/2512.00499 .
+
+> 13 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Qiming Shi, Zhaolu Kang, Yunfan Zhou, Di Weng, and Yingcai Wu. SPADER: Step-wise peer advantage with diversity-aware exploration rewards for multi-answer question answering, 2026. URL https: //arxiv.org/abs/2606.00593 .Weiwei Sun, Lingyong Yan, Xinyu Ma, Shuaiqiang Wang, Pengjie Ren, Zhumin Chen, Dawei Yin, and Zhaochun Ren. Is ChatGPT good at search? investigating large language models as re-ranking agents. In Houda Bouamor, Juan Pino, and Kalika Bali, editors, Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , pages 14918–14937, Singapore, December 2023. Association for Computational Linguistics. doi: 10.18653/v1/2023.emnlp-main.923. URL 
+
+https://aclanthology.org/2023.emnlp-main.923/ .Arsène Fansi Tchango, Rishab Goel, Zhi Wen, Julien Martel, and Joumana Ghosn. DDXPlus: a new dataset for automatic medical diagnosis. In Proceedings of the 36th International Conference on Neural Information Processing Systems , NIPS ’22, Red Hook, NY, USA, 2022. Curran Associates Inc. ISBN 9781713871088. Jingyi Wang, Lei Zhu, Tengjin Weng, Song-Li Wu, Haochen Tan, Jierun Chen, Chaofan Tao, Haoli Bai, Lu Hou, Lifeng Shang, and Xiao-Ping Zhang. GRPO-VPS: Enhancing group relative policy optimization with verifiable process supervision for effective reasoning. In ICLR 2026 Workshop on Logical Reasoning of Large Language Models , 2026a. URL https://openreview.net/forum?id= Ise1xvtUF6 .Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui. Math-Shepherd: Verify and reinforce LLMs step-by-step without human annotations. In Lun-Wei Ku, Andre Martins, and Vivek Srikumar, editors, Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 9426–9439, Bangkok, Thailand, August 2024. Association for Computational Linguistics. doi: 10.18653/v1/2024.acl-long.510. URL 
+
+https://aclanthology.org/2024.acl-long.510/ .Xiangwei Wang, Wei Wang, Ken Chen, Nanduni Nimalsiri, and Saman Halgamuge. Discovering process-outcome credit in multi-step LLM reasoning, 2026b. URL https://arxiv.org/abs/2602. 01034 .Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Brian Ichter, Fei Xia, Ed H. Chi, Quoc V. Le, and Denny Zhou. Chain-of-thought prompting elicits reasoning in large language models. In 
+
+Proceedings of the 36th International Conference on Neural Information Processing Systems , NIPS ’22, Red Hook, NY, USA, 2022. Curran Associates Inc. ISBN 9781713871088. Guofu Xie, Yunsheng Shi, Hongtao Tian, Ting Yao, and Xiao Zhang. CAPO: Towards enhancing LLM reasoning through generative credit assignment, 2025. URL https://arxiv.org/abs/2508.02298 .Shunyu Yao, Dian Yu, Jeffrey Zhao, Izhak Shafran, Thomas L. Griffiths, Yuan Cao, and Karthik Narasimhan. Tree of thoughts: deliberate problem solving with large language models. In Proceedings of the 37th International Conference on Neural Information Processing Systems , NIPS ’23, Red Hook, NY, USA, 2023. Curran Associates Inc. Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong Liu, Juncai Liu, Lingjun Liu, Xin Liu, Haibin Lin, Zhiqi Lin, Bole Ma, Guangming Sheng, Yuxuan Tong, Chi Zhang, Mofan Zhang, Ru Zhang, Wang Zhang, Hang Zhu, Jinhua Zhu, 
+
+> 14 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Jiaze Chen, Jiangjie Chen, Chengyi Wang, Hongli Yu, Yuxuan Song, Xiangpeng Wei, Hao Zhou, Jingjing Liu, Wei-Ying Ma, Ya-Qin Zhang, Lin Yan, Yonghui Wu, and Mingxuan Wang. DAPO: An open-source LLM reinforcement learning system at scale. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https://openreview.net/forum?id=2a36EMSSTp .Fengji Zhang, Xinyao Niu, Chengyang Ying, Guancheng Lin, Zhongkai Hao, Zhou Fan, Chengen Huang, Jacky Keung, Bei Chen, and Junyang Lin. A 2Search: Ambiguity-aware question answering with reinforcement learning. In The Fourteenth International Conference on Learning Representations ,2026a. URL https://openreview.net/forum?id=3CPzUWIoNf .Wentao Zhang, Haoyu Zhang, Xinke Jiang, Yuxuan Cheng, Yuhan Pan, Miao Li, Zhipeng Qiao, Tao Feng, Zhen Tao, and Dengji Zhao. Fishing out free riders: Shapley-based reward attribution for parallel reasoning via reinforcement learning, 2026b. URL https://arxiv.org/abs/2607.18979 .Denny Zhou, Nathanael Schärli, Le Hou, Jason Wei, Nathan Scales, Xuezhi Wang, Dale Schuur-mans, Claire Cui, Olivier Bousquet, Quoc V Le, and Ed H. Chi. Least-to-most prompting enables complex reasoning in large language models. In The Eleventh International Conference on Learning Representations , 2023. URL https://openreview.net/forum?id=WZH7099tgfM .
+
+> 15 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+## Appendix 
+
+The appendix first collects the details needed to reproduce our experiments. Appendix A specifies span-level credits, policy optimization, and ablation settings. Appendix B describes dataset preparation, training configurations, baseline implementations, evaluation protocols, and computational resources. Appendix C provides full prompts and response formats. Finally, Appendix D presents additional prompting results, uncertainty estimates, ablations, and test-time candidate-budget analysis. 
+
+## A. Method Implementation Details 
+
+This section specifies the span-level credits and policy update used with Section 3, followed by the credit assignments in the ablation settings. Experimental settings and baseline implementations appear in Appendix B; full prompts appear in Appendix C. 
+
+A.1. Span-Level Credits and Policy Optimization 
+
+We use the experimental utility definitions in Section 3.4. The structured scoring object consists of the indexed candidates U = ( u1, . . . , uM) and their decisions V = ( v1, . . . , vM). Thinking-unit credit removes one candidate index; rethinking-unit credit reverses the corresponding keep/drop decision while holding the other decisions fixed. Edits change the scoring object, and credits are assigned to spans in the original response. 
+
+Reported-set scoring. We compute rethinking and outcome credits from the generated FINAL SET ,even when it disagrees with keep/drop verdicts. Appendix D.6 compares reported and verdict-reconstructed sets and the corresponding differences in evaluation. For each input q, we sample G responses from πold . For response g, each token receives a credit αg,t
+
+according to its enclosing span: 
+
+αg,t =
+
+⎧⎪⎪⎪⎪⎪⎪⎨⎪⎪⎪⎪⎪⎪⎩
+
+A1, g, if t belongs to a free-form thinking span, 
+
+∆think  
+
+> g,j
+
+, if t belongs to thinking unit j,
+
+A2, g, if t belongs to a free-form rethinking span, 
+
+∆rethink  
+
+> g,j
+
+, if t belongs to rethinking unit j,
+
+A3, g, if t belongs to the outcome span. (7) We minimize the importance-sampling loss 
+
+Lq(θ) = −
+
+> G
+
+∑︁ 
+
+> g=1
+> Tg
+
+∑︁ 
+
+> t=1
+
+πθ (yg,t | q, yg,<t)
+
+πold (yg,t | q, yg,<t) αg,t, (8) where Tg is the response length, πθ is the current policy, and πold is the sampling policy. We train with an importance-sampling policy objective, without ratio clipping or additional advantage standardization. Each rollout batch receives one optimizer update. As shown in Equation 8, the loss sums token-level contributions across each question’s responses without normalization by response length. 
+
+> 16 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+A.2. Credit Assignment in Ablation Settings 
+
+Table A.1 specifies the signal assigned to each span. For response g, define 
+
+A1, g = C(Ug) − 1
+
+G
+
+> G
+
+∑︁  
+
+> g′=1
+
+C(Ug′ ), (9) 
+
+AG2, g = AG 
+
+> 3, g
+
+= Fε(Sg) − 1
+
+G
+
+> G
+
+∑︁  
+
+> g′=1
+
+Fε(Sg′ ), (10) 
+
+AB2, g = AB 
+
+> 3, g
+
+= Fε(Sg) − 1
+
+|B (g)|∑︁ g′ ∈B (g)
+
+Fε(Sg′ ). (11) Here B(g) is the lower or upper half of the question’s sampled group, ranked by candidate-pool ceiling; ties use stable sort position. With G = 8, each bucket contains four responses. The T H I N K I N G 
+
+stage always uses full-group centering. Only the rethinking stage and outcome signals change between Group and Bucket; A3, g = A2, g under either strategy. Local credits are the raw utility differences in Equations 4 and 5, without centering. No group-standard-deviation normalization is applied. Each response’s free-form spans receive A1, g, A2, g, and A3, g in the thinking, rethinking, and outcome stages, respectively. Enabling a local credit replaces the corresponding unit span’s stage-level credit; it does not add another term. Disabling it leaves the stage-level credit in place, rather than zeroing the span. Table A.1: Span-level credit assignment in the local-credit ablations. Checkmarks enable local credits for the corresponding unit tokens; otherwise, those tokens retain their stage-level credit. The gray row is SODA. Local credits refer to unit j of response g, with g suppressed. 
+
+Local credit Thinking spans Rethinking spans Outcome Centering Think Rethink Free-form Unit uj Free-form Unit vj
+
+Group – – A1, g A1, g AG2, g AG2, g AG2, g
+
+Group – ✓ A1, g A1, g AG2, g ∆rethink  
+
+> j
+
+AG2, g
+
+Group ✓ – A1, g ∆think  
+
+> j
+
+AG2, g AG2, g AG2, g
+
+Group ✓ ✓ A1, g ∆think  
+
+> j
+
+AG2, g ∆rethink  
+
+> j
+
+AG2, g
+
+Bucket – – A1, g A1, g AB2, g AB2, g AB2, g
+
+Bucket – ✓ A1, g A1, g AB2, g ∆rethink  
+
+> j
+
+AB2, g
+
+Bucket ✓ – A1, g ∆think  
+
+> j
+
+AB2, g AB2, g AB2, g
+
+Bucket ✓ ✓ A1, g ∆think  
+
+> j
+
+AB2, g ∆rethink  
+
+> j
+
+AB2, g
+
+## B. Experimental Setup 
+
+B.1. Dataset Preparation 
+
+For each dataset, we train separate policies on its training split and evaluate them on its held-out split. We describe input and reference construction and dataset-specific matching rules here. Full prompt 
+
+> 17 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+templates are provided in Appendices C.1 and C.2. 
+
+B.1.1. DDXPlus 
+
+We use DDXPlus from the aai530-group6/ddxplus Hugging Face repository. After independently shuffling the source training and test splits with seed 42, we retain 25,000 training cases and 5,000 held-out cases. The main experiments use the first 19,200 training cases without replacement for 600 training steps, in the same order for all methods. 
+
+Input and gold-set construction. We convert each case’s structured evidence into a natural-language clinical profile containing age, sex, symptoms, and antecedents. The reference answer set is formed from the pathology entries in DIFFERENTIAL_DIAGNOSIS . The resulting gold-set sizes have mean 9.21 and range 1–32 in training, and mean 9.28 and range 1–31 in the held-out set. 
+
+Answer matching. Following the exact-match evaluation setting of Puri et al. (2026), we normalize answers by lowercasing text, removing ASCII punctuation and the articles a, an , and the , and col-lapsing whitespace. Both training rewards and DDXPlus evaluation use normalized exact matching against reference diagnosis labels. Predictions are matched to reference diagnoses one-to-one, so each reference diagnosis contributes at most one true positive, while unmatched predictions remain in the precision denominator. 
+
+B.1.2. ProtoQA 
+
+ProtoQA (Boratko et al., 2020) contains commonsense questions with multiple plausible answers. 
+
+Input and gold-set construction. We use the source training and validation splits, retaining 8,782 training questions and 980 validation questions for evaluation. 
+
+Answer matching. Training and evaluation use normalized exact matching: we lowercase text, remove ASCII punctuation and the articles a, an , and the , and collapse whitespace. Matching is one-to-one, so each slot contributes at most one true positive. We use no external alias dictionary, substring matching, or semantic similarity scorer. 
+
+B.1.3. BioASQ 
+
+BioASQ (Krithara et al., 2023) contains biomedical questions with expert-provided reference answers. 
+
+Input and gold-set construction. We use the official data splits, retaining 4,893 training questions and 400 evaluation questions of both the factoid and list types. 
+
+Answer matching. Training and evaluation use normalized exact matching against the accepted answer expressions supplied by the dataset: we lowercase text, remove ASCII punctuation and the articles a, an , and the , and collapse whitespace. A prediction is correct if it matches an accepted expression of a reference answer after normalization. Each reference answer can be matched only once, so listing multiple expressions of the same answer does not increase recall. 
+
+> 18 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+B.1.4. MIMIC-III 
+
+We construct a diagnosis-coding task from MIMIC-III (Johnson et al., 2016), using hospital discharge summaries as inputs and ICD-9 diagnoses as targets. The prompt provides a menu of 50 diagnosis labels. 
+
+Input and gold-set construction. We use discharge summaries and diagnosis codes from MIMIC-III v1.4. We select the 50 most frequent diagnosis codes across all admissions with discharge summaries before splitting the data. Each admission’s reference answer set contains the official titles of its selected diagnosis codes. Following Mullenbach et al. (2018), we use hospital admissions as examples. We construct a patient-level split using seed 42, yielding 44,348 training and 5,006 evaluation admissions. 
+
+Answer matching. Outputs are the ICD-9 LONG_TITLE strings verbatim (e.g. "Unspecified essential hypertension" ). The menu shown to the model (below) is these 50 titles listed in a fixed order (sorted alphabetically), identical across every example. 
+
+B.2. Training Configuration 
+
+The retained Tinker v4 configurations for the reported model families support the common settings in Table B.1. The models are Qwen/Qwen3-8B , Qwen/Qwen3-30B-A3B , and openai/gpt-oss-20b . The Qwen runs specify qwen3_disable_thinking ; gpt-oss uses gpt_oss_low_reasoning . LoRA is created with rank 32 through Tinker. In all experiments, the training data are shuffled with seed 42 and used without replacement. Training is limited to 600 steps and stops sooner if the available data are exhausted. Sampling sets the generation limit and renderer stop sequences; temperature, top-p, and top-k
+
+otherwise use SDK defaults. Training combines task instructions and the question in one user message. Table B.1: Training configuration for the experiments. 
+
+Parameter Value Base model Qwen3-8B Questions per batch 32 Responses per question ( G) 8Candidate budget ( M) 15 Random seed 42 Smoothing parameter ( ε) 1Credit coefficients 1Updates per rollout batch 1Loss API importance_sampling 
+
+Fine-tuning method LoRA, rank 32 Learning rate 2 × 10 −5
+
+Optimizer and parameters Adam ( β1=0.9, β2=0.95, ϵ=10 −8)Learning-rate schedule Constant Input truncation MIMIC-III note only: 8,000 tokens Maximum generation length 12,288 tokens Training sampling temperature 1.0 Other sampling parameters top-p = 1.0; top-k unrestricted 
+
+> 19 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+B.3. Baseline Implementations Shared configuration. All baselines use Qwen3-8B with rank-32 LoRA, a learning rate of 2 × 10 −5,
+
+G = 8 sampled responses per question, and a batch size of B = 32 questions. Each rollout batch receives one optimizer update. Methods using the shared structured prompt adopt a candidate budget of M = 15. Evaluation uses the fixed 5,000-case DDXPlus panel, greedy decoding, a 2,048-token generation limit, and an 8,192-token context limit. 
+
+GRPO (direct). GRPO (direct) uses the direct-generation prompt and smoothed final-set F1 as the scalar reward. The group-centered credit AG2, g is broadcast to all response tokens. 
+
+GRPO (structured). GRPO (structured) uses the same T H I N K I N G /R E T H I N K I N G structure as SODA. The scalar reward is smoothed final-set F1, and the group-centered credit AG2, g is broadcast to all response tokens. This baseline isolates the effect of structured deliberation from that of fine-grained credit assignment. 
+
+Fixed-K (Puri et al., 2026). Fixed-K instructs the model to generate exactly K answers and uses recall as the scalar reward. Responses receive zero reward if the parsed answer count differs from K or if normalized answers contain duplicates. The budgets K ∈ { 6, 9, 12 } were fixed before evaluation. 
+
+OAR-G (Li et al., 2026b). OAR-G uses the answer content of the last FINAL SET: line as the outcome span. Following the hyperparameter configuration in the original paper, Gaussian perturbations of pre-answer response embeddings produce a clean-versus-perturbed outcome-distribution KL signal, with noise standard deviation 0.01. Gradient × Input attribution scores undergo log transformation and min–max normalization, followed by bi-level reshaping with threshold 0.4 and boost factor 2. The resulting weights are normalized to mean one over attributed tokens, while answer and end tokens retain the scalar advantage. Responses without a detectable answer span fall back to uniform credit. 
+
+GRPO-λ (Parthasarathi et al., 2025). We implement the algorithm following the default hyperparameter configuration: λ = 0.99, γ = 1, clipping width 0.2, reference-KL coefficient 0.04, a negative-advantage floor of −0.1, and a gradient-norm cap of 1. We use the shared structured prompt and group-mean-centered smoothed final-set F1 as the advantage. 
+
+B.4. Evaluation Protocol Generation protocol. We generate one response per question using greedy decoding. It applies the tokenizer chat template to a system instruction and a user question, with model-specific thinking/rea-soning options. Models are loaded in bfloat16 with a LoRA adapter. Generation and context limits are 2,048 and 8,192 tokens, respectively. The checkpoint diagnostics in Figure 4 instead use a fixed 256-question test subset shuffled with seed 42, G = 8, temperature 1, top-p = 1, and generation/context caps of 2,048/8,192 tokens. They preserve each method’s training prompt layout and disable model thinking. 
+
+Parsing and answer matching. The parser extracts the last FINAL SET line. Candidate and verdict indices use their last parsed occurrence. Equivalent but textually different answers can remain and count as unmatched predictions after one-to-one gold-slot matching. DDXPlus training and evaluation use normalized exact matching against the reference labels. For datasets whose references provide multiple accepted forms per gold slot, a prediction may match any of those forms. 
+
+Metric aggregation. Precision, recall, and F1 are computed per question and macro-averaged. Pool 
+
+> 20 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+recall is averaged over all evaluation questions. ρ is computed across questions from final-set size and gold-slot count, using average ranks for ties. 
+
+## C. Prompts and Response Formats 
+
+C.1. Response Formats 
+
+Dataset-specific task instructions (Appendix C.2) are combined with the response-format instructions below: the dataset part supplies the case/question text (and, for MIMIC-III, the label menu), and the instructions below specify how the model must structure its answer. 
+
+Direct generation . The GRPO (direct) baseline generates the final answer set without intermediate structure. 
+
+You are given a problem whose answer is a SET of one or more distinct answers. Think step by step about which answers are correct. Some questions have a single correct answer, others have many --decide how many apply. End with the last line exactly in this format: FINAL SET: first answer; second answer The FINAL SET line must contain ONLY the answers, separated by semicolons, with no explanation and no numbering. Include every answer you judge correct and nothing else. Write everything as plain text. Do not use JSON, tool calls, or code blocks. [dataset-specific input] 
+
+Structured prompt . SODA and all the structured baselines use the same candidate–selection format described in full in Section 3.1: THINKING , CANDIDATE , RETHINKING , VERDICT , and FINAL SET .
+
+You are given a problem whose answer is a SET of one or more distinct answers. Write your response in exactly this structure: Step 1 -- Think step by step about which answers are plausible, considering different interpretations and lines of evidence. Then list exactly 15 candidate answers, one per line, RANKED from most likely to least likely, in exactly this format: CANDIDATE 1: most likely answer CANDIDATE 2: next most likely answer CANDIDATE 3: ... Give all 15 even if you are unsure about the later ones -- this is a shortlist to choose from, not your answer. Each candidate 
+
+> 21 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+must be a short answer phrase (a few words), not a sentence or explanation. Candidates must be genuinely different answers, not paraphrases, restatements, or qualified variants of each other. Step 2 -- Write a line saying only RETHINKING: and below it re-examine each candidate on its own merits. Then output one verdict line per candidate, in this format: VERDICT 1: keep VERDICT 2: drop VERDICT 3: ... Write keep only if you judge that candidate genuinely correct; otherwise write drop. Work through them one at a time, deciding each on its own merits. How many you keep is entirely your decision -- some questions have a single correct answer, others have many. End with the last line exactly in this format: FINAL SET: first kept answer; second kept answer The FINAL SET line must list exactly the candidates you marked keep, separated by semicolons, with no explanation and no numbering. Write everything as plain text. Do not use JSON, tool calls, or code blocks. [dataset-specific input] 
+
+Fixed-K. The Fixed-K baseline (Appendix B.3) requests exactly K distinct answers, with K ∈ { 6, 9, 12 }
+
+substituted for {K} in the prompt below. 
+
+You are given a problem whose answer is a SET of one or more distinct answers. Think step by step about which answers are correct. End with the last line exactly in this format: FINAL SET: first answer; second answer The FINAL SET line must contain ONLY the answers, separated by semicolons, with no explanation and no numbering. Give exactly {K} distinct answers you judge correct -- no more, no fewer, and no repeats or rephrasings of the same answer. Write everything as plain text. Do not use JSON, tool calls, or code blocks. [dataset-specific input] 
+
+> 22 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+C.2. Dataset-Specific Inputs 
+
+The following task inputs are combined with the response instructions above. Dataset construction and reference answers are described in Appendix B.1. 
+
+DDXPlus. The model receives the clinical case in the following format. The pathology vocabulary is not included in the prompt. 
+
+Age: <age> Sex: <sex> Symptoms: - <finding question>: <value> - ... Antecedents: - <finding question>: <value> - ... 
+
+ProtoQA. The [dataset-specific input] placeholder in Appendix C.1 is filled with ProtoQA’s stripped normalized-question field, e.g. "At the beach, name something that might protect you from the sun." 
+
+BioASQ. The [dataset-specific input] placeholder in Appendix C.1 is filled with the BioASQ ques-tion text verbatim, e.g. "Which gene therapies are under investigation for Duchenne muscular dystrophy?" 
+
+MIMIC-III. The full 50-title menu is the 50 most frequent ICD-9 LONG_TITLE strings selected from the full eligible corpus as described above; we do not reproduce all 50 here for space but they are fully determined by that selection rule and are released with the code. 
+
+Possible diagnoses (choose only from this list; use the exact wording given): - <diagnosis title 1> - <diagnosis title 2> - ... - <diagnosis title 50> The following is a hospital discharge summary for one inpatient admission. Based on it, identify which of the diagnoses above apply to this admission. [discharge summary] 
+
+C.3. Motivating-Study Prompts 
+
+We evaluate Qwen3-8B without task-specific training under three prompting settings. The exact prompts are reproduced below, with placeholders indicating where each clinical case is inserted. Results and generation and parsing settings appear in Appendix D.1. 
+
+> 23 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Direct Generate. The model generates an answer set directly, as a single user turn (system and case are not separated). The reported count is the number of answers in the parsed FINAL SET line. 
+
+You are given a problem whose answer is a SET of one or more distinct answers. Think step by step about which answers are correct. Some questions have a single correct answer, others have many --decide how many apply. End with the last line exactly in this format: FINAL SET: first answer; second answer The FINAL SET line must contain ONLY the answers, separated by semicolons, with no explanation and no numbering. Include every answer you judge correct and nothing else. Write everything as plain text. Do not use JSON, tool calls, or code blocks. [clinical case] 
+
+Count. The model estimates the number of diagnoses without naming them, as a single user turn. The reported count is the first integer parsed from the response. 
+
+You will be shown a patient case (demographics and symptoms). Based on it, estimate how many DISTINCT diagnoses a clinician would consider plausible as part of the differential for this case. Answer with ONLY a single integer on its own, nothing else --no explanation, no range, no words. Case: [clinical case] Number of plausible diagnoses: 
+
+Propose–Select. The untrained model uses the candidate–selection prompt in Appendix C.1, with 
+
+M = 15, and returns the candidates marked keep. The reported count is the parsed final-set size. 
+
+## D. Additional Results and Analyses 
+
+D.1. Additional Prompting Results 
+
+Table D.1 supplements the three settings in Section 2. Propose–Select improves recall and F1 over Direct Generate with slightly lower precision, while final-set cardinality correlation remains weak. Count prediction has a higher correlation, but its predictions concentrate on a few values. Full prompts appear in Appendix C.3. All settings use Qwen3-8B without additional training, with greedy decoding and non-thinking 
+
+> 24 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+mode. Figure 2(a,b), Table D.1, and the two untrained generation rows in Table 1 exclude empty or unparseable outputs, retaining 4,686 cases for Direct Generate and all 5,000 for Propose–Select . The reported generation metrics are therefore conditional on a nonempty parsed output; the retained samples differ between methods. Table D.1: Supplementary prompting results, excluding empty or unparseable generation outputs. |S|
+
+is the mean final-set size for Direct Generate and Propose–Select , and the mean stated estimate for Count .
+
+ρ is its correlation with gold-set size.  
+
+> Setting
+
+|S| ρ Precision Recall F1             
+
+> Direct Generate 3.19 0.06 0.289 0.132 0.150
+> Propose–Select 5.70 0.03 0.270 0.180 0.171
+> Count 9.67 0.31
+
+− − −
+
+D.2. Additional Ablation Results 
+
+Table D.2 supplements the ablation study in the main paper by checking the effect of centering strategy: for each configuration, we compare Group and Bucket centering for R E T H I N K I N G and outcome credits. Group subtracts the mean final-set utility over all responses to the same question. Bucket ranks responses by candidate-pool ceiling F1 as a proxy for overall quality, divides them into lower and upper halves, and subtracts the mean final-set utility within each half. T H I N K I N G scores always use full-group centering; local credits remain uncentered and unstandardized. With local credits enabled, bucket centering provides no additional benefit over group centering. One possible explanation is that fine-grained credits already evaluate structured decisions in context, leaving bucket centering to affect only the free-form rethinking and outcome spans. Its benefit may therefore be limited, while splitting the group reduces the number of responses used to estimate each baseline. These results support group centering for SODA. 
+
+D.3. Sensitivity to Reasoning Structure 
+
+To assess sensitivity to the predefined reasoning structure, we evaluate two variants on DDXPlus with Qwen3-8B: immediate verification , which verifies each candidate immediately after generating it, and no separate reflection , which generates the complete candidate pool and then issues keep/drop verdicts without a separate reflection passage. Both variants retain fine-grained credits, with the prompt and credit-to-span mapping adapted to their output structure. They use the main configuration’s candidate budget ( M = 15) and training configuration. Table D.3 shows that the proposed two-stage structure achieves the highest final-set F1 among the compared checkpoints. Pool recall differs by only 1.15 percentage points, while larger differences emerge in final-set selection. In particular, the no-reflection variant selects a smaller set on average and has lower final-set recall and F1, despite similar candidate-pool coverage. These observations are consistent with our motivation for separating proposal from reflection: candidates must be evaluated jointly because their contributions depend on overlapping coverage, redundancy, and the precision–recall tradeoff. Generating the complete pool before reflection allows selection decisions to account for these interactions. Omitting reflection retains credit on individual 
+
+> 25 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Table D.2: Ablation of local credits and centering strategies on DDXPlus with Qwen3-8B. A checkmark (✓) indicates that local credits are enabled; otherwise, those tokens retain the group-relative credit. Free-form span utilities remain unchanged. The gray row marks the SODA setting used in the main experiments. Bold and underlined values indicate the best and second-best quality and correlation scores across configurations, respectively. 
+
+Local credit Proposal quality Answer-set quality Set-size behavior Centering Thinking Rethinking Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+Group 0.595 0.570 0.698 0.518 6.79 0.852 
+
+✓ 0.633 0.614 0.754 0.559 6.98 0.860 
+
+✓ 0.621 0.636 0.800 0.557 6.40 0.890 
+
+✓ ✓ 0.628 0.657 0.821 0.580 6.48 0.887 Bucket 0.610 0.584 0.682 0.549 7.56 0.854 
+
+✓ 0.597 0.604 0.764 0.533 6.45 0.868 
+
+✓ 0.621 0.637 0.780 0.568 6.54 0.893 
+
+✓ ✓ 0.603 0.639 0.813 0.560 6.25 0.874 
+
+Table D.3: Reasoning-structure comparison on DDXPlus with Qwen3-8B. All structures request M = 15 candidates. 
+
+Proposal quality Answer-set quality Set-size behavior Method Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+Proposed two-stage structure 0.628 0.657 0.821 0.580 6.48 0.89 
+
+Immediate verification 0.626 0.618 0.790 0.542 6.07 0.84 No separate reflection 0.616 0.526 0.788 0.435 4.83 0.70 
+
+verdicts but removes the explicit reasoning passage in which the model can reconsider candidate interactions before making those decisions. 
+
+D.4. Sensitivity to Candidate Count Test-time candidate budgets. Table D.4 reports answer-set quality and set-size behavior as the test-time candidate budget varies for the fixed trained policies. We uniformly sample 1,000 questions without replacement from the held-out set. Empty or unparseable outputs remain in the evaluation. The sweep holds the trained policies fixed and varies only the requested candidate budget within its local evaluation pipeline. 
+
+Sensitivity to training-time candidate counts. To investigate sensitivity to the predefined training candidate count, we additionally train SODA with Mtrain = 10 on DDXPlus using Qwen3-8B. We evaluate the resulting model at Mtest ∈ { 5, 10, 15, 20, 30 } using same evaluation configuration. As shown in Table D.5, final-set F1 stays within 0.580–0.589 for inference budgets from 10 to 30, whereas the smallest budget limits pool recall and yields lower F1. Increasing the budget beyond 10 
+
+> 26 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Table D.4: Performance under different test-time candidate budgets on a fixed random subset of 1,000 DDXPlus test questions (seed 42). All methods and budgets use the same subset. Policies trained with 
+
+M = 15 are evaluated without further training. 
+
+Answer-set quality Set-size behavior 
+
+Mtest Method F1 Precision Recall Mean |S| Spearman ρ
+
+5 GRPO (structured) 0.428 0.782 0.325 3.14 0.676 SODA 0.512 0.903 0.390 3.15 0.728 
+
+10 GRPO (structured) 0.500 0.732 0.413 5.04 0.774 SODA 0.631 0.850 0.533 5.44 0.858 
+
+15 GRPO (structured) 0.511 0.709 0.435 5.68 0.786 SODA 0.647 0.818 0.569 6.37 0.878 
+
+20 GRPO (structured) 0.507 0.687 0.439 5.98 0.789 SODA 0.648 0.797 0.582 6.77 0.872 
+
+30 GRPO (structured) 0.504 0.680 0.441 6.17 0.771 SODA 0.640 0.769 0.585 7.04 0.875 
+
+Table D.5: Candidate-budget sensitivity of SODA trained with Mtrain = 10 on DDXPlus with Qwen3-8B. 
+
+Proposal quality Answer-set quality Set-size behavior 
+
+Mtest Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+5 0.450 0.499 0.841 0.388 3.45 0.72 10 0.553 0.584 0.781 0.497 5.46 0.86 15 0.569 0.589 0.756 0.513 5.99 0.86 
+
+20 0.570 0.587 0.740 0.520 6.23 0.85 30 0.569 0.580 0.731 0.516 6.28 0.84 
+
+primarily trades precision for recall, with little change in F1. Within this sweep, precise inference-time tuning is unnecessary once the candidate budget is sufficient. Although this model performs below the original Mtrain = 15 setting, its F1 of 0.584 using only 10 candidates at inference remains numerically higher than all baselines in Table 1. These results show that SODA’s performance advantage is also observed with a smaller training candidate count. 
+
+D.5. Robustness to Semantic Evaluation 
+
+To assess whether the observed gains depend on canonical answer wording, we conduct an inde-pendent semantic evaluation on ProtoQA, which admits open-ended answers and for which our original evaluation uses normalized exact matching without an external alias dictionary. We re-score predictions from the untrained model, GRPO (structured), and SODA. We use DeepSeek-v4-pro as an external judge. The judge receives the question, predicted answers, and supplied reference answers. It 
+
+> 27 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+is instructed to accept synonyms and equivalent paraphrases. Table D.6: Exact and semantic matching on ProtoQA.           
+
+> Method Exact-match F1Semantic-match F1
+> Untrained model 19.73 34.90 GRPO (structured) 31.20 44.38 SODA 33.16 47.42
+
+While semantic matching increases F1 for all three models, the observed gains of SODA persist when semantically equivalent answers receive credit and are not solely due to canonical-string matching. 
+
+D.6. Final-Set Consistency 
+
+Because LLMs generate responses autoregressively without explicitly enforcing consistency across output spans, the model’s keep/drop verdicts can disagree with its reported FINAL SET . We audit outputs from the final Qwen3-8B checkpoints of SODA and GRPO (structured) on DDXPlus. For each response, we reconstruct the selected set from the candidates and their keep/drop verdicts. Table D.7: Final-set consistency audit on DDXPlus. All entries are percentages.            
+
+> Method Set disagreement Reported-set F1Reconstructed-set F1
+> SODA 2.95 64.46 64.60 GRPO (structured) 1.35 50.88 50.82
+
+In this audit, fewer than 3% of outputs from either method exhibit set disagreement or malformation (Table D.7). Reconstruction changes F1 by at most 0.14 percentage points and preserves SODA’s advantage. For outputs with valid candidate/verdict mappings, inconsistencies can be detected by a low-cost deterministic check and resolved by reconstructing the final set from the verdicts, without additional model generation. 
+
+D.7. Direct GRPO Comparisons Beyond the Main Setting 
+
+We extend the direct-GRPO comparison to MIMIC-III with Qwen3-8B and DDXPlus with Qwen3-30B-A3B, covering an additional task and backbone. Table D.8 reports final-set quality and set-size behavior. SODA achieves higher final-set F1 in both comparisons. The larger difference on Qwen3-30B-A3B is accompanied by higher recall and a stronger association between predicted and reference set sizes. 
+
+## E. Illustrative Reasoning Structure 
+
+We use a MIMIC-III output for the structural illustration. The original wording and indices are pre-served, with [...] marking omissions. The explanatory paragraphs are free-form spans; the individual 
+
+> 28 Learning Set-Valued Generation for Language Models through Structured Deliberation and Attribution
+
+Table D.8: Additional direct-GRPO comparisons. Pool recall is not applicable to direct GRPO, which does not generate a separate candidate pool. 
+
+Proposal quality Answer-set quality Set-size behavior Method Pool recall F1 Precision Recall Mean |S| Spearman ρ
+
+MIMIC-III, Qwen3-8B 
+
+GRPO (direct) − 0.593 0.581 0.673 5.40 0.706 SODA 0.860 0.606 0.599 0.679 5.14 0.699 
+
+DDXPlus, Qwen3-30B-A3B 
+
+GRPO (direct) − 0.216 0.490 0.166 2.46 0.061 SODA 0.567 0.500 0.622 0.480 6.35 0.589 
+
+CANDIDATE and VERDICT lines are the units used for local attribution. A candidate’s supporting analysis can involve several observations, while its local edit changes only the structured scoring object. 
+
+THINKING: The clinical presentation involves a 73-year-old woman with a history of atrial fibrillation on anticoagulation, a prior myocardial bridge stent with bleeding, and a recent pericardial effusion with tamponade. The key findings include a large pericardial effusion, tamponade physiology, and the presence of a clot in the pericardial space. [...] CANDIDATE 1: Pericardial effusion CANDIDATE 2: Pleural effusion CANDIDATE 3: Atrial fibrillation CANDIDATE 4: Acute kidney failure, unspecified [...] RETHINKING: [...] The patient has a history of atrial fibrillation, supported by the EKG findings. [...] Hyperkalemia and hyponatremia are not clearly supported by the lab values, and there is no direct evidence of acute respiratory failure or acute kidney failure. [...] VERDICT 1: keep VERDICT 2: keep VERDICT 3: keep VERDICT 4: drop [...] FINAL SET: Pericardial effusion;Pleural effusion;Atrial fibrillation
