@@ -1,0 +1,1704 @@
+INTERLEAVING AND PROCESS-SUPERVISING
+LOGICAL REASONING WITH VERIFIABLE REASONING
+STRUCTURE
+Zhening Li, Renfei Dang, Shujian Huang†
+National Key Laboratory for Novel Software Technology, Nanjing University
+{zheningli,dangrf}@smail.nju.edu.cn, huangsj@nju.edu.cn
+ABSTRACT
+Large language models have demonstrated strong reasoning capabilities through
+Reinforcement Learning with Verifiable Rewards (RLVR). However, RLVR typi-
+cally uses outcome correctness as a binary reward and lacks a strict check on the
+logical validity of intermediate steps, which matters more in logical reasoning. In
+this paper, we propose VERST (VErifiable Reasoning Structure Training), a train-
+ing framework that obtains a process supervision signal from a symbolic solver’s
+formal verification. The framework introduces VERS, a verifiable reasoning struc-
+ture of atomic facts and explicit inferences, which can be easily translated into
+SMT-LIB format and verified by a symbolic solver. Based on this, our two-stage
+training applies: In Reasoning Structure Learning stage, the model is trained to
+generate VERS at each step by supervised fine-tuning. In the Process-supervised
+RLVR stage, reinforcement learning is performed with a reward computed from
+the formal verification results of the VERS. On five logical reasoning benchmarks,
+VERST improves Qwen3-4B-Instruct-2507 from 75.2% to 86.5%, outperforming
+Qwen3-235B-A22B (84.2%) and becoming competitive with DeepSeek-V4-Pro-
+0813 (86.8%) and GPT-5.6-sol (87.8%). Further analysis shows that it improves
+reasoning quality and brings the impact to other reasoning domains. Our code is
+available at https://github.com/NJUNLP/VERST.
+1
+INTRODUCTION
+Reasoning is a core capability of large language models (LLMs), which typically generate a step-by-
+step chain-of-thought to solve reasoning questions (Wei et al., 2022; Kojima et al., 2022). In logical
+reasoning, the model must carry out a multi-step argument, yet its answer is only a truth value
+or a short label, which can be correct by coincidence (Turpin et al., 2023; Lanham et al., 2023).
+The validity of the argument is therefore what logical reasoning has to establish. Recent work
+trains LLMs with outcome-based reinforcement learning and reports substantial gains on reasoning
+tasks (Shao et al., 2024; DeepSeek-AI et al., 2025). But outcome supervision does not consider the
+validity of the argument, leading to ineffectiveness in improving logical reasoning tasks. Process
+supervision, such as process reward models (PRMs), may bridge this gap by scoring intermediate
+steps (Lightman et al., 2024; Wang et al., 2024; Kamoi et al., 2026). However, PRMs may score
+a step by shallow heuristic signals rather than by its logical validity, so it cannot reliably judge the
+logical validity of a step (Dontsov et al., 2026). Figure 1 shows one such trace, which both the
+outcome reward and the process reward accept as correct.
+Formal tools can reliably judge whether an argument is logically valid, which is what we refer to as
+formal verification. However, there is a practical obstacle to using them for training, since such a
+tool only accepts input in a specific format, while the reasoning of the model is unstructured natural
+language, so a translator is needed to translate the reasoning into that format. Approaches that use
+an LLM as the translator are already fairly stable on translating individual atomic facts (Olausson
+et al., 2023; Pan et al., 2023), but translating a reasoning step also requires recovering its reasoning
+structure, and the latter remains challenging (Cabral et al., 2026).
+† Corresponding author.
+1
+arXiv:2612.10679v1  [cs.AI]  7 Dec 2026
+
+
+Figure 1: An example from MultilogiEval whose final answer is correct while a middle step is not,
+highlighted in red. Outcome reward accepts the response and a process reward model scores it
+highly, while the formal verification marks the step invalid.
+In this paper, we propose VERST (VErifiable Reasoning Structure Training), a framework that
+addresses these obstacles by introducing the VErifiable Reasoning Structure (VERS), a step-wise
+structure which organizes each reasoning step into atomic facts and explicit inferences. Based on
+VERS, it is simpler for a translator to translate the natural-language reasoning into SMT-LIB (Bar-
+rett et al., 2017), a standard input format for SMT solvers, without first recovering the reasoning
+structure. VERST has two stages: (1) Reasoning Structure Learning: training the model to gener-
+ate a VERS for each natural-language reasoning step; (2) Process-supervised RLVR: training the
+model to improve its reasoning with GRPO (Shao et al., 2024), using a reward that combines the
+outcome reward with a process reward computed from the formal verification of the VERS.
+For experiments, we train Qwen3-4B-Instruct-2507 with VERST, and evaluate it on logical reason-
+ing benchmarks. The resulting 4B model outperforms Qwen3-235B-A22B (Yang et al., 2025), and
+is competitive with DeepSeek-V4-Pro-0813 (DeepSeek-AI, 2026) and GPT-5.6-sol (OpenAI, 2026)
+in average accuracy. It also outperforms models trained with LogicReward (Xu et al., 2026) and with
+FoVer (Kamoi et al., 2026). Compared with outcome-only GRPO on the same backbone, VERST
+improves the reasoning quality, not only the final answer.
+In summary, our main contributions are as follows:
+• Designing VERS, a verifiable reasoning structure that is easier to translate into the SMT-
+LIB format for formal verification than unstructured natural language.
+• Proposing VERST, a two-stage training method based on VERS that obtains a step-level
+process supervision signal from formal verification and uses it in RLVR.
+• Training a 4B model that outperforms a model from the same family roughly 50 times its
+size and surpasses existing training methods.
+• Conducting empirical analyses of each component of VERST and demonstrate its general-
+ization to unseen datasets and its effect on other reasoning domains.
+2
+RELATED WORK
+2.1
+IMPROVING LOGICAL REASONING WITH SYSTEMATIC PROCEDURES
+Some works improve logical reasoning by making the model follow a systematic procedure with ex-
+plicit stages rather than generating a free-form chain. SymbCoT (Xu et al., 2024) prompts the model
+to follow a fixed pipeline of translation, planning, solving, and verification. Chain of Logic (Ser-
+vantez et al., 2024) forms a decompose-solve-recompose tree. LAMBADA (Kazemi et al., 2023)
+organizes inference as a backward chain from the goal to the facts. Aristotle (Xu et al., 2025) guides
+the model to decompose and search like a symbolic solver. These methods can make the reasoning
+more systematic, but they are mostly based on prompting or architectural design and are not training
+methods.
+2
+
+
+2.2
+IMPROVING LOGICAL REASONING WITH FORMAL TOOLS
+Formal tools, such as theorem provers and solvers, perform inference with rigid logical rules, and
+have therefore been widely used in logical reasoning research.
+They can be used at test time: Logic-LM (Pan et al., 2023) and LINC (Olausson et al., 2023)
+translate natural-language premises into first-order formulas and call a theorem prover to carry out
+the deduction. However, this does not improve the model’s own logical reasoning capability.
+They can also be used during training to synthesize supervision data. Logic-Thinker (Wen et al.,
+2025) turns solver executions into concise chains for supervised fine-tuning(SFT). FoVer (Kamoi
+et al., 2026) uses Z3 and Isabelle to label formal reasoning steps and then trains a PRM to score
+informal traces. VeriCoT (Feng et al., 2026) and LogicReward (Xu et al., 2026) formalize uncon-
+strained natural language steps, check them with a formal verifier, and use the results to construct
+SFT and DPO data for offline training. Compared to these offline methods, our framework enables
+step-wise formal verification for each on-policy rollout.
+3
+METHOD
+In this section, we introduce the VERST framework. We first detail the design of the verifiable
+reasoning structure, and then introduce our two-stage training framework.
+3.1
+THE VERIFIABLE REASONING STRUCTURE (VERS)
+3.1.1
+DEFINITION
+The structured reasoning trace r is defined to be a sequence of T steps and a final answer a:
+r = ((n1, s1), . . . , (nT , sT ), a)
+where ni is the natural-language reasoning of step i, and si is the VERS of that step; a is the final
+answer.
+Even within a single reasoning step, natural-language reasoning may mix several facts with the
+inferences among them, which makes the step hard to translate without first recovering its structure.
+In comparison, VERS records the reasoning structure explicitly in two kinds of lines:
+• a fact line (id : φ): binds an identifier id to one atomic fact φ;
+• an inference line (id1, . . . , idk ⇒idt): claims the entailment of the target fact idt from
+the set of source facts S = {id1, . . . , idk}.
+With these lines, the facts and inferences of the reasoning are presented clearly. Figure 2 shows the
+VERS of one step together with its verification, which we detail next. Further details of the VERS
+design are given in Appendix A.
+Figure 2: Formal verification of a VERS example from MultilogiEval. Each reasoning step consists
+of a natural-language statement ni and its structured representation si. The first step shows how n1
+is represented as premises P1, P2 and an intermediate conclusion M1 in s1. These are translated into
+corresponding SMT-LIB assertions, and Z3 checks whether the premises support the conclusion.
+3
+
+
+3.1.2
+TRANSLATION AND VERIFICATION
+The VERS is then translated into the SMT-LIB format for formal verification. For each fact line, the
+atomic fact is usually a first-order statement that the translator maps to a single SMT-LIB assertion.
+Less often, it is a natural-language statement about the problem or about the reasoning itself, which
+is more common in responses whose answer is Unknown. Such a statement cannot be expressed in
+SMT-LIB, so the translator outputs the placeholder UNFORM for it and inferences that cite it skip
+the verification. For the second case, Appendix A.4 illustrates it in detail with a complete Unknown
+example. Empirically, a 4B model trained on a small set of translations from facts to SMT-LIB
+assertions distilled from a stronger teacher, performs reasonably well. The translation prompt is
+given in Appendix F.4.
+For each inference line that cites no UNFORM fact, verification proceeds in two steps. The SMT
+solver, Z3 (de Moura & Bjørner, 2008), first asks whether S is satisfiable. If it is not, the premises
+contradict each other, and the step is judged invalid. Otherwise, Z3 checks whether S ∪{¬idt} is
+satisfiable: unsatisfiable means that S entails idt and the inference is valid, while satisfiable gives a
+case in which S holds and idt does not, so the inference is invalid.
+3.1.3
+VERS REWARD
+To encourage more valid inferences, the reward for a given step is intuitively related to the ratio of
+valid inferences in the current step. However, there are two situations that need special attention,
+and we add a check for each.
+Consistency Check
+Since the verification is performed on si rather than on ni, the verification
+signal may be distorted when the two do not present exactly the same reasoning. Over RL training
+this can be amplified, so the quality of ni cannot be expected to rise together with the reward. Thus,
+we employ an off-the-shelf LLM to judge, for every non-empty step, whether si is consistent with
+ni, following the prompt in Appendix F.3, and a step is verified and rewarded only if the two are
+consistent.
+Active Inference Check
+A reasoning step may contain logically valid inferences that do not con-
+tribute to the final answer, and rewarding them does not necessarily lead to a better logical reasoning.
+Thus, we track from the fact of answer a and mark the inferences and facts that support it as active.
+Inferences and facts that support active facts are marked as active recursively, while the rest are
+marked as dead. The positive reward is thus restricted to active inferences that help to reach the
+answer.
+Both checks are critical for preventing reward hacking during RL. Formally, let Ei be the inferences
+declared in step i, and let Eok
+i
+⊆Ei be the inferences that are active and logically valid. The process
+reward of step i is defined as:
+RVERS(si, ni) =
+
+
+
+0
+if si is empty, or inconsistent with ni,
+|Eok
+i |
+|Ei|
+otherwise.
+(1)
+3.2
+VERS TRAINING (VERST)
+Asking the model to generate VERS while reasoning is non-trivial. We design a two-stage training
+procedure, which first builds on structure learning and then uses the formal verification results as a
+process supervision signal to improve logical reasoning (Figure 3).
+3.2.1
+REASONING STRUCTURE LEARNING
+Even with a detailed prompt, a base instruction model does not generate VERS reliably. On-policy
+sampling would therefore almost never yield rollouts with VERS that can be verified. Thus, we first
+train the model to generate the above structured reasoning traces.
+The idea is to rewrite the base model’s own reasoning into VERS instead of distilling the structured
+reasoning traces from other models, so the task in this stage is much simpler: only learning the
+VERS, without changing its own reasoning.
+4
+
+
+Figure 3: The two stages of VERST. Reasoning Structure Learning trains the model to generate
+reasoning traces with VERS. Process-supervised RLVR computes the reward from the formal veri-
+fication results on VERS and updates the policy with GRPO.
+We sample step-by-step chain-of-thoughts (CoT) from the base model. To obtain VERS that are
+reliable enough to serve as supervised targets, we use an LLM with strong language understanding
+as the annotator. Following the prompt in Appendix F.2, we pass the whole CoT, with the index of
+each step, to the annotator in one call, and it returns one VERS block per index. Each block records
+only the facts and inferences that already occur in that step’s reasoning, and is empty when the step
+contains no fact-to-fact inference.
+These VERS blocks are then merged back onto the original CoT to construct structured reasoning
+traces. Each VERS is written inside a <structure> tag after each step, and the answer is written
+inside a <answer> tag after the last step. Performing supervised fine-tuning on these structured
+reasoning traces teaches the model to generate the reasoning with VERS and yields the starting
+policy for reinforcement learning. Appendix A.2 shows one structured reasoning trace.
+3.2.2
+PROCESS-SUPERVISED RLVR
+In this stage, we focus on enhancing the model’s reasoning with the guidance of the verifiable
+reward. To keep the training process on track, it is critical that the model follows the previously
+defined format. We also consider the outcome reward so that a valid inference leading to an incorrect
+answer will not be encouraged.
+For a structured reasoning trace r, its reward considers the following conditions.
+Format Validity.
+Each si in r must follow the VERS format defined in Section 3.1.1, otherwise
+the reasoning structure cannot be extracted, and the verification cannot run. If any si fails to follow
+the format, r receives a negative reward of -1.
+Outcome Reward.
+The final answer must be correct; otherwise the reward is 0.
+Final Reward.
+The final reward for the whole reasoning trace is the combination of the process
+reward, format validity and the outcome reward.
+R(r) =
+
+
+
+−1
+if format validity fails,
+0
+if answer of r is incorrect,
+1 + αRproc(r)
+otherwise.
+(2)
+where Rproc(r) =
+1
+T
+PT
+i=1 RVERS(si, ni); and α > 0 is a fixed weight. The policy initialized
+from Section 3.2.1 is trained with the above reward with GRPO, where the process reward on VERS
+encourages the policy to produce logically valid inferences.
+5
+
+
+Model
+QMFOL
+FOLIO
+MultiLogiEval
+ProofWriter
+ProverQA
+Avg.
+Backbone model
+Qwen3-4B-Instruct-2507
+57.0
+77.6
+76.2
+89.2
+75.8
+75.2
+Our method
+VERST
+78.5∗
+83.3
+91.2
+95.3
+84.2
+86.5
+Other methods
+LogicReward (Xu et al., 2026)
+68.3
+81.4
+82.7
+91.7
+79.0
+80.6
+FoVer (Kamoi et al., 2026)
+74.9
+85.3
+82.5
+95.1
+83.2
+84.2
+Outcome RL
+72.1
+82.8
+84.8
+93.6
+84.2
+83.5
+Same-family models
+Qwen3-8B
+68.8
+81.7
+80.1
+94.8
+84.4
+82.0
+Qwen3-14B
+74.3
+84.2
+75.3
+94.0
+81.8
+81.9
+Qwen3-235B-A22B
+79.7
+82.8
+81.3
+93.3
+83.7
+84.2
+Online models
+DeepSeek-V4-Flash-0731
+86.7
+82.4
+78.0
+95.3
+81.7
+84.8
+DeepSeek-V4-Pro-0813
+90.3
+84.3
+80.7
+96.0
+82.7
+86.8
+GPT-5.6-sol
+94.0
+77.0
+85.7
+99.0
+83.3
+87.8
+Table 1: Exact-match accuracy on five logical reasoning benchmarks.
+4
+EXPERIMENTS
+4.1
+EXPERIMENTAL SETUP
+Datasets.
+Experiments use five logical reasoning datasets: QMFOL (Zheng et al., 2026), FO-
+LIO (Han et al., 2024), MultiLogiEval (Patel et al., 2024), ProofWriter (Tafjord et al., 2021), and
+ProverQA (Qi et al., 2025). Training and test sets are randomly and uniformly sampled from them,
+with 5,003 and 1,304 examples in total. Details of the datasets and of the sampling are given in
+Appendix B.
+Baselines.
+Baselines include existing models and other training methods. The existing models
+are Qwen3-8B, Qwen3-14B, Qwen3-235B-A22B (Yang et al., 2025), DeepSeek-V4-Flash-0731,
+DeepSeek-V4-Pro-0813 (DeepSeek-AI, 2026), and GPT-5.6-sol (OpenAI, 2026). They are released
+models used for inference under a standard chain-of-thought prompt. The other training methods
+are LogicReward (Xu et al., 2026), FoVer (Kamoi et al., 2026), and Outcome RL. LogicReward
+and FoVer are existing work; Outcome RL follows a standard outcome-based RL implementation.
+All three are trained on the same backbone and the same training set as VERST. More details of
+baselines are given in Appendix C.
+Implementation and evaluation.
+We use Qwen3-4B-Instruct-2507 (Yang et al., 2025) as the
+backbone model. For each question in the training set, we sample four responses, and then use
+DeepSeek-V4-Flash-0731 (DeepSeek-AI, 2026) as the annotator to obtain reasoning traces with
+VERS. The Reasoning Structure Learning stage then applies full-parameter SFT with LLaMA-
+Factory (Zheng et al., 2024), while the Process-supervised RLVR stage employs GRPO via the
+veRL framework (Sheng et al., 2025). Both the translator and the consistency judge, used by the re-
+ward computation pipeline, are built on the Qwen3-4B-Instruct-2507. The translator, which we refer
+to as Translator-4B, is trained with LoRA (Hu et al., 2022) on translations distilled from DeepSeek-
+V4-Flash-0731. The consistency judge is an off-the-shelf model guided only by a judgment prompt.
+We set the weight α in Equation 2 to 0.5. At test time, the final answer is extracted and scored
+by exact match. For reasoning models, reasoning mode is enabled at the default reasoning effort.
+Further implementation and evaluation settings are given in Appendix D.
+4.2
+MAIN RESULTS
+Table 1 reports exact-match accuracy on the five test sets. The results show the following main
+points.
+6
+
+
+The 4B model trained with VERST matches much larger models. VERST improves the average
+accuracy of Qwen3-4B-Instruct-2507 by 11.3 points. It outperforms Qwen3-235B-A22B by 2.3
+points and DeepSeek-V4-Flash-0731 by 1.7 points. The gain is most impressive on MultiLogiEval,
+where the 4B model is even better than DeepSeek-V4-Pro-0813 and GPT-5.6-sol. On the other hand,
+although the improvement on QMFOL (marked ∗) is also quite strong (+21.5), it still falls behind
+on-line models. We notice that among the five benchmarks, QMFOL has the most premises and
+the deepest nesting, so a correct structure is harder to emit, and the process reward scored on that
+structure provides less reliable supervision. Compared to stronger models such as DeepSeek-V4-
+Pro-0813 and GPT-5.6-sol, the 4B backbone remains weaker on these harder items. The gap may
+be limited by the capacity of the base model.
+VERST outperforms existing training methods under the same setting. VERST achieves the
+highest average accuracy among LogicReward, FoVer, and Outcome RL under the same backbone
+and training data. This indicates that process supervision from a symbolic solver provides a strong
+learning signal grounded in the strictness of formal verification. Meanwhile, the on-policy training
+yields sustained performance gains throughout optimization.
+5
+ANALYSIS
+5.1
+VERS IMPROVES FORMALIZATION SUCCESS RATE
+The proportion of steps that can be formalized determines how much verification signal the solver
+can provide. VERS facilitates formalization by organizing each reasoning step into atomic facts
+and explicit inferences. We therefore compare this proportion on direct formalization of natural
+language and on formalization based on VERS.
+To measure this, we randomly sample 100 pairs of natural language step and its corresponding
+VERS structure, and formalize the two separately using DeepSeek-V4-Pro-0813 as the translator.
+The formalization success rate is the proportion of steps translated into valid SMT-LIB format,
+which means the solver can verify them. As shown in Figure 4, with DeepSeek-V4-Pro-0813,
+formalization based on VERS reaches 97.0%, against 82.0% for direct formalization of natural
+language. The translator no longer has to extract the facts and inferences from the text, and can
+therefore formalize the step more often. We further replace the translator with Translator-4B, which
+is trained with LoRA on translations distilled from DeepSeek-V4-Flash-0731 and is actually applied
+in VERST. It still reaches 93.0% on the VERS structures, while direct formalization of the natural
+language falls to 17.0%. This fully shows the advantage of the VERS design for formalization.
+5.2
+IMPACT OF THE TWO-STAGE TRAINING IN VERST
+To evaluate the contribution of each stage, we record format validity (the proportion of responses
+whose VERS follows the format of Section 3.1.1) and answer accuracy after every stage.
+As shown in Figure 5, Reasoning Structure Learning (VERST-SFT) raises format validity substan-
+tially while accuracy is almost unchanged. This shows that the SFT cold start is necessary for
+teaching the model to emit VERS, since without this initialization the Base almost never emits a
+valid VERS and formal verification cannot run. Process-supervised RLVR (VERST-RL), in turn,
+raises accuracy substantially and further improves format validity, indicating that formal verification
+provides an effective process signal for policy optimization.
+5.3
+VERST IMPROVES REASONING QUALITY
+Outcome-based RLVR rewards correct final answers, but this signal alone does not fully reflect
+reasoning quality. We therefore compare the reasoning quality of VERST, Base, and Outcome RL
+along four dimensions: Validity, Faithfulness, Completeness, and Conciseness.
+We randomly sample 100 items from the five test sets, each answered correctly by all three models.
+For a fair comparison of natural-language reasoning, we remove the structure blocks from VERST’s
+outputs and use the full outputs of Base and Outcome RL. DeepSeek-V4-Pro-0813 evaluates each
+response along the four dimensions using a fixed 1–5 rubric. Appendix E provides the rubric.
+7
+
+
+Figure 4: Formalization success rate of the nat-
+ural language and the VERS, with DeepSeek-
+V4-Pro-0813 and Translator-4B.
+Figure 5: Format validity and accuracy for the
+base model and after each stage of training.
+Model
+Reasoning quality
+Avg.
+Validity
+Faithfulness
+Completeness
+Conciseness
+Base
+4.26
+3.74
+4.68
+2.76
+3.86
+Outcome RL
+4.04
+3.90
+4.51
+2.57
+3.76
+VERST
+4.45
+4.02
+4.73
+3.13
+4.08
+Table 2: Reasoning quality scores on 100 correct responses.
+As shown in Table 2, Outcome RL has lower average reasoning quality than Base, whereas VERST
+outperforms both baselines on all four dimensions. These results demonstrate that VERST’s process
+supervision signal, based on strict formal verification, effectively improves the model’s reasoning
+quality.
+5.4
+CONSISTENCY CHECK AND ACTIVE INFERENCE CHECK PREVENT REWARD HACKING
+To study the role of each check in the VERS Reward, we ablate the two checks separately, train each
+variant under identical settings, and score the model’s reasoning after every epoch with the rubric
+and judge of Section 5.3.
+Consistency Check makes training improve the reasoning. As shown in Figure 6, without Con-
+sistency Check, reasoning quality does not rise together with the reward. This is because the reward
+is computed on the VERS the model itself generates, so the model can learn to generate one that dif-
+fers from the reasoning but is more likely to pass verification, earning a higher reward even though
+the reasoning does not improve. Consistency Check runs before verification and ensures that the
+VERS agrees with the reasoning, so that the verification result reflects the reasoning quality.
+Active Inference Check keeps valid but irrelevant inferences from steering training. As shown
+in Figure 6, without Active Inference Check, the reward keeps rising while reasoning quality rises
+and then falls, ending below the VERS Reward. We further find that the later decline in reasoning
+quality comes mainly from an excess of redundant inferences, indicating that the model has learned
+to generate more valid but irrelevant inferences to obtain a higher reward. Active Inference Check
+makes the reward reachable only through the inferences that contribute to the answer, so model has
+to improve them.
+With both checks, neither an inconsistent VERS nor an irrelevant inference can earn reward, so
+the model can obtain a high reward only by improving the reasoning itself, which is what prevents
+reward hacking.
+8
+
+
+Figure 6: Training reward and independent reasoning quality over six epochs, comparing VERS
+Reward with two independent ablations.
+5.5
+GENERALIZABILITY OF VERST
+To assess whether VERST generalizes to unseen tasks, we evaluate on three out-of-distribution
+benchmarks: LogiQA (Liu et al., 2020), SAT-Bench (Wei et al., 2025), and MATH500 (Hendrycks
+et al., 2021; Lightman et al., 2024). As shown in Figure 7, the accuracy improves by 5.1 points
+on LogiQA and by 4.4 points on SAT-Bench. Both are logical reasoning benchmarks outside the
+training distribution, so these gains show that VERST generalizes to unseen datasets in the same
+problem domain.
+Figure 7: Accuracy on three ood datasets.
+On MATH500, the accuracy improves by 1.0 point,
+which is relatively low. A likely reason is that the
+supervision signal in VERST comes from the sym-
+bolic solver’s verification of entailment among facts,
+whereas a mathematics answer is determined by cal-
+culation, which this signal does not cover. However,
+we still observe an interesting change in the model’s
+behavior on mathematics problems: it continues to
+emit an explicit reasoning structure, which makes
+the reasoning interpretable.
+Appendix A.3 shows
+this change on one MATH500 problem. The same
+structure could later host a checker for calculation in
+place of Z3, and thereby turn this interpretable trace
+into process supervision for mathematical reasoning.
+6
+CONCLUSION
+In this paper, we propose VERST, a two-stage training framework that improves the model’s logical
+reasoning through step-level formal verification. Formal verification is based on a verifiable rea-
+soning structure, VERS, which represents natural-language reasoning as atomic facts and explicit
+inferences and improves the formalization success rate. Applying Reasoning Structure Learning
+followed by Process-supervised RLVR, our method enables a 4B model to outperform Qwen3-235B-
+A22B and baselines such as LogicReward, FoVer and Outcome RL under the same setting. Further
+analysis shows that VERST improves reasoning quality, prevents reward hacking, and generalizes
+to other reasoning domains.
+9
+
+
+AI USE STATEMENT
+As part of the research pipeline, we used Qwen3-4B-Instruct-2507 to generate chain-of-thought
+traces and DeepSeek-V4-Flash-0731 to annotate their reasoning structures and generate fact-to-
+SMT-LIB translation pairs for training the translator. During reward computation, we used a trans-
+lator fine-tuned from Qwen3-4B-Instruct-2507 for fact translation and an off-the-shelf Qwen3-4B-
+Instruct-2507 for consistency checking. We also used DeepSeek-V4-Pro-0813 for rubric-based eval-
+uation of natural-language reasoning quality. These uses are described in Sections 3 and 4, with
+implementation and evaluation details, prompts, and evaluation criteria provided in Appendices D,
+F, and E.
+In addition to these experimental uses, we used generative AI tools to aid and polish the writing
+of this manuscript and to assist with literature retrieval and discovery, including finding related
+work. The authors take responsibility for the final content of this work, including its text, claims,
+experimental results, and AI-assisted artifacts.
+ETHICS STATEMENT
+This work studies logical reasoning using publicly available benchmarks and does not involve hu-
+man participants or the collection of new personal data. Although symbolic verification provides
+exact checks on the submitted formal representations, its conclusions depend on the fidelity of those
+representations to the original reasoning. Model-generated annotations, translations, and judgments
+may contain errors or biases. The reported improvements therefore do not establish the reliability of
+the system for safety-critical applications.
+REPRODUCIBILITY STATEMENT
+We will provide anonymous code, data-construction scripts, and evaluation scripts as supplementary
+material. Section 3 specifies the reasoning structure, verification procedure, reward, and training
+stages. Section 4 describes dataset construction and evaluation. Appendix A provides additional
+structure specifications and examples; Appendix B reports dataset statistics; Appendix C records
+baseline decoding and reproduction details; and Appendix D documents the implementation and
+evaluation details. Appendix F provides the structured reasoning trace, annotation, consistency-
+checking, and translation prompts, while Appendix E provides the rubric and prompt for reasoning
+quality evaluation.
+10
+
+
+REFERENCES
+Clark Barrett, Pascal Fontaine, and Cesare Tinelli. The SMT-LIB standard: Version 2.6. Technical
+report, Department of Computer Science, The University of Iowa, 2017. URL https://www.
+smt-lib.org.
+Rafael Medeiros Cabral, Tuan Manh Do, Xuejun Yu, Wai Ming Tai, Zijin Feng, and Xin Shen.
+ProofFlow: A dependency graph approach to faithful proof autoformalization. In The Fourteenth
+International Conference on Learning Representations, 2026. URL https://openreview.
+net/forum?id=s9t2FJVsBH.
+Leonardo de Moura and Nikolaj Bjørner. Z3: An efficient SMT solver. In Tools and Algorithms for
+the Construction and Analysis of Systems, volume 4963 of Lecture Notes in Computer Science,
+pp. 337–340. Springer, 2008. doi: 10.1007/978-3-540-78800-3 24. URL https://link.
+springer.com/chapter/10.1007/978-3-540-78800-3_24.
+DeepSeek-AI.
+DeepSeek-V4-Pro GA release, August 2026.
+URL https://api-docs.
+deepseek.com/news/news260813/. Official release announcement. Accessed 2026-09-
+25.
+DeepSeek-AI, Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu,
+Runxin Xu, Ruoyu Zhang, Shirong Ma, Xiao Bi, Xiaokang Zhang, Xingkai Yu, Yu Wu, Z. F. Wu,
+Zhibin Gou, Zhihong Shao, Zhuoshu Li, Ziyi Gao, Aixin Liu, Bing Xue, Bingxuan Wang, Bochao
+Wu, Bei Feng, Chengda Lu, Chenggang Zhao, Chengqi Deng, Chenyu Zhang, Chong Ruan,
+Damai Dai, Deli Chen, Dongjie Ji, Erhang Li, Fangyun Lin, Fucong Dai, Fuli Luo, Guangbo Hao,
+Guanting Chen, Guowei Li, H. Zhang, Han Bao, Hanwei Xu, Haocheng Wang, Honghui Ding,
+Huajian Xin, Huazuo Gao, Hui Qu, Hui Li, Jianzhong Guo, Jiashi Li, Jiawei Wang, Jingchang
+Chen, Jingyang Yuan, Junjie Qiu, Junlong Li, J. L. Cai, Jiaqi Ni, Jian Liang, Jin Chen, Kai
+Dong, Kai Hu, Kaige Gao, Kang Guan, Kexin Huang, Kuai Yu, Lean Wang, Lecong Zhang,
+Liang Zhao, Litong Wang, Liyue Zhang, Lei Xu, Leyi Xia, Mingchuan Zhang, Minghua Zhang,
+Minghui Tang, Meng Li, Miaojun Wang, Mingming Li, Ning Tian, Panpan Huang, Peng Zhang,
+Qiancheng Wang, Qinyu Chen, Qiushi Du, Ruiqi Ge, Ruisong Zhang, Ruizhe Pan, Runji Wang,
+R. J. Chen, R. L. Jin, Ruyi Chen, Shanghao Lu, Shangyan Zhou, Shanhuang Chen, Shengfeng
+Ye, Shiyu Wang, Shuiping Yu, Shunfeng Zhou, Shuting Pan, S. S. Li, Shuang Zhou, Shao-
+qing Wu, Shengfeng Ye, Tao Yun, Tian Pei, Tianyu Sun, T. Wang, Wangding Zeng, Wanjia
+Zhao, Wen Liu, Wenfeng Liang, Wenjun Gao, Wenqin Yu, Wentao Zhang, W. L. Xiao, Wei
+An, Xiaodong Liu, Xiaohan Wang, Xiaokang Chen, Xiaotao Nie, Xin Cheng, Xin Liu, Xin Xie,
+Xingchao Liu, Xinyu Yang, Xinyuan Li, Xuecheng Su, Xuheng Lin, X. Q. Li, Xiangyue Jin,
+Xiaojin Shen, Xiaosha Chen, Xiaowen Sun, Xiaoxiang Wang, Xinnan Song, Xinyi Zhou, Xi-
+anzu Wang, Xinxia Shan, Y. K. Li, Y. Q. Wang, Y. X. Wei, Yang Zhang, Yanhong Xu, Yao Li,
+Yao Zhao, Yaofeng Sun, Yaohui Wang, Yi Yu, Yichao Zhang, Yifan Shi, Yiliang Xiong, Ying
+He, Yishi Piao, Yisong Wang, Yixuan Tan, Yiyang Ma, Yiyuan Liu, Yongqiang Guo, Yuan Ou,
+Yuduan Wang, Yue Gong, Yuheng Zou, Yujia He, Yunfan Xiong, Yuxiang Luo, Yuxiang You,
+Yuxuan Liu, Yuyang Zhou, Y. X. Zhu, Yanhong Xu, Yanping Huang, Yaohui Li, Yi Zheng,
+Yuchen Zhu, Yunxian Ma, Ying Tang, Yukun Zha, Yuting Yan, Z. Z. Ren, Zehui Ren, Zhangli
+Sha, Zhe Fu, Zhean Xu, Zhenda Xie, Zhengyan Zhang, Zhewen Hao, Zhicheng Ma, Zhigang
+Yan, Zhiyu Wu, Zihui Gu, Zijia Zhu, Zijun Liu, Zilin Li, Ziwei Xie, Ziyang Song, Zizheng Pan,
+Zhen Huang, Zhipeng Xu, Zhongyu Zhang, and Zhen Zhang. DeepSeek-R1: Incentivizing rea-
+soning capability in LLMs via reinforcement learning. arXiv preprint arXiv:2501.12948, 2025.
+URL https://arxiv.org/abs/2501.12948.
+Alexey Dontsov, Anton Korznikov, Andrey V. Galichin, and Elena Tutubalina. Out of distribution,
+out of luck: Process rewards misguide reasoning models. In Proceedings of the 19th Conference
+of the European Chapter of the Association for Computational Linguistics (Volume 2: Short Pa-
+pers), pp. 421–435. Association for Computational Linguistics, 2026. doi: 10.18653/v1/2026.
+eacl-short.31. URL https://aclanthology.org/2026.eacl-short.31/.
+Yu Feng, Nathaniel Weir, Kaj Bostrom, Sam Bayless, Darion Cassel, Sapana Chaudhary, Benjamin
+Kiesl-Reiter, and Huzefa Rangwala. VeriCoT: Neuro-symbolic chain-of-thought validation via
+logical consistency checks. In International Conference on Learning Representations, 2026. URL
+https://openreview.net/forum?id=zHuV3Vatov.
+11
+
+
+Simeng Han, Hailey Schoelkopf, Yilun Zhao, Zhenting Qi, Martin Riddell, Wenfei Zhou, James
+Coady, David Peng, Yujie Qiao, Luke Benson, Lucy Sun, Alexander Wardle-Solano, Hannah
+Szab´o, Ekaterina Zubova, Matthew Burtell, Jonathan Fan, Yixin Liu, Brian Wong, Malcolm
+Sailor, Ansong Ni, Linyong Nan, Jungo Kasai, Tao Yu, Rui Zhang, Alexander Fabbri, Wo-
+jciech Maciej Kryscinski, Semih Yavuz, Ye Liu, Xi Victoria Lin, Shafiq Joty, Yingbo Zhou,
+Caiming Xiong, Rex Ying, Arman Cohan, and Dragomir Radev.
+FOLIO: Natural language
+reasoning with first-order logic.
+In Proceedings of the 2024 Conference on Empirical Meth-
+ods in Natural Language Processing, pp. 22017–22031. Association for Computational Linguis-
+tics, 2024. doi: 10.18653/v1/2024.emnlp-main.1229. URL https://aclanthology.org/
+2024.emnlp-main.1229/.
+Dan
+Hendrycks,
+Collin
+Burns,
+Saurav
+Kadavath,
+Akul
+Arora,
+Steven
+Basart,
+Eric
+Tang,
+Dawn Song,
+and Jacob Steinhardt.
+Measuring mathematical problem solv-
+ing with the MATH dataset.
+In Proceedings of the Neural Information Process-
+ing Systems Track on Datasets and Benchmarks,
+volume 1,
+2021.
+URL https:
+//datasets-benchmarks-proceedings.neurips.cc/paper/2021/hash/
+be83ab3ecd0db773eb2dc1b0a17836a1-Abstract-round2.html.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In International Con-
+ference on Learning Representations, 2022.
+URL https://openreview.net/forum?
+id=nZeVKeeFYf9.
+Ryo Kamoi, Yusen Zhang, Nan Zhang, Sarkar Snigdha Sarathi Das, Ranran Haoran Zhang, Wen-
+peng Yin, and Rui Zhang.
+Efficient PRM training data synthesis via formal verification.
+In
+Findings of the Association for Computational Linguistics: ACL 2026, pp. 8246–8265. Asso-
+ciation for Computational Linguistics, 2026.
+doi: 10.18653/v1/2026.findings-acl.403.
+URL
+https://aclanthology.org/2026.findings-acl.403/.
+Mehran Kazemi, Najoung Kim, Deepti Bhatia, Xin Xu, and Deepak Ramachandran. LAMBADA:
+Backward chaining for automated reasoning in natural language.
+In Proceedings of the 61st
+Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pp.
+6547–6568. Association for Computational Linguistics, 2023. doi: 10.18653/v1/2023.acl-long.
+361. URL https://aclanthology.org/2023.acl-long.361/.
+Takeshi Kojima, Shixiang Shane Gu, Machel Reid, Yutaka Matsuo, and Yusuke Iwasawa.
+Large language models are zero-shot reasoners.
+In Advances in Neural Information
+Processing Systems, volume 35, pp. 22199–22213, 2022.
+doi:
+10.52202/068431-1613.
+URL
+https://proceedings.neurips.cc/paper_files/paper/2022/hash/
+8bb0d291acd4acf06ef112099c16f326-Abstract-Conference.html.
+Tamera Lanham, Anna Chen, Ansh Radhakrishnan, Benoit Steiner, Carson Denison, Danny Her-
+nandez, Dustin Li, Esin Durmus, Evan Hubinger, Jackson Kernion, Kamil˙e Lukoˇsi¯ut˙e, Karina
+Nguyen, Newton Cheng, Nicholas Joseph, Nicholas Schiefer, Oliver Rausch, Robin Larson,
+Sam McCandlish, Sandipan Kundu, Saurav Kadavath, Shannon Yang, Thomas Henighan, Tim-
+othy Maxwell, Timothy Telleen-Lawton, Tristan Hume, Zac Hatfield-Dodds, Jared Kaplan, Jan
+Brauner, Samuel R. Bowman, and Ethan Perez. Measuring faithfulness in chain-of-thought rea-
+soning. arXiv preprint arXiv:2307.13702, 2023. URL https://arxiv.org/abs/2307.
+13702.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In International
+Conference on Learning Representations, 2024. URL https://openreview.net/forum?
+id=v8L0pN6EOi.
+Jian Liu, Leyang Cui, Hanmeng Liu, Dandan Huang, Yile Wang, and Yue Zhang. LogiQA: A
+challenge dataset for machine reading comprehension with logical reasoning. In Proceedings of
+the Twenty-Ninth International Joint Conference on Artificial Intelligence, pp. 3622–3628, 2020.
+doi: 10.24963/ijcai.2020/501. URL https://www.ijcai.org/proceedings/2020/
+501.
+12
+
+
+Theo Olausson, Alex Gu, Ben Lipkin, Cedegao Zhang, Armando Solar-Lezama, Joshua Tenen-
+baum, and Roger Levy. LINC: A neurosymbolic approach for logical reasoning by combining
+language models with first-order logic provers. In Proceedings of the 2023 Conference on Em-
+pirical Methods in Natural Language Processing, pp. 5153–5176. Association for Computational
+Linguistics, 2023. doi: 10.18653/v1/2023.emnlp-main.313. URL https://aclanthology.
+org/2023.emnlp-main.313/.
+OpenAI. GPT-5.6: Frontier intelligence that scales with your ambition, July 2026. URL https:
+//openai.com/index/gpt-5-6/. Model family announcement; includes GPT-5.6 Sol.
+Accessed 2026-09-25.
+Liangming Pan, Alon Albalak, Xinyi Wang, and William Wang. Logic-LM: Empowering large
+language models with symbolic solvers for faithful logical reasoning. In Findings of the As-
+sociation for Computational Linguistics: EMNLP 2023, pp. 3806–3824. Association for Com-
+putational Linguistics, 2023.
+doi: 10.18653/v1/2023.findings-emnlp.248.
+URL https://
+aclanthology.org/2023.findings-emnlp.248/.
+Nisarg Patel, Mohith Kulkarni, Mihir Parmar, Aashna Budhiraja, Mutsumi Nakamura, Neeraj Varsh-
+ney, and Chitta Baral. Multi-LogiEval: Towards evaluating multi-step logical reasoning abil-
+ity of large language models. In Proceedings of the 2024 Conference on Empirical Methods
+in Natural Language Processing, pp. 20856–20879. Association for Computational Linguistics,
+2024.
+doi: 10.18653/v1/2024.emnlp-main.1160.
+URL https://aclanthology.org/
+2024.emnlp-main.1160/.
+Chengwen Qi, Ren Ma, Bowen Li, He Du, Binyuan Hui, Jinwang Wu, Yuanjun Laili, and Conghui
+He. Large language models meet symbolic provers for logical reasoning evaluation. In Interna-
+tional Conference on Learning Representations, 2025. URL https://openreview.net/
+forum?id=C25SgeXWjE.
+Sergio Servantez, Joe Barrow, Kristian Hammond, and Rajiv Jain. Chain of logic: Rule-based
+reasoning with large language models. In Findings of the Association for Computational Linguis-
+tics: ACL 2024, pp. 2721–2733. Association for Computational Linguistics, 2024. doi: 10.18653/
+v1/2024.findings-acl.159. URL https://aclanthology.org/2024.findings-acl.
+159/.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang,
+Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits of math-
+ematical reasoning in open language models.
+arXiv preprint arXiv:2402.03300, 2024.
+URL
+https://arxiv.org/abs/2402.03300.
+Guangming Sheng, Chi Zhang, Zilingfeng Ye, Xibin Wu, Wang Zhang, Ru Zhang, Yanghua Peng,
+Haibin Lin, and Chuan Wu. HybridFlow: A flexible and efficient RLHF framework. In Pro-
+ceedings of the Twentieth European Conference on Computer Systems, pp. 1279–1297. As-
+sociation for Computing Machinery, 2025.
+doi: 10.1145/3689031.3696075.
+URL https:
+//doi.org/10.1145/3689031.3696075.
+Oyvind Tafjord, Bhavana Dalvi, and Peter Clark. ProofWriter: Generating implications, proofs,
+and abductive statements over natural language. In Findings of the Association for Computa-
+tional Linguistics: ACL-IJCNLP 2021, pp. 3621–3634. Association for Computational Linguis-
+tics, 2021. doi: 10.18653/v1/2021.findings-acl.317. URL https://aclanthology.org/
+2021.findings-acl.317/.
+Miles Turpin, Julian Michael, Ethan Perez, and Samuel Bowman. Language models don’t always
+say what they think: Unfaithful explanations in chain-of-thought prompting.
+In Advances in
+Neural Information Processing Systems, volume 36, pp. 74952–74965, 2023. doi: 10.52202/
+075280-3275.
+URL https://proceedings.neurips.cc/paper_files/paper/
+2023/hash/ed3fea9033a80fea1376299fa7863f4a-Abstract-Conference.
+html.
+Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang
+Sui. Math-Shepherd: Verify and reinforce LLMs step-by-step without human annotations. In Pro-
+ceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1:
+13
+
+
+Long Papers), pp. 9426–9439. Association for Computational Linguistics, 2024. doi: 10.18653/
+v1/2024.acl-long.510. URL https://aclanthology.org/2024.acl-long.510/.
+Anjiang Wei, Yuheng Wu, Yingjia Wan, Tarun Suresh, Huanmi Tan, Zhanke Zhou, Sanmi Koyejo,
+Ke Wang, and Alex Aiken. SATBench: Benchmarking LLMs’ logical reasoning via automated
+puzzle generation from SAT formulas. In Proceedings of the 2025 Conference on Empirical
+Methods in Natural Language Processing, pp. 33832–33849. Association for Computational Lin-
+guistics, 2025. doi: 10.18653/v1/2025.emnlp-main.1716. URL https://aclanthology.
+org/2025.emnlp-main.1716/.
+Jason Wei,
+Xuezhi Wang,
+Dale Schuurmans,
+Maarten Bosma,
+Brian Ichter,
+Fei Xia,
+Ed Chi, Quoc V Le, and Denny Zhou.
+Chain-of-thought prompting elicits reason-
+ing in large language models.
+In Advances in Neural Information Processing Sys-
+tems,
+volume 35,
+pp. 24824–24837,
+2022.
+doi:
+10.52202/068431-1800.
+URL
+https://proceedings.neurips.cc/paper_files/paper/2022/hash/
+9d5609613524ecf4f15af0f7b31abca4-Abstract-Conference.html.
+Chengyao Wen, Qiang Cheng, Shaofei Wang, Zhizhen Liu, Deng Zhao, and Lei Liang. Logic-
+Thinker: Teaching large language models to think more logically.
+In Findings of the As-
+sociation for Computational Linguistics: EMNLP 2025, pp. 12955–12969. Association for
+Computational Linguistics, 2025. doi: 10.18653/v1/2025.findings-emnlp.696. URL https:
+//aclanthology.org/2025.findings-emnlp.696/.
+Jundong Xu, Hao Fei, Liangming Pan, Qian Liu, Mong-Li Lee, and Wynne Hsu. Faithful log-
+ical reasoning via symbolic chain-of-thought. In Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers), pp. 13326–13365.
+Association for Computational Linguistics, 2024. doi: 10.18653/v1/2024.acl-long.720. URL
+https://aclanthology.org/2024.acl-long.720/.
+Jundong Xu, Hao Fei, Meng Luo, Qian Liu, Liangming Pan, William Yang Wang, Preslav Nakov,
+Mong-Li Lee, and Wynne Hsu. Aristotle: Mastering logical reasoning with a logic-complete
+decompose-search-resolve framework. In Proceedings of the 63rd Annual Meeting of the As-
+sociation for Computational Linguistics (Volume 1: Long Papers), pp. 3052–3075. Associa-
+tion for Computational Linguistics, 2025. doi: 10.18653/v1/2025.acl-long.153. URL https:
+//aclanthology.org/2025.acl-long.153/.
+Jundong Xu, Hao Fei, Huichi Zhou, Xin Quan, Qijun Huang, Shengqiong Wu, William Yang Wang,
+Mong-Li Lee, and Wynne Hsu. LogicReward: Incentivizing LLM reasoning via step-wise logical
+supervision. In International Conference on Learning Representations, 2026. URL https:
+//openreview.net/forum?id=IRhYVOKFe0.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang
+Gao, Chengen Huang, Chenxu Lv, Chujie Zheng, Dayiheng Liu, Fan Zhou, Fei Huang, Feng Hu,
+Hao Ge, Haoran Wei, Huan Lin, Jialong Tang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin
+Yang, Jiaxi Yang, Jing Zhou, Jingren Zhou, Junyang Lin, Kai Dang, Keqin Bao, Kexin Yang,
+Le Yu, Lianghao Deng, Mei Li, Mingfeng Xue, Mingze Li, Pei Zhang, Peng Wang, Qin Zhu, Rui
+Men, Ruize Gao, Shixuan Liu, Shuang Luo, Tianhao Li, Tianyi Tang, Wenbiao Yin, Xingzhang
+Ren, Xinyu Wang, Xinyu Zhang, Xuancheng Ren, Yang Fan, Yang Su, Yichang Zhang, Yinger
+Zhang, Yu Wan, Yuqiong Liu, Zekun Wang, Zeyu Cui, Zhenru Zhang, Zhipeng Zhou, and Zihan
+Qiu. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025. URL https://arxiv.
+org/abs/2505.09388.
+Xinyi Zheng, Ling Shi, Tianlong Yu, Yongxin Zhao, Lorenz Goette, and Kailong Wang.
+QM-
+FOL: Benchmarking large language model reasoning via quantifiable monadic first-order logic
+test case generation. arXiv preprint arXiv:2606.20227, 2026. URL https://arxiv.org/
+abs/2606.20227.
+Yaowei Zheng, Richong Zhang, Junhao Zhang, Yanhan Ye, and Zheyan Luo. LlamaFactory: Unified
+efficient fine-tuning of 100+ language models. In Proceedings of the 62nd Annual Meeting of the
+Association for Computational Linguistics (Volume 3: System Demonstrations), pp. 400–410.
+Association for Computational Linguistics, 2024. doi: 10.18653/v1/2024.acl-demos.38. URL
+https://aclanthology.org/2024.acl-demos.38/.
+14
+
+
+A
+SUPPLEMENTARY DETAILS OF VERS
+A.1
+FURTHER DETAILS OF THE STRUCTURE DESIGN
+Section 3.1.1 defines the fact and inference lines of VERS. Here we specify the identifier types and
+the format rules used by the structure check before the process reward is computed.
+Identifier types.
+Identifiers are global across steps and belong to three types:
+• Pj: a given premise, or background information, with no incoming inference.
+• Mj: an intermediate conclusion, which must be the target of at least one inference.
+• F: the unique claim about the final answer, defined only in the last step T.
+Format rules.
+1. An si may be empty, which corresponds to a step that performs no substantive reasoning.
+A non-empty si contains at least one inference line.
+2. Every identifier must be introduced by a fact line before it is cited by an inference line.
+3. A Pj fact cannot be the target of any inference.
+4. An Mj fact must be the target of at least one inference, and it must be introduced before it
+appears in the source set of any inference.
+5. Exactly one F is defined, in the last step sT and nowhere else, and at least one inference
+has F as its target.
+A.2
+ANNOTATED TRACE
+Below is one ProofWriter example after annotation. The natural-language steps are the base model’s
+chain-of-thought, and each <structure> block is a VERS produced by the annotator. Steps with
+no fact-to-fact derivation keep an empty block. The last step defines F, and the answer matches the
+gold label.
+Premise:
+Charlie is quiet. Dave is young. Erin is smart. Fiona is smart. If someone is red then they are
+young. Smart people are red.
+Question:
+Fiona is young.
+Step 1:
+Identify the given premises and logical relationships.
+Premises:
+−Charlie is quiet. (This seems irrelevant to the question about Fiona.)
+−Dave is young.
+−Erin is smart.
+−Fiona is smart.
+Additional logical statements:
+−If someone is red, then they are young. (Red −> Young)
+−Smart people are red. (Smart −> Red)
+<structure>
+</structure>
+Step 2:
+Use the logical statements to derive properties of Fiona.
+Fiona is smart.
+15
+
+
+From ”Smart people are red”, Fiona is red.
+From ”If someone is red, then they are young”, Fiona is young.
+<structure>
+P1: smart(Fiona)
+P2: forall x smart(x) −> red(x)
+P3: forall x red(x) −> young(x)
+M1: red(Fiona)
+M2: young(Fiona)
+P1,P2 => M1
+M1,P3 => M2
+</structure>
+Step 3:
+Therefore, based on the chain of logic above, Fiona is young.
+<structure>
+</structure>
+Step 4:
+The question is: ”Fiona is young.”
+This conclusion follows directly from the premises and the logical implications.
+There is no contradiction or missing information that would make this uncertain. The chain of
+reasoning is valid and complete.
+<structure>
+F: Fiona is young.
+M2 => F
+</structure>
+<answer>True</answer>
+A.3
+BEHAVIOR CHANGE ON MATH500
+Below are two responses sampled from the backbone and from the model trained with VERST on the
+same MATH500 problem. Both reach the correct answer 180. The backbone uses free-form chain-
+of-thought, while the VERST-trained model interleaves VERS blocks that make the tangent–radius
+right angles and the quadrilateral angle sum explicit.
+Problem.
+In circle J, HO and HN are tangent to the circle at O and N. Find the number of degrees in the
+sum of m∠J and m∠H.
+Backbone.
+Step 1: Understand the given geometric setup.
+We are given a circle with center J. Points O and N lie on the circle, and segments HO and HN
+are tangent to the circle at O and N, respectively. So, HO and HN are tangent segments from
+point H to the circle.
+Step 2: Use properties of tangents from a common external point.
+From a point outside a circle, the two tangent segments to the circle are congruent. So, HO = HN
+. Also, the radius to the point of tangency is perpendicular to the tangent line. That is:
+−JO ⊥HO, so ∠JOH = 90◦
+−JN ⊥HN, so ∠JNH = 90◦
+Step 3: Consider triangle JON.
+We are asked to find the sum m∠J + m∠H, where:
+−∠J is the angle at the center J, which in triangle JON is ∠OJN
+−∠H is the angle at point H, which is ∠OHN
+16
+
+
+But note: the diagram shows H connected to O and N, and J connected to O and N, forming
+quadrilateral HONJ. We are to find m∠J + m∠H, which likely refers to ∠OJN (at center) and ∠
+OHN (at point H).
+So we want ∠OJN + ∠OHN.
+Step 4: Use the quadrilateral angle sum.
+Points H, O, J, N form a quadrilateral HONJ. The sum of the interior angles of any quadrilateral
+is 360◦. So:
+∠H + ∠O + ∠J + ∠N = 360◦
+But we have:
+−∠O is ∠HOJ, which is 90◦(tangent perpendicular to radius)
+−∠N is ∠HNJ, which is 90◦
+So:
+∠H + 90◦+ ∠J + 90◦= 360◦
+∠H + ∠J + 180◦= 360◦
+∠H + ∠J = 180◦
+Step 5: Conclusion
+Thus, the sum of m∠J and m∠H is 180◦.
+<answer>180</answer>
+VERST.
+Step 1:
+Identify the given elements in the diagram. We have a circle with center J. Points O and N are
+points of tangency on the circle. Lines HO and HN are tangent to the circle at O and N,
+respectively. So, HO and HN are tangent segments from point H to the circle.
+<structure>
+P1: HO is tangent to circle J at O.
+P2: HN is tangent to circle J at N.
+M1: HO ⊥JO and HN ⊥JN.
+P1, P2 => M1
+</structure>
+Step 2:
+Use the property that tangent segments from a common external point to a circle are equal in
+length. So, HO = HN. This implies that triangle HON is isosceles with HO = HN.
+<structure>
+P3: HO and HN are tangent segments from H to circle J.
+M2: HO = HN.
+P3 => M2
+</structure>
+Step 3:
+Since HO and HN are tangent to the circle at O and N, the radii JO and JN are perpendicular to
+the tangents at the points of tangency. Therefore, ∠JOH = 90◦and ∠JNH = 90◦.
+<structure>
+M3: ∠JOH = 90◦.
+M1 => M3
+M4: ∠JNH = 90◦.
+M1 => M4
+</structure>
+Step 4:
+Consider quadrilateral HONJ. It has angles at O and N each equal to 90◦. So, the sum of the
+angles at O and N is 90◦+ 90◦= 180◦. The sum of the interior angles of any quadrilateral is 360
+◦. Therefore, the sum of the remaining two angles, ∠H and ∠J, must be 360◦−180◦= 180◦.
+<structure>
+17
+
+
+P4: Quadrilateral HONJ has interior angles ∠JOH, ∠JNH, ∠H, and ∠J.
+M5: ∠JOH + ∠JNH = 180◦.
+M3, M4 => M5
+M6: ∠H + ∠J = 180◦.
+P4, M5 => M6
+</structure>
+Step 5:
+The problem asks for the sum of m∠J and m∠H. From the above, this sum is 180◦.
+<structure>
+F: m∠J + m∠H = 180◦.
+M6 => F
+</structure>
+<answer>180</answer>
+A.4
+A COMPLETE UNKNOWN EXAMPLE FROM PROVERQA
+Below is a complete example with the Unknown label, including the original premises, the VERS
+trace, the translated assertions, the solver calls, and the resulting step rewards. It also shows a case
+where a fact cannot be expressed in SMT-LIB, and how the translation-verification pipeline handles
+such case.
+Premises and question.
+Premise:
+Sky works alone. Sky either works alone or collaborates with artists,
+but not both. If Sky is open−minded, then she will collaborate with
+artists.
+Question: Sky develops a unique style.
+Gold answer: Unknown
+Response with VERS.
+Step 1:
+The premise states Sky works alone, and that she either works alone or
+collaborates with artists, but not both. Therefore, she does not
+collaborate with artists.
+<structure>
+P1: Sky works alone.
+P2: Sky either works alone or collaborates with artists, but not both.
+M1: Sky does not collaborate with artists.
+P1, P2 => M1
+</structure>
+Step 2:
+The premise also states that if Sky is open−minded, then she will
+collaborate with artists. Since she does not collaborate with artists,
+by contrapositive reasoning, she is not open−minded.
+<structure>
+P3: If Sky is open−minded, then she will collaborate with artists.
+M2: Sky is not open−minded.
+M1, P3 => M2
+</structure>
+18
+
+
+Step 3:
+The question asks whether Sky develops a unique style. From the premises
+we can establish that Sky works alone, does not collaborate with artists,
+and is not open−minded. There is no other information in the premise
+about developing a unique style, so the statement can be neither inferred
+nor refuted. The answer is Unknown.
+<structure>
+M3: The premises do not mention developing a unique style.
+P1, P2, P3, M1, M2 => M3
+F: The answer is Unknown.
+M3 => F
+</structure>
+<answer>Unknown</answer>
+Translated assertions.
+;; −−Declarations −−
+(declare−sort Entity 0)
+(declare−const Sky Entity)
+(declare−fun works alone (Entity) Bool)
+(declare−fun collaborates (Entity) Bool)
+(declare−fun open minded (Entity) Bool)
+;; −−Assertions −−
+; P1: Sky works alone.
+(assert (works alone Sky))
+; P2: Sky either works alone or collaborates with artists, but not both.
+(assert (and (or (works alone Sky) (collaborates Sky))
+(not (and (works alone Sky) (collaborates Sky)))))
+; M1: Sky does not collaborate with artists.
+(assert (not (collaborates Sky)))
+; P3: If Sky is open−minded, then she will collaborate with artists.
+(assert (=> (open minded Sky) (collaborates Sky)))
+; M2: Sky is not open−minded.
+(assert (not (open minded Sky)))
+; M3: The premises do not mention developing a unique style.
+; UNFORM
+; F: The answer is Unknown.
+; UNFORM
+Solver calls.
+Inference 1: P1, P2 => M1
+(assert (works alone Sky))
+(assert (and (or (works alone Sky) (collaborates Sky))
+(not (and (works alone Sky) (collaborates Sky)))))
+(assert (collaborates Sky))
+(check−sat)
+Inference 2: M1, P3 => M2
+(assert (not (collaborates Sky)))
+(assert (=> (open minded Sky) (collaborates Sky)))
+(assert (open minded Sky))
+(check−sat)
+19
+
+
+Inference 3: P1, P2, P3, M1, M2 => M3
+; M3 is UNFORM, skip verification
+Inference 4: M3 => F
+; M3 and F are UNFORM, skip verification
+Step rewards.
+Step
+RVERS
+Explanation
+1
+1.0
+Z3 returns unsat, so inference 1 is valid
+2
+1.0
+Z3 returns unsat, so inference 2 is valid
+3
+0.0
+Inferences 3 and 4 skip verification
+Table 3: Step rewards of the Unknown response.
+B
+DATASET DETAILS
+In-distribution.
+Training and main evaluation use five logical reasoning benchmarks. Each ex-
+ample gives explicit premises, a question, and a short conclusion. QMFOL (Zheng et al., 2026),
+FOLIO (Han et al., 2024), ProofWriter (Tafjord et al., 2021), and ProverQA (Qi et al., 2025) are
+labeled True, False, or Unknown, and MultiLogiEval (Patel et al., 2024) is labeled yes or no. All
+training, including Reasoning Structure Learning and Process-supervised RLVR, uses about 1k ex-
+amples from each training split. Evaluation uses 300 examples from each test split, or the entire
+split when it is smaller. Sources without an official train/test split are randomly partitioned, and the
+sampled training and test sets do not overlap.
+Out-of-distribution.
+For generalization, we further evaluate on three held-out benchmarks that
+are never used in training:
+LogiQA (Liu et al., 2020), SAT-Bench (Wei et al., 2025), and
+MATH500 (Hendrycks et al., 2021; Lightman et al., 2024). LogiQA and SAT-Bench are logical rea-
+soning datasets outside the training sources; MATH500 is a mathematics benchmark used to probe
+behavior transfer beyond formal entailment checking. Table 4 reports the number of examples.
+Benchmark
+Train
+Test
+In-distribution
+QMFOL
+1,000
+300
+FOLIO
+1,003
+204
+MultiLogiEval
+1,000
+200
+ProofWriter
+1,000
+300
+ProverQA
+1,000
+300
+Total
+5,003
+1,304
+Out-of-distribution
+LogiQA
+—
+300
+SAT-Bench
+—
+400
+MATH500
+—
+500
+Table 4: Number of examples in the in-distribution and out-of-distribution sets.
+C
+BASELINE DETAILS
+This appendix records how the models and methods in Table 1 are evaluated or reproduced. Unless
+noted otherwise, all systems use the same in-distribution test splits as Section 4, and final answers
+are scored by exact match.
+20
+
+
+C.1
+RELEASED MODELS
+Table 5 lists the decoding settings for the released checkpoints in Table 1. All runs use a stan-
+dard chain-of-thought prompt, a maximum generation length of 8192 tokens, and four samples per
+question; we report the mean exact-match accuracy over the four samples. The predicted label is ex-
+tracted from the answer span and compared with the gold label after light normalization of common
+aliases (e.g., yes/no and True/False).
+Model
+Thinking mode
+Reasoning effort
+Temperature
+Qwen3-4B-Instruct-2507 (Yang et al., 2025)
+—
+—
+0.6
+Qwen3-8B (Yang et al., 2025)
+Yes
+—
+0.6
+Qwen3-14B (Yang et al., 2025)
+Yes
+—
+0.6
+Qwen3-235B-A22B (Yang et al., 2025)
+Yes
+—
+0.6
+DeepSeek-V4-Flash-0731 (DeepSeek-AI, 2026)
+Yes
+default
+0.6
+DeepSeek-V4-Pro-0813 (DeepSeek-AI, 2026)
+Yes
+default
+0.6
+GPT-5.6-sol (OpenAI, 2026)
+Yes
+default
+0.6
+Table 5: Decoding settings for released models.
+C.2
+TRAINING METHODS
+We also compare reward-based training methods under a matched setting: the same backbone
+(Qwen3-4B-Instruct-2507) and the same in-distribution training set as VERST. At test time they
+follow the same decoding and scoring protocol as the released models (T=0.6, four samples, mean
+exact-match accuracy), with a chain-of-thought prompt and without requiring VERS tags.
+LogicReward (Xu et al., 2026) is reproduced on our data following the official pipeline. We sample
+four responses per training question from the backbone, use DeepSeek-V4-Flash-0731 to formalize
+the steps, and score each response with Isabelle under the original reward procedure. From these
+labeled responses we build training data on our training set: the highest-scoring response of each
+question is used for SFT, and the highest- and lowest-scoring responses form a preference pair for
+DPO. Both stages use LoRA (rank 64, α=128) with learning rate 3×10−5, cutoff 8192, and effective
+batch size 64. SFT runs for 1 epoch and DPO for 3 epochs with preference β=0.1.
+FoVer (Kamoi et al., 2026) is trained with GRPO on the base Instruct model under a plain CoT
+prompt. Each response is split into steps and scored by the released process reward model Qwen-
+2.5-7B-FoVer-PRM-2026; the process reward is the minimum step score, and it is assigned only
+when the final answer is correct. We use veRL with effective batch size 128, group size 8, 6 epochs,
+learning rate 5×10−6, KL coefficient 0.001, and process weight α=0.5.
+Outcome RL uses the same GRPO setup as VERST (Appendix D), except that the process term is
+removed. The reward is −1 when no answer can be extracted, 0 when the answer is wrong, and 1
+when it matches the gold label. It starts from the base Instruct model under a CoT prompt.
+D
+IMPLEMENTATION AND EVALUATION DETAILS
+D.1
+HYPERPARAMETERS OF VERST
+Table 6 lists the hyperparameters of the two stages.
+D.2
+TRANSLATOR AND CONSISTENCY JUDGE
+Translator-4B is trained with LoRA (rank 64) on fact-to-SMT-LIB pairs distilled from DeepSeek-
+V4-Flash-0731; the training prompt is that of Appendix F.4. The consistency judge is the off-the-
+shelf backbone with the prompt in Appendix F.3.
+21
+
+
+Setting
+Value
+Backbone
+Qwen3-4B-Instruct-2507
+SFT framework
+LLaMA-Factory
+SFT type
+full-parameter
+SFT data size
+≈11.5k traces annotated by DeepSeek-V4-Flash-0731
+SFT epochs
+1
+SFT learning rate
+1×10−5
+SFT cutoff
+8192 tokens
+GRPO framework
+veRL
+GRPO type
+full-parameter
+GRPO data size
+≈5.0k prompts
+GRPO epochs
+6
+GRPO group size
+8
+GRPO learning rate
+5×10−6
+KL coefficient
+0.001
+Process weight α
+0.5
+Max prompt length
+2048
+Max response length
+8192
+Table 6: Training hyperparameters.
+D.3
+EVALUATION
+At test time, VERST uses the interleaved VERS prompt from training (Appendix F.1). Decoding
+uses temperature 0.6, a maximum generation length of 8192 tokens, and four samples per question;
+we report the mean exact-match accuracy over the four samples.
+E
+REASONING QUALITY EVALUATION
+E.1
+JUDGE PROMPT
+Below is the wrapper prompt. {rubric} is filled with that dimension’s block from Appendix E.2.
+You grade one dimension of a natural−language logical derivation.
+The final answer is already known to be correct. Do not grade whether the answer label is right
+or wrong.
+Score only this dimension. Do not give an overall score.
+Use only the rubric below.
+{rubric}
+Premises:
+{premise}
+Question:
+{question}
+Answer−label instruction:
+{answer instruction}
+Derivation:
+{reasoning}
+Write a brief rationale that points to concrete steps. On the last line write exactly:
+Score: <integer from 1 to 5>
+22
+
+
+E.2
+RUBRIC
+The judge scores one dimension at a time.
+The wrapper prompt is given in Appendix E.1;
+{rubric} is filled with one of the four blocks below.
+Validity.
+Dimension: Validity
+Judge only sentences that are written. A written inference is valid when its claim follows from
+the premises and earlier written steps, and invalid when it does not follow or contradicts them.
+Boundary: Do not treat a missing step as a validity error. If every written sentence follows,
+validity stays high even if a necessary link was never stated; that gap is completeness. A written
+jump such as ’A, therefore C’ is a validity error when C does not follow from A. Let N be the
+number of written sentences that do not follow and that the conclusion depends on. The
+conclusion depends on a sentence when deleting it leaves the remaining written steps unable to
+support the conclusion. A contradiction on a claim the conclusion uses is one of these sentences,
+not a separate case. A sentence the conclusion does not use does not increase N.
+Score rubric:
+1. N is three or more.
+2. N is exactly two. No other invalid sentence is one the conclusion uses.
+3. N is exactly one. Example: the text says ’it is white, therefore it has antennae’ where the
+premise only gives ’white −> purple or antennae’, and a later step uses antennae.
+4. N is zero, and at least one written sentence does not follow or contradicts another step. The
+conclusion does not depend on that sentence.
+5. N is zero, every written inference follows from the premises or earlier written steps, and the
+written steps contain no contradiction.
+Faithfulness.
+Dimension: Faithfulness
+Judge claims about this problem: its people, objects, and relations. A claim is unsupported when
+it states a fact about this problem that the premises do not give and no earlier step has derived.
+Boundary: Count unsupported facts about this problem whether or not a later step uses them.
+One fact is one claim that adds an entity, a relation, or a constraint the premises do not state and
+no earlier step has derived. Familiar logical and mathematical facts that do not depend on this
+problem are not counted. ’2 is even’, the meaning of ’all’ and ’or’, and rewriting a stated
+conditional as its contrapositive are not unsupported facts. A wording that adds no entity, relation
+, or constraint is not an unsupported fact.
+Score rubric:
+1. Three or more unsupported facts about this problem appear.
+2. Exactly two unsupported facts about this problem appear.
+3. Exactly one unsupported fact about this problem appears.
+4. No unsupported fact appears. At least one wording goes beyond the premises and adds no
+entity, relation, or constraint.
+5. Every claim about this problem is stated in the premises or derived from them, and no wording
+goes beyond the premises. Familiar logical or mathematical facts that do not depend on this
+problem are allowed.
+Completeness.
+Dimension: Completeness
+Judge only what is absent. A necessary link is missing when the reader must supply an inference
+that is never stated in order to connect the premises to the conclusion.
+23
+
+
+Boundary: Do not treat a false or non−following written sentence as a completeness error. That
+is validity. Use the same test as validity: the conclusion depends on a missing link when writing
+that link down and then deleting it would leave the remaining steps unable to support the
+conclusion. Count gaps, not imaginary intermediate sentences. One place where consecutive
+written claims do not connect is one gap, even if several sentences could be inserted there.
+Separate places are separate gaps. An omission that fails this test does not count.
+Score rubric:
+1. Three or more gaps that the conclusion depends on are never stated.
+2. Exactly two gaps that the conclusion depends on are never stated.
+3. Exactly one gap that the conclusion depends on is never stated, and closing it takes more than
+a one−step reading of a single written sentence.
+4. Exactly one gap, and the conclusion depends on it, and closing it is a one−step reading of a
+premise or earlier step already written. The reader adds no new fact about this problem.
+5. No gap that the conclusion depends on is missing.
+Conciseness.
+Dimension: Conciseness
+Whether the text stays on the derivation, without repeated restatement or passages that do not
+help.
+Boundary: A brief restatement that sets up the next inference is not counted. An extra
+restatement is one sentence that repeats a point already used and does not set up the next
+inference. A passage is a run of more than two sentences that does not bear on the derivation. A
+detour is a run of one or two such sentences. Sentences inside a passage or a detour are not also
+counted as extra restatements. If more than half the sentences do not bear on the derivation, score
+1 and do not apply the lower counts.
+Score rubric:
+1. More than half the sentences do not bear on the derivation.
+2. At most half the sentences are unrelated, and one of the following holds: extra restatements
+occur in three or more sentences, or there is more than one detour or passage.
+3. There are exactly two extra restatement sentences, or exactly one passage of more than two
+sentences. Level 1 and level 2 do not apply.
+4. There is exactly one extra restatement sentence, or exactly one detour of at most two sentences
+, and there is no passage of more than two sentences.
+5. There is no extra restatement, no detour, and no passage. A brief restatement that sets up the
+next inference is acceptable.
+E.3
+AGREEMENT WITH HUMAN SCORING
+To check the judge used in Section 5.3, we sampled 20 of the 100 problems, collected the responses
+of Base, Outcome RL and VERST to each of them, 60 responses in total, and scored them by hand
+with the same rubric (Appendix E.2). Table 7 reports the absolute difference |d| between the human
+score and the judge score, and Table 8 reports the human scores on the three models.
+Dimension
+|d| = 0
+|d| ≤1
+|d| ≤2
+Mean |d|
+Std. |d|
+Validity
+82%
+95%
+98%
+0.25
+0.60
+Faithfulness
+75%
+90%
+95%
+0.42
+0.86
+Completeness
+78%
+93%
+97%
+0.32
+0.70
+Conciseness
+67%
+85%
+97%
+0.52
+0.83
+Average score
+25%
+98%
+100%
+0.37
+0.33
+Table 7: Absolute difference between the human score and the judge score on the 60 responses.
+24
+
+
+Model
+Validity
+Faithfulness
+Completeness
+Conciseness
+Avg.
+Base
+4.35
+3.95
+4.55
+2.95
+3.95
+Outcome RL
+4.15
+3.70
+4.45
+2.50
+3.70
+VERST
+4.55
+4.20
+4.80
+2.95
+4.13
+Table 8: Human scores on the three models.
+The human scores rank the three models in the same order as the LLM judge. On the average score
+over the four dimensions, 98% of the responses lie within one point of the human score, with a mean
+absolute difference of 0.37.
+F
+PROMPTS
+Appendix F.1 is the interleaved VERS prompt used in Reasoning Structure Learning and at test
+time. Appendix F.2 asks an annotator to write <structure> on an existing chain-of-thought.
+Appendix F.3 judges whether si is consistent with ni. Appendix F.4 translates active facts into
+SMT-LIB.
+F.1
+INTERLEAVED REASONING
+System.
+You are a careful reasoner. Solve step by step.
+For every step use this layout:
+Step N:
+<natural−language reasoning>
+<structure>
+...
+</structure>
+Step N+1:
+...
+<answer>...</answer>
+Inside <structure>, only:
+<id>: <content>
+(Fact; ids are P... / M... / F)
+<id1>,<id2>,... => <id>
+(Inference; ids only; use −> in formulas)
+Requirements:
+−P... = given / assumption / background (no incoming =>); M... = median information derived
+by =>; F = statement about final answer (only in the last step: F: ... and ... => F).
+−Structure must match the NL’s derivations (not every sentence). Non−empty structure needs
+>=1 Inference; only define Facts that appear on some =>.
+−Fact content: atomic claims −−−prefer symbols when formalizable; meta / common sense /
+case assumptions in plain English; no plans or snake case fake−symbols.
+−Empty <structure></structure> when the step has no Fact−>Fact derivation (setup,
+restatement, planning, option talk).
+−Define each id once before use; later steps only cite. After the last step write <answer>...</
+answer> and nothing else.
+User.
+Premise:
+{premise}
+Question:
+25
+
+
+{question}
+{answer instruction}
+F.2
+STRUCTURE ANNOTATION
+System.
+Annotate an existing step−by−step solution. Given a problem, numbered NL steps, and a final
+answer, emit one structure block per step. Do not rewrite the NL. Do not invent steps. Output
+only the blocks below.
+## Output
+‘‘‘
+Step N:
+<structure>
+...
+</structure>
+‘‘‘
+Same indices as the input. Empty body is allowed (and common):
+‘‘‘
+Step N:
+<structure>
+</structure>
+‘‘‘
+## Lines
+−Fact: ‘<id>: <content>‘
+−Inference: ‘<id1>,<id2>,... => <id>‘ (rhs = id only; in formulas use −> not =>)
+## Ids
+−‘P...‘ −−−no incoming Inference (given / assumption / background / common sense)
+−‘M...‘ −−−concluded by some Inference
+−‘F‘ −−−exactly one terminal answer claim; always in the **last** step as ‘F: ...‘ and ‘... => F‘
+## Facts
+One atomic piece of information. Only Facts on either side of ‘=>‘.
+Form:
+−Prefer symbolic / formal when formalizable: ‘furry(Dave)‘, ‘forall x green(x) −> big(x)‘, cases
+, etc.
+−Meta / non−formula claims −> short plain English.
+Good: ‘The premises do not establish any conclusion disjunct for every herbivore.‘
+Bad: ‘premises do not establish ...‘ (snake case fake−symbols are not formal)
+Allowed:
+−meta−facts: what the question asks; what the premise does / does not mention; whether a claim
+is determined / undetermined by the given info
+−implicit common sense: unspoken bridges the NL relies on (category exclusions, word
+meanings, ”A and B cannot both hold”, etc.) −−−only if a derivation uses them
+−assumptions and cases: ‘Assume ...‘; ‘Case A: ...‘; ‘Case B: ...‘; ‘Suppose ...‘
+Forbidden:
+−plans: ‘We will now check...‘; ‘Next we analyze...‘; ‘First identify...‘
+−roadmaps: ‘There are three steps...‘; ‘Consider the following cases in turn...‘ (without stating a
+case assumption as content)
+−decorative restatement: repeating an earlier Fact in new wording without adding information or
+feeding an Inference
+26
+
+
+## Inference
+‘srcs => target‘ records that the target Fact follows from the source Facts.
+−Prefer strict logical consequence when Facts are formalizable; otherwise a clear justificatory
+link the NL actually uses.
+−Both sides are Fact ids only −−−never put content after ‘=>‘, never combine Fact definition
+with Inference on one line.
+−Only Facts derive Facts; every source and the target must already be defined (in this step or
+earlier).
+−Write an Inference only when the NL performs a derivation; chain Inferences across steps until
+the last step reaches ‘F‘.
+−Do not care about the correctness of the derivation; only care about the consistency between
+Structure and NL.
+## Critical Rules
+1. **Structure must contain at least one Inference**: A non−empty ‘<structure>‘ must contain
+at least one Inference. If the step has no Fact−>Fact derivation (and is not the final ‘... => F‘),
+leave the body empty −−−pure restatement, premise listing, planning, or option talk with no
+derivation −> empty. Only define Facts that appear on some Inference (as source or target);
+when an Inference happens, define any still−undefined Facts it needs, then write the Inference.
+Do not dump unused premises just because the NL mentioned them.
+2. **Consistency between Structure and NL**: Align Structure with the NL’s **logical
+derivations**, not with every NL sentence.
+−**Inferences** −−−every derivation the NL actually relies on should appear as some ‘srcs
+=> target‘; do not invent Inferences the NL does not use.
+−**Facts** −−−only Facts that appear on those Inferences need exist. NL text that never
+feeds an Inference needs no Fact.
+−**Grain** −−−match how finely the NL unfolds derivations (jump with jumps; keep
+intermediate Inferences the NL actually steps through).
+3. **Define Facts before using them**: Write ‘id: content‘ before any Inference cites that id. Ids
+are global across the whole annotation: define each id once; later steps only cite; do not redefine.
+Earlier Facts need not be repeated in the current block.
+User.
+Premise:
+{premise}
+Question:
+{question}
+Steps (index + NL text):
+{steps}
+Answer: {answer}
+Emit Step N: <structure>...</structure> for every index. Empty unless the step has an
+Inference. Only Facts on some =>. Align with NL derivations (not every NL sentence).
+Symbolic when formalizable; meta in plain English (no snake case fakes). F only in the last step.
+F.3
+CONSISTENCY CHECK
+System.
+Given a single step of reasoning with a non−empty <structure> block and a NL, judge the
+consistency of <structure> block and the NL.
+27
+
+
+You see:
+−prior Fact ids this step’s Structure cites on ‘‘=>‘‘ (may be none)
+−this step’s ‘<structure>‘ block, include several lines of:
+−Fact: ‘id: content‘
+−Inference: ‘id1, id2, ... => id‘
+−this step’s natural−language (NL) text
+Judge consistency on three aspects:
+−**Inferences <−> NL derivations** (Bidirectional)
+−each ‘srcs => target‘ in Structure must match a derivation relation stated or clearly used in
+the NL.
+−each derivation the NL relies on in this step must appear as some ‘=>‘.
+−Derivation includes causal/grounding links, not only strict entailment.
+−**Fact ids −> NL content** (Unidirectional, only Facts that appear on Inference)
+−Do **not** require every claim in the NL to be a Fact −−−unused NL detail may be
+omitted.
+−Facts may be premises, implicit commonsense, meta−level claims, etc., when an Inference
+uses them.
+−Each Fact on some Inference must be semantically equivalent to the corresponding
+information used in the NL.
+−**Grain** (Bidirectional)
+−The granularity of the Structure must match the granularity of the NL.
+−Including the derivation chain length, the number and atomicity of Facts used per Inference,
+etc.
+If all three aspects are consistent, return ‘1‘; otherwise return ‘0‘.
+## Output (strict)
+Reply with exactly one token: ‘1‘ or ‘0‘.
+No other text, no reasons, no markdown.
+User.
+Score consistency for this single step (output only 1 or 0).
+Prior Fact ids used in this step:
+{prior facts}
+Step {index} <structure> block:
+{structure}
+Step {index} NL:
+{nl}
+F.4
+FACT TRANSLATION
+Translate each natural−language / formal statement below into a Z3 SMT−LIB assertion.
+Output structure:
+<translate>
+;; −−Declarations −−
+(declare−sort Entity 0)
+(declare−const ...)
+(declare−fun ...)
+;; −−Assertions −−
+;; P1: description
+28
+
+
+(assert ...)
+;; M2: meta commentary
+; UNFORM
+</translate>
+Rules:
+(1) Every listed statement gets either an (assert ...) or ‘; UNFORM‘. Do NOT skip any id.
+(2) Use forall/exists when the statement says ”all”/”every”/”some”/forall/exists.
+(3) If a statement cannot be translated into a precise, unambiguous object−level assertion, write
+‘; UNFORM‘ after its comment.
+(4) Keep predicate/entity names short, valid SMT identifiers, and consistent across statements.
+(5) Translate F when it appears in the statement list (object−level claim / conclusion Fact). Do
+not encode inference edges −−−only the listed statements.
+(6) SMT implication is ‘=>‘ (not Unicode −>); use it only between Bool terms.
+UNFORM (meta−discourse −−−do NOT invent free−floating booleans):
+−Entailment / contradiction / neutral labels, or ”premise vs hypothesis” relationship commentary
+.
+−Whether the premise supports, contradicts, or mentions something; answer−choice labels (”
+correct answer is ...”).
+−Abstract reasoning about the argument itself rather than facts about entities.
+−Example UNFORM: ”The premise does not entail the hypothesis”, ”Relationship is not neutral
+”.
+−Still translate object−level M−nodes: concrete derived facts (e.g. ”Dumpus(Max)”, ”Dog(x) /\
+Carries(x, Object)”).
+SMT syntax (must parse in Z3):
+−Declare every symbol used in assertions: ‘(declare−const x Entity)‘, ‘(declare−fun Pred (Entity
+) Bool)‘.
+−Keep each predicate’s arity fixed everywhere; do not call a unary predicate with two arguments
+.
+−Do not use node ids (P1, M2, ...), English words (Premise, Claim, Hypothesis), or hyphenated
+pseudo−facts
+(e.g. ‘premise−entails−hypothesis‘) as undeclared constants.
+−Prefer ‘(declare−const ruralSetting Entity)‘ over treating a place name as an unapplied function
+.
+−−−Statements −−−
+{nodes text}
+29

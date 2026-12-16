@@ -1,0 +1,2569 @@
+Can’t Be Done or Can’t Do? Attributing Abstention
+in Decentralized Heterogeneous Multi-Agent Systems
+Guojun Zhu * 1 2 Zhi Zhang * 3 Xinyou Chen * 4 Doudou Zhou 2
+Abstract
+When an agent in multi-agent systems (MAS)
+abstains, other agents must judge whether the
+task cannot be done or the agent cannot do it.
+Blaming the task wrongly gives up an answer-
+able task, and blaming the agent wrongly keeps
+the MAS asking until someone fabricates an an-
+swer. Existing MAS trust self-reported causes,
+which mostly blame the task, or count abstentions,
+so they cannot reduce one error without raising
+the other. In a heterogeneous MAS, however,
+who abstained reveals the cause, because agents
+differ in how often they abstain on answerable
+tasks. We propose WHOA (WHO Abstained),
+which profiles each agent on a few labeled tasks
+with a latent-class model of abstentions and an-
+swers. In deployment, each agent computes the
+posterior that a task is unanswerable from the
+profiles of the agents who abstained, and decides
+whether to deliver an answer, abstain or keep ask-
+ing. We also give theoretical guarantees that us-
+ing who abstained beats counting abstentions. On
+MuSiQue, WHOA lowers both errors and outper-
+forms eight baselines in error rate, accuracy and
+paired accuracy. Code and data are available at
+github.com/zgj19stat/whoa.
+1. Introduction
+Agents are now deployed to complete entire tasks for users.
+An agent has two parts: a large language model (LLM) that
+reasons and the surrounding software, called a harness. Yet
+not all tasks can be completed: some lack key information
+or rest on false premises, and others exceed the agent’s abil-
+ity. In either case, the agent should abstain, that is, stop
+*Equal contribution 1School of Mathematical Sciences, Univer-
+sity of Chinese Academy of Sciences 2Department of Statistics and
+Data Science, National University of Singapore 3Department of
+Statistics and Data Science, University of California, Los Angeles
+4Department of Statistics and Data Science, Tsinghua University.
+Correspondence to: Doudou Zhou <ddzhou@nus.edu.sg>.
+Preprint. December 8, 2026.
+without delivering an answer (Wen et al., 2025; Luo et al.,
+2026; Liu et al., 2026). In practice, however, agents often
+fail to abstain, and both parts are to blame. LLMs halluci-
+nate plausible facts, and reasoning fine-tuning even lowers
+abstention performance by 24% on average (Kirichenko
+et al., 2025). Meanwhile, most harnesses retry on failure
+and push agents to keep trying rather than stop (Xie et al.,
+2026). Furthermore, a useful abstention should also state its
+cause. Following Wen et al. (2025), task-driven abstention
+(“can’t be done”) occurs when the task is unanswerable,
+whereas model-driven abstention (“can’t do”) occurs when
+an answerable task exceeds the agent’s ability. Yet agents
+are also poor at attribution, so their self-reported causes
+are unreliable. On ConfuseBench and UA-Bench, LLMs
+mostly blame the task (Liu et al., 2025; Ren et al., 2026). A
+single agent thus struggles both to stop when it should and
+to explain why it stopped.
+(a) Same Words, Different Causes
+Material
+Who
+What
+True Cause
+Answerable
+F
+GPT-6 Luna
+✗Can’t be done.
+Can’t do
+Misread:
+over-abstention
+Unanswerable
+A
+Claude Opus 5.5
+✗Can’t be done.
+Can’t be done
+Misread:
+under-abstention̸
+=
+≠
+=
+(b) Push the Pareto Frontier
+0
+10
+20
+30
+40
+50
+Over-abstention rate (%)
+0
+5
+10
+15
+20
+25
+30
+Under-abstention rate (%)
+Pareto Frontier
+Baselines: More running cost,
+still on the frontier
+More running cost
+4 agents
+6
+8
+WHOA
+Figure 1. Motivation of WHOA on MuSiQue-Audited. (a) Two
+records from a task pair. (b) Grey dots are the 116 baseline settings,
+which use the same six agents as WHOA at the filled diamond.
+1
+arXiv:2612.10746v1  [cs.MA]  7 Dec 2026
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+A natural idea is to combine multiple agents into multi-
+agent systems (MAS), in which agents review one another’s
+answers, vote or debate before delivering an answer or ab-
+staining (Feng et al., 2024; Karge, 2026; Madhusudhan
+et al., 2026; Wang et al., 2026). Most existing MAS, how-
+ever, leave the final decision to a single role, such as the
+Verifier in MM-AQA (Madhusudhan et al., 2026) or the
+orchestrator in EARS (Xie et al., 2026). Once the deciding
+role misreads an abstention, no other agent can correct it.
+We therefore consider decentralized MAS (Zhan et al., 2026;
+Zhu et al., 2026; Shah et al., 2026), which leave the final
+decision to a MAS-wide rule instead of a single role. Each
+agent posts its stance as a record on a shared board, and
+the rule aggregates all records. A stance is either an answer
+or an abstention with a self-reported cause. An abstention
+thus remains on the board as a record, and later agents must
+judge whether the MAS should abstain or ask another agent.
+As illustrated in Figure 1(a), misreading this record causes
+two opposite errors. Mistaking model-driven for task-driven
+abstention leads to over-abstention, in which the MAS gives
+up an answerable task. The reverse mistake leads to under-
+abstention, in which the MAS keeps asking until an agent
+fabricates an answer to an unanswerable task.
+Existing MAS handle an agent’s abstention in two main
+ways: trusting self-reported causes (Xie et al., 2026), or
+asking more agents and aggregating stances via voting,
+Reasoner–Verifier checks or debate (Madhusudhan et al.,
+2026; Wang et al., 2026). Both approaches can only trade
+off the two errors along a Pareto frontier. In MM-AQA,
+no setting exceeds 65% accuracy on both answerable and
+unanswerable tasks at once (Madhusudhan et al., 2026), and
+in our experiments, existing methods merely slide along
+this frontier even at higher running cost (Figure 1(b)). Nei-
+ther approach considers who abstained: self-reported causes
+are unreliable, and aggregation counts abstentions as inter-
+changeable votes. Moreover, prior work often uses homo-
+geneous MAS (Madhusudhan et al., 2026; Du et al., 2024),
+in which who abstained carries no extra information, so the
+Pareto frontier is unavoidable (Property 1). We therefore
+turn to heterogeneous MAS, which commonly mix stronger,
+more expensive LLMs with weaker, cheaper ones to balance
+performance and cost (Ye et al., 2025).
+In heterogeneous MAS, however, who abstained is itself
+a clue. Suppose agents A and B abstain equally often on
+unanswerable tasks, whereas on answerable tasks A rarely
+abstains and B often does. A “can’t be done” record from A
+is then stronger evidence that the task is unanswerable than
+the same record from B. Figure 1(a) shows a MuSiQue-
+Audited task pair that asks “What language was used by the
+author of Train to Pakistan?” On the answerable version,
+almost all other agents answer “English”, but GPT-6 Luna
+overlooks a supporting passage and reports its own blind
+spot as a flaw in the task: “Doesn’t look like anything to
+Luna.”1 On the unanswerable version, with that passage
+removed, Claude Opus 5.5 posts the same “can’t be done”
+record, and this time the task truly cannot be answered. The
+same words have different causes, and here the answer to
+“Can’t be done or can’t do?” lies in who abstained. Inferring
+hidden truth from reporters of unequal reliability is a classic
+statistical problem. Item response theory (IRT) and latent-
+truth inference in crowdsourcing address closely related
+settings and have recently been used to model LLM abil-
+ity (Maia Polo et al., 2024; Song et al., 2025) and aggregate
+LLM judgments (Sun et al., 2025).
+Who should use this clue? The simplest idea is to show
+the LLM abstention records signed with the name of the
+agent who posted them and let it decide. In our exploratory
+experiments, however, LLMs barely use signatures without
+harness guidance (Appendix B.2). Using “who abstained”
+therefore belongs in the harness rather than the LLM. We
+show the LLM only anonymous records and give the har-
+ness two responsibilities: to infer whether each abstention is
+more likely task-driven or model-driven and to pick the next
+task and query for an idle agent. Both responsibilities re-
+quire knowing how often each agent abstains on answerable
+and unanswerable tasks. To this end, we formulate a prob-
+abilistic model for the stances on the shared board. In this
+model, each task has a latent class of answerability and a
+difficulty, and each agent has a profile of ability, caution, sus-
+ceptibility and hallucination tendency. Self-reported causes
+enter as noisy labels, and the profiles are estimated before
+deployment on a small set of profiling tasks. With these
+profiles, the Attributor in the harness computes the posterior
+probability that a task is unanswerable, weighting each ab-
+stention by the profile of the agent who posted it rather than
+assuming which agent is more trustworthy (Remark A.1).
+The Router uses the same profiles to pick the task and query
+with the largest expected gain for an idle agent. We call this
+method WHOA (WHO Abstained).
+Our contributions are fourfold. First, we formulate absten-
+tion attribution in MAS and show that misreading the cause
+of an abstention drives the trade-off along the Pareto frontier.
+Second, we propose WHOA, a two-stage method that mod-
+els abstentions and answers through each agent’s profile.
+Third, we provide theoretical guarantees for using “who
+abstained”. Finally, we audit and release MuSiQue-Audited.
+With six LLMs, WHOA outperforms all eight baselines in
+error rate, accuracy and paired accuracy, and its error rate
+keeps falling as running cost grows.
+1Adapted from “Doesn’t look like anything to me,” which the
+AI agents say in the TV series Westworld.
+2
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+2. Related Work
+Abstention of a single agent. Abstention was first studied
+for a single LLM, which should decline to answer when a
+question is flawed or beyond its ability (Wen et al., 2025;
+Kirichenko et al., 2025), and has recently been extended to
+agents (Luo et al., 2026; Liu et al., 2026) and to benchmarks
+that ask a model to explain why it abstains (Liu et al., 2025;
+Ren et al., 2026). These works evaluate an agent’s own
+abstention, whereas WHOA asks how the other agents in a
+MAS should read it.
+Abstention in MAS. Several MAS already use multiple
+LLMs to decide whether to abstain, from multi-LLM collab-
+oration (Feng et al., 2024) and Reasoner–Verifier pipelines
+(Madhusudhan et al., 2026) to conformal aggregation after
+debate (Wang et al., 2026) and voting among agents that
+abstain when unsure (Karge, 2026). Others decide whether
+to collaborate at all (Wei et al., 2026) or let sub-agents re-
+port their reasons to an orchestrator (Xie et al., 2026). In
+these MAS, a fixed role makes the final call or abstentions
+count as interchangeable votes, and none of them reads an
+abstention against the profile of the agent who posted it.
+Decentralized MAS and conformity. Decentralized MAS
+coordinate through a shared board instead of a central or-
+chestrator (Zhan et al., 2026; Zhu et al., 2026; Shah et al.,
+2026; Mieczkowski et al., 2026). LLM agents in a MAS
+also conform to their peers: they compromise between ex-
+perts and non-experts, defer to reviewers who approved a
+wrong answer, and cascade after early answers (Pappu et al.,
+2026; Shehata & Li, 2026; Hashemi et al., 2026), while
+withheld dissent locks a discussion into a wrong initial ma-
+jority (Mansuri et al., 2026). WHOA shows that abstention
+records spread in the same way (Appendix B.2) and models
+this through the susceptibility of each agent.
+Ability modeling and latent-truth inference. Heteroge-
+neous MAS built on different LLMs can outperform homo-
+geneous ones (Ye et al., 2025), and the differences among
+LLMs can be measured by IRT for evaluation with few ex-
+amples (Maia Polo et al., 2024) or for routing queries (Song
+et al., 2025). Latent-truth inference from crowdsourcing
+likewise weights LLM judges by their reliability (Sun et al.,
+2025). These models describe answers on answerable tasks,
+whereas the probabilistic model of WHOA adds a latent
+class of answerability, so that each abstention informs both
+the task and the agent who posted it.
+3. WHOA
+Using “who abstained” distinguishes the two causes of ab-
+stention, yet “who” means more than an agent’s LLM. Dif-
+ferences across models cannot be captured by their names
+alone. We therefore characterize each agent by a numerical
+profile of ability, caution in abstaining, susceptibility to ear-
+lier records and hallucination tendency, namely how often it
+still answers unanswerable tasks. Because each agent’s pro-
+file and the system-level parameters shared across the MAS
+must be learned from labeled data, WHOA has two stages
+(Figure 2). Stage 1 estimates these parameters on a small
+set of labeled tasks, called profiling tasks, following Wang
+et al. (2026) and Karge (2026). In deployment, Stage 2 uses
+these profiles to attribute each abstention, pick the next task
+for an idle agent and decide on each task whether the MAS
+abstains, delivers an answer or keeps asking.
+3.1. Stage 1: Profiling
+Let C denote the set of profiling tasks, each with known
+labels. On each task, every agent reads the same material
+in separate sessions and states a stance, either answering
+with quotes from the material or abstaining with a self-
+reported cause (“can’t be done” or “can’t do”). The counts
+of anonymous records shown to each agent are randomly
+assigned to separate task difficulty from the effect of these
+records. An agent that abstains is prompted for a forced
+answer, which is scored to separate ability from caution.
+The probabilistic model of WHOA describes these stances
+as follows. Let Zj ∈{0, 1} equal 1 if task j is unanswer-
+able, with P(Zj = 1) = ρ, and let each answerable task
+(Zj = 0) have difficulty βj ∼F = N(0, ν2). For agent i
+on task j, let Aij, Yij ∈{0, 1} indicate abstention (Aij = 1)
+and a correct answer (Yij = 1), and let Vij ∈N3 be the
+displayed counts of the three kinds of anonymous records
+(“can’t be done”, “can’t do” and “willing to answer”). Ab-
+stention follows different mechanisms on unanswerable and
+answerable tasks. For Aij and Yij, the model specifies
+P(Aij = 1 | Zj = 1) = 1 −εi,
+P(Aij = 1 | Zj = 0, βj) = σ(αβj −θi + τi + κ⊤
+i Vij),
+P(Yij = 1 | Zj = 0, βj) = σ(θi −βj) =: pij,
+(1)
+where σ(x) = 1/(1+e−x) and α > 0 is the difficulty slope.
+Agent i’s profile consists of its hallucination tendency εi,
+ability θi, caution τi and susceptibility κi ∈R3. The two
+probabilities given Zj = 0 take the ability-minus-difficulty
+form of IRT (Song et al., 2025). A larger εi means agent
+i answers unanswerable tasks more often. On answerable
+tasks, higher θi and lower τi reduce abstention, and the three
+entries of κi measure how much one additional displayed
+record of each kind changes the log-odds of abstaining.
+Given abstentions alone, θi and τi enter only through their
+difference, and answer correctness separates them.
+When agent i abstains on task j, let Sij ∈{0, 1} be its
+self-reported cause, with Sij = 1 for “can’t be done” and
+Sij = 0 for “can’t do”. WHOA treats Sij as a noisy label
+3
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Stage 1: Profiling
+Once, before deployment
+Shared Board
+Labeled Tasks
+✓
+✗
+✓
+Answerable or not, with
+stances and correctness
+Fit the
+probabilistic model
+Agent Profiles
+Ability
+Caution
+A
+B
+C
+D
+E
+F
+Task Pool
+j
+A ✗
+C ✗
+E ✗
+B ✓
+D ✗
+F ✓
+Review Pool
+Claim review: disputed fact
+Formal review: doubtful answer
+Stage 2: Attributing Abstentions with Profiles
+Profiles of Agents A–F
+Read pools
+Router
+Gain Bj(h)
+j
+λ
+Take the task where agent i
+has the top gain above λ
+LLM
+i
+j
+✓Answer + cites
+✗Abstain + cause
+Agent i works on task j
+and posts a stance
+Attributor
+A ✗
+C ✗
+E ✗
+¯π
+πj
+Compute the posterior πj
+and compare with ¯π
+MAS Answer
+MAS Abstain
+Keep Asking
+Back to Task Pool or Review Pool
+Agent
+Task in Task Pool
+Task in Review Pool
+Figure 2. Overview of WHOA. Stage 1 fits the probabilistic model of WHOA to the stances, self-reported causes and answer correctness
+on profiling tasks, once before deployment. The bars illustrate the ability θi and caution τi of agents A–F. Stage 2 shows one round of
+agent i, and every agent runs the same round on the shared board, with no central orchestrator.
+of the true cause,
+P(Sij = 1 | Aij = 1, Zj = 1) = 1 −η1,
+P(Sij = 1 | Aij = 1, Zj = 0) = η0,
+(2)
+where the misreporting rates η0 and η1 are shared across
+the MAS. Let Dj denote the records on task j, namely
+its stances and, in Stage 2, the results of the checks in
+Section 3.2, and write µij(β) = P(Aij = 1 | Zj = 0, βj =
+β). From Eqs. (1) and (2), taking the product over the
+agents that have stated a stance gives the likelihood L1(Dj)
+when task j is unanswerable and L0(Dj | β) when it is
+answerable:
+L1(Dj) =
+Y
+i
+
+(1 −εi)(1 −η1)Sijη1−Sij
+1
+	Aijε1−Aij
+i
+,
+(3)
+L0(Dj | β) =
+Y
+i
+
+µij(β)ηSij
+0
+(1 −η0)1−Sij	Aij
+×
+
+1 −µij(β)
+	1−Aij.
+(4)
+Let Θ denote all agent profiles and the system-level pa-
+rameters (α, ν, η0, η1). We estimate Θ by maximizing the
+marginal likelihood on C,
+ˆΘ = arg max
+Θ
+X
+j∈C
+[Zj log L1(Dj) + (1 −Zj) log LY
+0 (Dj)],
+(5)
+where LY
+0 (Dj) =
+R
+L0(Dj | β) P(Yj | β) dF(β). Here
+Yj collects the answer-correctness observations on task j,
+with P(Yj | β) following from Eq. (1) and a correlation r
+between repeated answers of one agent, estimated together
+with Θ (Appendix B.3). We set ρ to its maximum likelihood
+estimate, the share of unanswerable tasks in C.
+Beyond stances, WHOA also uses check results and the
+quote features of an answer. For agent k’s answer on task
+j, the quote features ekj include the share of quotes found
+in the material, how many distinct paragraphs they cover,
+whether adjacent reasoning steps share an entity and whether
+the reasoning relies on outside knowledge. By cross-fitting
+on C, Stage 1 obtains three groups of coefficients: the quote-
+feature coefficients (ˆω, ˆγ) for adjusting the posterior proba-
+bility that a task is unanswerable and the answer-correctness
+probability, the likelihood ratio LRm(o) of agent m’s check
+result o and the recalibration coefficients (ˆζ0, ˆζ1) that align
+this posterior with observed frequencies on C. Appendix B.3
+gives the estimation details.
+4
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+3.2. Stage 2: Attributing Abstentions with Profiles
+In deployment, each agent runs the same round. The Router
+picks a task and a query for an idle agent, its LLM carries
+out the query, and the Attributor updates the posterior and
+decides how to proceed. The Router and the Attributor
+follow fixed, interpretable rules, so no central orchestrator
+is needed. Open tasks sit in two pools. In the task pool,
+tasks await more stances, and agents see only anonymous
+earlier records. Tasks enter the review pool when stances
+conflict or an answer needs verification before closing, and
+on these tasks agents also see the existing answers, quotes
+and reasons to perform one of two checks. In a claim review,
+an agent determines whether the material states a disputed
+fact, whereas in a formal review, an agent new to the task
+examines all answers and reasons.
+Write L0(Dj) =
+R
+L0(Dj | β) dF(β). By Bayes’ rule and
+Eqs. (3) and (4), the Attributor computes, from the stances
+in Dj, the posterior probability that task j is unanswerable,
+πj =
+ρL1(Dj)
+ρL1(Dj)+(1−ρ)L0(Dj).
+(6)
+Let ˆpkj = E[σ(θk −βj) | Dj, Zj = 0] denote agent k’s
+answer-correctness probability. The Attributor then incorpo-
+rates the quote features of each answer and the result of each
+check with the Stage 1 coefficients (Eqs. (B.1) and (B.2) in
+Appendix B.3). The posterior and the answer-correctness
+probability used for decisions are
+logit ˇπj = ˆζ0 + ˆζ1 logit πj +
+X
+k∈Aj ˆω⊤ekj
++
+X
+(m,o)∈Oj log LRm(o),
+logit ˇpkj = logit ˆpkj + ˆγ⊤ekj,
+(7)
+where Aj is the set of agents that have answered task j and
+Oj collects the check results on task j, each with the agent
+m that gave it. The coefficients (ˆζ0, ˆζ1) recalibrate πj, and
+each term of the two sums adds the log-likelihood ratio of
+one piece of evidence, as Bayes’ rule does when the pieces
+are conditionally independent given Zj.
+The posterior πj reflects who abstained. Consider an agent
+i that usually abstains on unanswerable tasks (small εi). If
+θi −τi is large, it rarely abstains on answerable tasks and its
+abstention sharply raises πj, whereas if it also often abstains
+on answerable tasks, its abstention barely changes πj. Rules
+that only count abstentions cannot make this distinction.
+Let a rule ϕ(Dj) ∈[0, 1] give the probability that the MAS
+abstains on task j, with over-abstention rate RA(ϕ) = E[ϕ |
+Zj = 0] and under-abstention rate RU(ϕ) = E[1−ϕ | Zj =
+1]. Write A·j = (A1j, . . . , Anj) for the abstention vector of
+the n agents on task j and s(A·j) = P
+i Aij for the number
+of abstentions. We say that the agents state their stances
+independently when Vij = 0 for all i, that is, without seeing
+any earlier records, in which case µij(β) = σ(αβ −θi +τi).
+Property 1. Suppose that the agents state their stances
+independently and only A·j is observed. Let R∗(t) =
+inf{RU(ϕ) : RA(ϕ) ≤t}, and let R∗
+S(t) be the same infi-
+mum over rules that depend only on s(A·j).
+(i) If θi −τi and εi ∈(0, 1) are the same for all i, then
+s(A·j) is a sufficient statistic for Zj and R∗
+S(t) =
+R∗(t) for all t ∈[0, 1]. At difficulty β∗= (θ1 −
+τ1 + logit(1 −ε1))/α, an answerable task and an
+unanswerable task give the same distribution of A·j.
+(ii) If εi ∈(0, 1) is the same for all i and there exist i̸ = k
+with θi −τi̸ = θk −τk, then R∗(t) < R∗
+S(t) for some
+t ∈(0, 1), and there exists a rule whose RA and RU
+are both strictly lower than those of some rule optimal
+among rules that depend only on s(A·j).
+Property 1 makes the contrast between counting abstentions
+and using who abstained precise. In homogeneous MAS,
+who abstained carries no extra information: no rule can
+improve on the Pareto frontier of counting abstentions, and
+answerable tasks of difficulty β∗are indistinguishable from
+unanswerable tasks. This frontier matches the trade-off
+observed in MM-AQA (Madhusudhan et al., 2026). Once
+two agents differ in θi −τi, the number of abstentions is no
+longer sufficient, and using who abstained can lower both
+error rates at once.
+Given ˇπj and ˇpkj, the Router picks a task and a query for
+an idle agent. If agent k’s answer is delivered, the ex-
+pected net score is Gkj = (1 −ˇπj)ˇpkj −cuˇπj, where a
+correct answer scores 1 and cu is the cost of answering an
+unanswerable task. The candidate answerers Kj are the
+agents that have stated a stance on task j, since abstaining
+agents can be prompted for a forced answer. Closing task
+j means that the MAS abstains, which scores 0, or deliv-
+ers an answer, and the value of closing it immediately is
+Γj(Dj) = max{0, maxk∈Kj Gkj}. A query h on task j
+asks one agent to state a stance or check a disputed claim.
+Using the profile of that agent, the Router predicts the dis-
+tribution of the result oh and computes the expected gain
+Bj(h) =
+X
+o
+P(oh = o | Dj)Γj(Dj ∪{o})−Γj(Dj). (8)
+Only a query whose result can change the closing action
+has Bj(h) > 0. The Router lets the idle agent take task j
+only if a query of the idle agent has the largest gain among
+the queries of all agents on task j, and otherwise leaves task
+j to the agent with that query. Among such tasks, the idle
+agent takes the one with the largest gain if this gain exceeds
+the asking cost λ, and otherwise takes no task.
+The Attributor keeps task j open while it is worth ask-
+ing further and moves to close it otherwise. With k∗=
+arg maxk∈Kj Gkj and thresholds ¯π and ¯g, it applies the
+5
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+top-down rule
+Decision =
+
+
+
+
+
+
+
+
+
+keep asking,
+maxh Bj(h) > λ,
+abstain,
+ˇπj ≥¯π,
+deliver k∗’s answer,
+Gk∗j ≥¯g,
+run a formal review,
+otherwise.
+(9)
+While the MAS keeps asking or a formal review is pend-
+ing, task j remains in the task pool or the review pool. If
+an answer still cannot be delivered after a formal review,
+the Attributor withholds it and the MAS abstains. If k∗is
+chosen for delivery and has abstained, it is prompted for
+a forced answer, which directly reduces over-abstention.
+Algorithm B.1 in Appendix B.3 gives the full steps.
+4. Theoretical Guarantees
+This section studies the attribution step of Stage 2: each of n
+agents states its stance once on a random task j drawn as in
+Section 3.1, and a rule ϕ decides from Dj whether the MAS
+abstains. The attribution risk is R(ϕ) = ρRU(ϕ) + (1 −
+ρ)RA(ϕ), with minimum R∗
+n = infϕ R(ϕ). Write x ∧y =
+min{x, y} and bη =
+p
+η0(1 −η1)+
+p
+(1 −η0)η1 ∈[0, 1],
+which equals 1 exactly when self-reported causes carry no
+information (η0 = 1 −η1). Define
+Dij(β) = −log
+hq
+εi (1 −µij(β))
++ bη
+q
+(1 −εi) µij(β)
+i
+,
+(10)
+Dn(β) =
+1
+n
+Pn
+i=1 Dij(β) and D∗
+n = infβ Dn(β). Here,
+Dij(β) is the Bhattacharyya distance between the distri-
+butions of one stance of agent i on an unanswerable task
+and on an answerable task of difficulty β. We call D∗
+n the
+attribution exponent, as it governs the exponential rate in
+Theorem 1. It is the average distance at the difficulty where
+answerable tasks look most like unanswerable ones.
+Assumption 1. There exist constants ε ∈(0, 1/2], M,
+0 < α ≤¯α and 0 < ν ≤¯ν, independent of n, such
+that εi ∈[ε, 1 −ε] and |θi −τi| ≤M for all i, α ∈[α, ¯α]
+and ν ∈[ν, ¯ν].
+Assumption 1 asks only for bounded profiles, matching the
+bounded intervals to which Stage 1 restricts every parameter.
+Theorem 1. Suppose that Assumption 1 holds, the agents
+state their stances independently, and bη > 0. Then
+R∗
+n ≥ρ ∧(1 −ρ)
+2
+Z
+e−2nDn(β) dF(β),
+R∗
+n ≤
+e
+√
+3
+2 bη√ε n3/2 e−nD∗
+n.
+(11)
+Theorem 1 bounds R∗
+n from both sides with the same Dn.
+The upper bound decays with the exponent D∗
+n, the lower
+bound integrates e−2nDn(β) over F, and the two exponents
+match up to a factor of 2. Whether the attribution risk
+decays exponentially is thus determined by D∗
+n, through
+which the MAS size, the differences among agents and the
+information in self-reported causes all enter.
+A counting rule ϕ decides from s(A·j) alone and treats
+abstentions as interchangeable votes, like majority voting.
+Theorem 2. Suppose that Assumption 1 holds and the
+agents state their stances independently. There exist cS > 0
+and n0, depending only on the constants in Assumption 1,
+such that every counting rule ϕ satisfies, for n ≥n0,
+R(ϕ) ≥cS (ρ ∧(1 −ρ)) n−1/2.
+(12)
+Theorem 2 shows that the attribution risk of every count-
+ing rule falls no faster than n−1/2, however much the
+agents differ, far slower than the exponential rate in Theo-
+rem 1. The reason is that some β gives answerable tasks the
+same E[s(A·j)] as unanswerable tasks, so s(A·j) cannot
+separate the two classes near this β.
+Corollary 1. Suppose that Assumption 1 holds, the agents
+state their stances independently, bη > 0 and D∗
+n ≥D > 0.
+Let R∗
+n,S be the infimum of R(ϕ) over counting rules ϕ.
+Then there exists a constant c > 0 such that R∗
+n,S/R∗
+n ≥
+c n−2enD for n ≥n0.
+Corollary 1 is our central result: in a heterogeneous MAS,
+the gap between using who abstained and counting ab-
+stentions grows exponentially with the MAS size.
+Further results. Appendix A.1 states these results, and
+Appendix A gives all proofs. First, more agents cannot
+rescue rules that trust self-reported causes: both errors stay
+above floors set by the first agent asked (Property A.1), as
+EARS shows in Appendix B.3. Second, the exponential
+rate survives the effect of earlier records once the likelihood
+conditions on the records each agent saw, whereas ignoring
+this effect inflates πj and hence over-abstention, which is
+why WHOA models susceptibility (Theorem A.1). Third,
+the profiling tasks suffice to learn the profiles: their design
+identifies them, and the extra risk of using ˆΘ shrinks at the
+rate |C|−1/2 (Theorem A.2). Fourth, the Router asks only
+where a result can matter, since Bj(h) > 0 only when some
+result of h can change the closing action (Corollary A.2).
+Finally, the most informative agent need not be the most
+accurate: agent i contributes through the gap between 1−εi
+and µij(β) rather than through pij (Remark A.1).
+5. Experiments
+5.1. Setup and Baselines
+Dataset and agents. MuSiQue-Full (Trivedi et al., 2022) is
+a multi-hop question answering dataset, in which answering
+6
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+a question takes two to four hops, each finding one fact in
+one supporting passage. Each question has an answerable
+version, which contains the supporting passages of all hops,
+and an unanswerable version, which lacks the supporting
+passage of at least one hop. Each version is one task, and
+the two versions of a question form a pair. Some labels of
+MuSiQue-Full disagree with the passages, so we audit every
+pair against its passages with LLM auditors and replace
+the 312 mislabeled pairs, which gives MuSiQue-Audited
+(Appendix B.1). MuSiQue-Audited has 150 profiling pairs
+and 1,500 evaluation pairs. The MAS has six agents, driven
+by Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku
+5.5, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna, and all
+methods in Table 1 draw on these six agents.
+Metrics. On answerable tasks, RA is the over-abstention
+rate and CA the correct-delivery rate. On unanswerable
+tasks, RU is the under-abstention rate and CU the correct-
+abstention rate. The average error rate Err = (RA +RU)/2
+equals the attribution risk of Section 4 at ρ = 1/2, and the
+average accuracy Acc = (CA + CU)/2 further requires
+each delivered answer to be correct. The paired accuracy
+PAcc (Liu et al., 2026), the share of pairs whose two ver-
+sions are both handled correctly, directly tests whether a
+method tells the two versions apart. The running cost is
+the price of all calls except those of the LLM judge that
+grades delivered answers, in US dollars per 1,000 tasks at
+the prices of Amazon Bedrock (Appendix B.3).
+Baselines. Except for MM-AQA and CSC, the eight base-
+lines ask at most K of the six agents, with K from 1 to 6.
+Three common practices in MAS ask more agents and com-
+bine their stances: First Answer asks agents in a random
+order and delivers the first answer (Xie et al., 2026), All-
+Approve delivers that answer only if all other asked agents
+approve it (Feng et al., 2024; Madhusudhan et al., 2026),
+and Majority Vote decides by majority whether to answer
+or abstain (Wang et al., 2023; Karge, 2026). Three recent
+MAS follow their own rules for abstention: EARS (Xie
+et al., 2026) trusts self-reported causes, abstaining at the
+first “can’t be done” and asking the next agent after a “can’t
+do”, MM-AQA (Madhusudhan et al., 2026) lets a Verifier
+approve the answer of a Reasoner, ask for a revision or ab-
+stain, and CSC (Wang et al., 2026) lets three agents debate
+and delivers an answer only when a conformal prediction set
+at a given miscoverage level contains this answer alone. Two
+baselines model differences among agents: MIRT-Router
+asks agents in the order of their performance predicted by
+the IRT module of IRT-Router (Song et al., 2025), with a
+cost setting that also penalizes price, and Weighted Vote
+weights each stance by the reliability of its agent and ab-
+stains when the resulting posterior probability that a task
+is unanswerable reaches a threshold. Appendix B.3 gives
+their full rules and settings. WHOA uses cu = 1, ¯π = 0.90,
+¯g = 0 and λ = 0.02. The errors of WHOA barely change
+for λ from 0.01 to 0.05, and the thresholds ¯π and ¯g are
+nearly optimal on the profiling tasks (Appendix B.4).
+5.2. Results
+In Figure 3, WHOA with six agents lies to the lower left of
+every baseline curve, and none of the 116 baseline settings
+in Figure 1(b) beats WHOA on both errors. The baseline
+curves show why asking more agents does not help. Each
+baseline reads every abstention the same way, and asking
+more agents only amplifies this fixed reading. First Answer
+treats an abstention as “can’t do” and asks the next agent,
+so each extra agent is one more chance to fabricate an an-
+swer, and its under-abstention rate nearly triples as K grows
+from 1 to 6. All-Approve lets any asked agent withhold an
+answer, so each extra agent is one more chance to give up
+an answerable task. WHOA instead weighs each abstention
+by who posted it. An abstention from an agent that rarely
+abstains on answerable tasks is strong evidence that the task
+cannot be done, and one from an agent that often does is
+weak evidence, so WHOA lowers both errors at once. The
+middle panel shows the same pattern. In the right panel, ev-
+ery baseline setting lies above the curve of WHOA. WHOA
+stops asking once another stance is not worth the asking
+cost λ, so it makes 2.46 calls per task and costs about half as
+much as MM-AQA and a third as much as CSC in Table 1.
+Table 1 gives each baseline its setting with the lowest Err
+on the evaluation tasks, and WHOA still outperforms all of
+them in Err, Acc and PAcc, with every paired 95% interval
+of Err and Acc excluding zero (Table B.2). The ranking of
+the baselines also points to who abstained. MIRT-Router,
+EARS and Weighted Vote, which use differences among
+agents, beat the other five baselines in every metric, yet each
+uses only part of these differences. MIRT-Router ignores
+whether a task is answerable, and Weighted Vote delivers
+answers without checking their quotes (Appendix B.3). The
+gain of WHOA is largest in PAcc, 3.67% over the best
+baseline, because the two versions of a pair can receive the
+Table 1. Err, Acc and PAcc of each method, in %, with the standard
+deviation over the five repeats in parentheses. Each baseline uses
+its setting with the lowest Err. The best setting of EARS follows
+the order of MIRT-Router and gives the same results.
+METHOD
+ERR
+ACC
+PACC
+FIRST ANSWER
+16.92 (0.54) 78.16 (0.42) 59.61 (0.61)
+ALL-APPROVE
+17.69 (0.31) 78.35 (0.16) 59.11 (0.30)
+MAJORITY VOTE
+16.95 (0.46) 79.77 (0.33) 60.93 (0.69)
+MM-AQA
+19.40 (0.24) 77.17 (0.48) 55.55 (0.93)
+CSC
+19.35 (0.08) 76.95 (0.05) 56.60 (0.16)
+MIRT-ROUTER
+15.16 (0.17) 81.17 (0.15) 64.28 (0.34)
+EARS
+15.16 (0.17) 81.17 (0.15) 64.28 (0.34)
+WEIGHTED VOTE 15.89 (0.39) 80.54 (0.41) 62.76 (0.79)
+WHOA
+12.75 (0.47) 83.47 (0.46) 67.95 (0.66)
+7
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+20
+40
+Over-abstention rate (%)
+5
+10
+15
+20
+25
+30
+Under-abstention rate (%)
+4
+6
+8
+50
+60
+70
+80
+Correct delivery rate (%)
+65
+70
+75
+80
+85
+90
+95
+Correct abstention rate (%)
+4
+6
+8
+0
+50
+100
+Running cost (USD/1k tasks)
+10
+15
+20
+25
+30
+Average error rate (%)
+4
+6
+8
+First Answer
+All-Approve
+Majority Vote
+EARS
+MM-AQA
+CSC
+MIRT-Router
+MIRT-Router (cost)
+Weighted Vote
+WHOA (4, 6, 8 agents)
+ 
+ 
+Figure 3. Over-abstention and under-abstention rates (left), correct-delivery and correct-abstention rates (middle), and Err against the
+running cost (right). Colors group the baselines as in Section 5.1. Each curve varies K from 1 to 6, with Weighted Vote at the threshold
+0.5, except that the curve of CSC varies the miscoverage level from 0.05 to 0.50. EARS is drawn only at K = 1, since its six settings
+nearly coincide, and MM-AQA shows its four configurations of Appendix B.3 at the confidence threshold 0. Filled markers are the main
+settings of MIRT-Router, Weighted Vote, CSC and MM-AQA, and the cross is the cost setting of MIRT-Router. All baselines use the six
+agents of Section 5.1, as does WHOA at the filled diamond, and the hollow diamonds are WHOA with four and eight agents (Table 2).
+Table 2. Err, Acc and PAcc of WHOA with n = 4, 6 and 8
+agents, in %, with the standard deviation over the five repeats in
+parentheses, and the running cost in US dollars per 1,000 tasks.
+The MAS of four agents drops Claude Opus 5.5 and GPT-6.1 Sol,
+and that of eight agents adds Claude Fable 5.2 and GPT-6.2 Astra.
+n
+ERR
+ACC
+PACC
+RUNNING
+COST
+4 15.51 (0.13) 80.13 (0.13) 61.92 (0.31)
+15.80
+6 12.75 (0.47) 83.47 (0.46) 67.95 (0.66)
+35.76
+8 10.43 (0.31) 85.85 (0.33) 72.51 (0.71)
+73.45
+same “can’t be done” record (Figure 1(a)), and WHOA tells
+them apart by who abstained.
+More running cost also lowers the Err of WHOA (Fig-
+ures 1(b) and 3, Table 2). Without Claude Opus 5.5 and
+GPT-6.1 Sol, the strongest LLM of each provider, the other
+four agents cut the running cost from 35.76 to 15.80 US dol-
+lars per 1,000 tasks and still reach an Err of 15.51%, lower
+than every baseline in Table 1 except MIRT-Router and
+EARS, which cost nearly twice as much. Adding Claude
+Fable 5.2 and GPT-6.2 Astra raises the running cost to 73.45
+dollars and lowers Err to 10.43%, and both changes in Err
+have paired 95% intervals excluding zero (Appendix B.4).
+Unlike asking more agents in First Answer, adding agents
+to WHOA lowers over-abstention without raising under-
+abstention, because a new agent adds evidence about each
+abstention, not one more chance to fabricate an answer.
+The 150 profiling pairs are 10% of the evaluation pairs, rela-
+tively fewer labeled tasks than Wang et al. (2026) and Karge
+(2026) use for calibration. Even with 15 profiling pairs, 1%
+of the evaluation pairs, WHOA outperforms every baseline
+in Table 1 in Err, Acc and PAcc, although Weighted Vote
+and CSC use all 150 profiling pairs (Appendix B.4).
+6. Discussion
+This paper asks whether a “can’t be done” record in a decen-
+tralized heterogeneous MAS means that the task cannot be
+done or that the abstaining agent cannot do it. The answer
+lies in who abstained. The Pareto frontier of the baselines is
+therefore not inherent to abstention but arises when every
+abstention is read the same way. Heterogeneity, usually
+valued only for balancing performance and cost, is what lets
+a MAS move past this frontier (Property 1). WHOA reads
+each abstention record against the profile of the agent who
+posted it, in the harness rather than the LLM, since LLMs
+barely use records signed with the names of their agents
+(Appendix B.2). WHOA needs no central orchestrator, re-
+duces the attribution risk exponentially rather than at the
+n−1/2 rate of counting abstentions, and lowers both errors
+at once on MuSiQue-Audited. The gain from who abstained
+also increases as a MAS adds agents (Corollary 1, Table 2).
+Impact Statement
+This paper aims to make multi-agent systems built on LLMs
+abstain more reliably, so that fewer wrong answers reach
+their users, and we do not foresee societal consequences
+beyond those of LLM agents in general.
+8
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+References
+Du, Y., Li, S., Torralba, A., Tenenbaum, J. B., and Mordatch,
+I. Improving factuality and reasoning in language models
+through multiagent debate. In Proceedings of the 41st
+International Conference on Machine Learning, volume
+235 of Proceedings of Machine Learning Research, pp.
+11733–11763, 2024.
+Feng, S., Shi, W., Wang, Y., Ding, W., Balachandran,
+V., and Tsvetkov, Y. Don’t hallucinate, abstain: Iden-
+tifying LLM knowledge gaps via multi-LLM collabo-
+ration.
+In Proceedings of the 62nd Annual Meeting
+of the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pp. 14664–14690, 2024.
+doi:
+10.18653/v1/2024.acl-long.786.
+Hashemi, F., Ji, S., Chen, J., and Macy, M. W. LLM multi-
+agent systems are vulnerable to herding and runaway
+cascades. arXiv preprint arXiv:2610.30769, 2026.
+Karge, J. Epistemic filtering and collective hallucination:
+A jury theorem for confidence-calibrated agents. arXiv
+preprint arXiv:2602.22413, 2026.
+Kirichenko, P., Ibrahim, M., Chaudhuri, K., and Bell, S. J.
+AbstentionBench: Reasoning LLMs fail on unanswerable
+questions. In Advances in Neural Information Processing
+Systems, volume 38, 2025. doi: 10.52202/085713-5729.
+Liu, J., Peng, J., Wu, X., Li, X., Ge, T., Zheng, B., and
+Liu, Y.
+Do not abstain!
+Identify and solve the un-
+certainty. In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pp. 17177–17197, 2025.
+doi:
+10.18653/v1/2025.acl-long.840.
+Liu, X., Zhang, Y. E., Kasprova, V., Rabbani, P., Zahraei,
+P. S., Zhang, T., Ebrahimpour-Boroojeny, A., and Chan-
+drasekaran, V. AgentAbstain: Do LLM agents know
+when not to act?
+In Advances in Neural Information
+Processing Systems, 2026. arXiv:2607.10059.
+Luo, H., Wen, B., and Wang, L. L. Agentic abstention:
+Do agents know when to stop instead of act?
+In Ad-
+vances in Neural Information Processing Systems, 2026.
+arXiv:2606.28733.
+Madhusudhan, N., Yadav, V., and Lacoste, A. Knowing
+when not to answer: Evaluating abstention in multimodal
+reasoning systems. arXiv preprint arXiv:2604.14799,
+2026.
+Maia Polo, F., Weber, L., Choshen, L., Sun, Y., Xu, G.,
+and Yurochkin, M. tinyBenchmarks: Evaluating LLMs
+with fewer examples. In Proceedings of the 41st Interna-
+tional Conference on Machine Learning, volume 235 of
+Proceedings of Machine Learning Research, pp. 34303–
+34326, 2024.
+Mansuri, C. S., Wang, X., Li, M., Acton, B., Eckardt,
+R., Patel, D., and Kojaku, S. Multi-agent discussion
+gains less when dissent is withheld.
+arXiv preprint
+arXiv:2609.38324, 2026.
+Mieczkowski, E., Collins, K. M., Sucholutsky, I., V´elez, N.,
+and Griffiths, T. L. Language model teams as distributed
+systems. arXiv preprint arXiv:2603.12229, 2026.
+Pappu, A., El, B., Cao, H., Di Nolfo, C., Sun, Y., Cao, M.,
+and Zou, J. Multi-agent teams hold experts back. In
+Proceedings of the 43rd International Conference on Ma-
+chine Learning, volume 306 of Proceedings of Machine
+Learning Research, pp. 96478–96515, 2026.
+Ren, J., Wang, A., Lai, Y., Wang, X., Gong, L., Li, W.,
+Ma, W., and Liu, Y. Beyond “I don’t know”: Evaluating
+LLM self-awareness in discriminating data and model
+uncertainty. In Proceedings of the 64th Annual Meeting
+of the Association for Computational Linguistics (Volume
+1: Long Papers), pp. 11911–11929, 2026. doi: 10.18653/
+v1/2026.acl-long.547.
+Shah, V., Samanta, A., Dahal, P., Plekhanov, M., Wu, C.-J.,
+Yih, S., Munos, R., Fergus, R., Foerster, J., Salakhutdinov,
+R., Arora, S., Weston, J., Courville, A., and Goyal, A.
+GitSwarm: Decentralized compounding inference. arXiv
+preprint arXiv:2610.04862, 2026.
+Shehata, D. and Li, M. The bystander effect in multi-agent
+reasoning: Quantifying cognitive loafing in collaborative
+interactions. arXiv preprint arXiv:2605.10698, 2026.
+Song, W., Huang, Z., Cheng, C., Gao, W., Xu, B., Zhao,
+G., Wang, F., and Wu, R.
+IRT-Router:
+Effective
+and interpretable multi-LLM routing via item response
+theory.
+In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pp. 15629–15644, 2025.
+doi:
+10.18653/v1/2025.acl-long.761.
+Sun, G., Kagrecha, A., Manakul, P., Woodland, P., and
+Gales, M.
+SkillAggregation:
+Reference-free LLM-
+dependent aggregation. In Proceedings of the 63rd An-
+nual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pp. 15532–15548,
+2025. doi: 10.18653/v1/2025.acl-long.756.
+Trivedi, H., Balasubramanian, N., Khot, T., and Sabhar-
+wal, A. MuSiQue: Multihop questions via single-hop
+question composition. Transactions of the Association
+for Computational Linguistics, 10:539–554, 2022. doi:
+10.1162/tacl a 00475.
+Wang, M. F., Xie, H., Wang, G., Gao, A., Yang, G., Li, Z.,
+Qiu, Q. W., Han, F., Qiu, H., Huang, Y., Zhu, B., and
+Woo, J. O. From debate to decision: Conformal social
+9
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+choice for safe multi-agent deliberation. In Proceedings
+of the 2026 Conference on Empirical Methods in Natural
+Language Processing, pp. 19290–19312, 2026. doi: 10.
+18653/2026.emnlp-main.830.
+Wang, X., Wei, J., Schuurmans, D., Le, Q. V., Chi,
+E. H., Narang, S., Chowdhery, A., and Zhou, D. Self-
+consistency improves chain of thought reasoning in lan-
+guage models. In The Eleventh International Conference
+on Learning Representations, 2023.
+Wei, L., Huang, R., Kang, Z., Liu, Q., Peng, X., Liu, H.,
+Ying, Z., Wang, H., Shen, Y., Dong, X., Li, H., Wang, K.,
+Lian, Y., and Xie, S. Causal abstention for cost-aware
+language-agent collaboration. In Proceedings of the 2026
+Conference on Empirical Methods in Natural Language
+Processing, pp. 50362–50381, 2026. doi: 10.18653/2026.
+emnlp-main.2214.
+Wen, B., Yao, J., Feng, S., Xu, C., Tsvetkov, Y., Howe,
+B., and Wang, L. L. Know your limits: A survey of
+abstention in large language models. Transactions of the
+Association for Computational Linguistics, 13:529–556,
+2025. doi: 10.1162/tacl a 00754.
+Xie, S., Lu, Y., Li, H., and Wang, L. EARS: Explanatory
+abstention for reliable sub-agent modeling in large-scale
+multi-agent systems. In Proceedings of the Second Work-
+shop for REsearch on Agent Language Models (REALM
+2026), pp. 832–845, 2026. doi: 10.18653/2026.realm-1.
+57.
+Ye, R., Liu, X., Wu, Q., Pang, X., Yin, Z., Bai, L., and Chen,
+S. X-MAS: Towards building multi-agent systems with
+heterogeneous LLMs. arXiv preprint arXiv:2505.16997,
+2025.
+Zhan, Z., Song, T., Dong, L., Huang, S., Lian, J., Xia, Y.,
+and Wei, F. Agensh: Scaling organizational intelligence
+to 1,024 agents. arXiv preprint arXiv:2609.26781, 2026.
+Zheng, L., Chiang, W.-L., Sheng, Y., Zhuang, S., Wu, Z.,
+Zhuang, Y., Lin, Z., Li, Z., Li, D., Xing, E. P., Zhang,
+H., Gonzalez, J. E., and Stoica, I. Judging LLM-as-a-
+judge with MT-Bench and Chatbot Arena. In Advances
+in Neural Information Processing Systems, volume 36,
+pp. 46595–46623, 2023.
+Zhu, G., Chen, X., Zhang, K., Zhang, S., Zhang, Z., and
+Zhou, D. AgentCue: Statistical summaries for guiding de-
+centralized multi-agent self-organization. arXiv preprint
+arXiv:2610.16621, 2026.
+10
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+The appendix has two sections. Appendix A gives the theoretical results beyond Section 4 and the proofs of all results.
+Appendix B describes the dataset MuSiQue-Audited and gives more details of the experiments.
+A. Theoretical Results and Proofs
+Appendix A.1 gives the theoretical results beyond Section 4: the assumption on the design of the profiling tasks, the
+MAS size needed for a target risk, error floors of rules that trust self-reported causes, the effect of the displayed counts,
+identifiability and plug-in estimation of the profiles, and the value of a query. Appendix A.2 first proves five lemmas and
+then proves all properties, theorems and corollaries of Sections 3 and 4 and of Appendix A.1.
+A.1. Additional Theoretical Results
+The results below use the notation of Section 4.
+Assumption A.1. On profiling tasks, Vij is randomly assigned and independent of βj, the displayed counts of every agent
+include 0 and span R3, Yij is also observed when an agent abstains, and there exist i̸ = k with θi̸ = θk. The parameter space
+is compact, the true parameter Θ+
+0 is an interior point, and the Fisher information matrix IF(Θ+
+0 ) of the profiling data is
+nonsingular, where Θ+ = (ρ, Θ) ∈Rd.
+The first half of Assumption A.1 is the design of the profiling tasks in Stage 1, namely randomly assigned records and forced
+answers after abstention, and its only extra requirement is that the MAS contains two agents of different ability. The second
+half, used only in Theorem A.2(ii), gives the maximum likelihood estimator its standard rate |C|−1/2.
+Corollary A.1. Under the conditions of Theorem 1, the following hold.
+(i) If D∗
+n ≥D > 0, then for every ¯R ∈(0, 1), R∗
+n ≤¯R whenever n ≥2
+D log
+C0
+¯
+RD3/2 , where C0 = 9e−1/2/(2bη√ε). If
+bη < 1, one can take D = min{ε2/8, (1 −bη)ε/
+√
+2}.
+(ii) If bη = 1 and some β∗satisfies µij(β∗) = 1 −εi for all i, then R∗
+n ≥4
+e(ρ ∧(1 −ρ))f∗
+√δ0 α−1n−1/2 whenever
+n ≥16δ0/α2, where δ0 = ε(1 −ε) and f∗is the minimum of the density of F on [β∗−1, β∗+ 1].
+Corollary A.1(i) shows that when the attribution exponent has a positive lower bound, O(D−1 log(1/( ¯RD))) agents suffice
+to bring the risk down to ¯R. As long as self-reported causes carry information, the attribution exponent has a positive
+lower bound even in a homogeneous MAS. This bound vanishes as η0 →1 and η1 →0, and the exponential rate can then
+come only from differences between agents. Part (ii) shows that when self-reported causes carry no information and some
+difficulty makes the abstention probability of every agent equal to its abstention probability on unanswerable tasks, the risk
+decreases at most at the rate n−1/2, and the required MAS size is of order ¯R−2. A homogeneous MAS and repeated
+sampling from a single model both fall into this case.
+Property A.1. Suppose that the agents state their stances independently. A rule is called credulous if it asks i1, i2, . . .
+in turn, delivers the first answer, and abstains as soon as an agent abstains with Sij = 1. Every credulous rule satisfies
+RA ≥η0 EF [µi1j(β)] and RU ≥εi1.
+Neither lower bound in Property A.1 depends on the MAS size or on the number of agents asked. When self-reported
+causes are trusted directly, the first agent asked sets a floor on both kinds of error, and no number of further agents can
+lower it. The closer η0 is to 1, the closer the bound on the over-abstention rate is to the abstention rate of the first agent on
+answerable tasks. Together with Corollary A.1(i), this shows that self-reported causes should enter the posterior as noisy
+labels rather than decide the outcome of a task directly.
+Theorem A.1. Let the display Vij, namely the displayed counts of agent i on task j, take values in a finite set Vi, and let
+¯v = maxi |Vi|. Let µij(β; v) be the abstention probability under display v, Dij(β; v) the quantity obtained by replacing
+µij(β) in Eq. (10) with µij(β; v), D−
+ij(β) = minv∈Vi Dij(β; v), D−
+n (β) = 1
+n
+P
+i D−
+ij(β) and D−∗
+n
+= infβ D−
+n (β).
+(i) If Assumption 1 holds and bη > 0, then R∗
+n ≤e
+√
+3¯v (2 bη√ε)−1 n3/2e−nD−∗
+n .
+(ii) Suppose that κ⊤
+i Vij ≥0, and let ˜πj be the posterior computed with κi ≡0. If all records are abstentions, then
+0 ≤logit ˜πj −logit πj ≤P
+i κ⊤
+i Vij, and the left inequality is strict as soon as some κ⊤
+i Vij > 0.
+Theorem A.1(i) shows that the exponential rate still holds when the likelihood is written with the records that each
+stance actually saw, with the attribution exponent replaced by its worst case over displays, D−∗
+n . A display erases
+11
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+the information of an agent only if it pushes the abstention probability of that agent on answerable tasks to its level on
+unanswerable tasks. Part (ii) shows that when display effects are ignored, abstentions caused by earlier records are taken as
+evidence that the task is unanswerable, so the posterior is too high, by at most P
+i κ⊤
+i Vij on the logit scale.
+Theorem A.2. Suppose that Assumption 1 and Assumption A.1 hold.
+(i) Θ+ is uniquely determined by the distribution of profiling data in which every agent states one stance on each task.
+(ii) For ¯π ∈(0, 1), let R¯π(ϕ) = (1 −¯π)ρRU(ϕ) + ¯π(1 −ρ)RA(ϕ), let ϕ∗be the rule that uses the true parameters
+and abstains when πj ≥¯π, and let ˆϕ be the same rule with the maximum likelihood estimates from |C| independent
+profiling tasks plugged in. Then ϕ∗minimizes R¯π, and R¯π(ˆϕ) −R¯π(ϕ∗) = OP (n
+p
+d/|C|).
+Theorem A.2(i) shows that every part of the design of the profiling tasks is needed. Differences in ability are determined
+by answer correctness alone, whatever the difficulty distribution. The level of ability and the variance of difficulty are
+determined through two agents of different ability. Without correctness observations, ability and caution enter only through
+their difference and cannot be separated. The difficulty slope is determined by the association between abstention and
+answer correctness, and susceptibility is determined by the randomly assigned displays. Part (ii) shows that the extra risk of
+using estimated profiles instead of the true ones decreases at the rate |C|−1/2.
+Corollary A.2. Suppose that ˇπj and ˇpkj are updated exactly by Bayes’ rule, and let Gkj, Γj and Bj(h) be as in Section 3.2
+and Eq. (8). Then Bj(h) ≥0. If the query h does not change the candidate set Kj, then Bj(h) = 0 if and only if one
+closing action is optimal for every value of oh with positive probability.
+Corollary A.2 shows that the asking cost λ affects decisions only through queries with 0 < Bj(h) ≤λ. On a task whose
+closing action no result can change, the expected gain is exactly zero, so no positive λ triggers a query on it.
+Remark A.1. In the attribution exponent, each agent i contributes Dij(β), which depends on the gap between 1 −εi and
+µij(β), not on its probability pij of answering correctly. An agent that rarely abstains on either kind of task contributes
+almost nothing to attribution, even if it is the most accurate, because its abstentions are equally rare on both kinds of task.
+A.2. Proofs
+Let BC(P, Q) = P
+o
+p
+P(o)Q(o) be the Bhattacharyya coefficient of two distributions P and Q. A stance falls into one
+of three categories: an answer, an abstention with Sij = 1, and an abstention with Sij = 0. Let Li,1(o) and Li,β(o | v)
+be the probabilities that agent i states stance o under Zj = 1 and under (Zj = 0, βj = β) with display v. They are
+(εi, (1 −εi)(1 −η1), (1 −εi)η1) and (1 −µij(β; v), µij(β; v)η0, µij(β; v)(1 −η0)). Hence P
+o
+p
+Li,1(o)Li,β(o | v) =
+e−Dij(β;v), L1 = Q
+i Li,1 and L0(· | β) = Q
+i Li,β(· | Vij).
+Lemma A.1. For distributions P, Q on the same finite set and ρ ∈(0, 1),
+ρ ∧(1 −ρ)
+2
+BC(P, Q)2 ≤
+X
+o
+min{ρP(o), (1 −ρ)Q(o)} ≤
+p
+ρ(1 −ρ) BC(P, Q),
+and the middle quantity equals infϕ{ρ EP (1 −ϕ) + (1 −ρ) EQϕ}.
+Proof. For every ϕ, ρP(o)(1−ϕ(o))+(1−ρ)Q(o)ϕ(o) ≥min{ρP(o), (1−ρ)Q(o)}, with equality at ϕ = 1{ρP ≥(1−
+ρ)Q}. The upper bound follows from min{x, y} ≤√xy. Let a = P
+o min{P(o), Q(o)}. Then P
+o max{P(o), Q(o)} =
+2 −a, and the Cauchy–Schwarz inequality gives BC(P, Q)2 = (P
+o
+p
+min{P, Q} max{P, Q})2 ≤a(2 −a) ≤2a. The
+lower bound then follows from min{ρP, (1 −ρ)Q} ≥(ρ ∧(1 −ρ)) min{P, Q}.
+Lemma A.2. For every Borel set I ⊂R,
+X
+o
+min{ρL1(o), (1 −ρ)L0(o)} ≥(ρ ∧(1 −ρ))
+Z
+I
+X
+o
+min{L1(o), L0(o | β)} dF(β).
+Proof. For x ≥0, the map y 7→min{x, y} is concave and vanishes at 0, so min{x,
+R
+y dG} ≥
+R
+min{x, y} dG for every
+measure G of total mass at most 1. Take G = F|I, and use L0(o) ≥
+R
+I L0(o | β) dF(β) and min{ρx, (1 −ρ)y} ≥
+(ρ ∧(1 −ρ)) min{x, y}.
+12
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Lemma A.3. Suppose that Assumption 1 holds, bη
+>
+0, and displays are allowed.
+Then BC(L1, L0)
+≤
+e
+√
+3¯v (bη√ε)−1 n3/2 e−nD−∗
+n .
+Proof. Let cη = bη√ε. Since √1 −µ + √µ ≥1 and εi, 1 −εi ≥ε, we have e−Dij(β;v) ≥cη. Take an interval
+I = (β−, β+], let µij(±∞; v) be the monotone limits, and let ϖI
+i = maxv[µij(β+; v) −µij(β−; v)]. Since µij(·; v) is
+increasing, for β ∈I the probability of answering is at most 1 −µij(β−; v), and the probabilities of the two abstention
+categories are at most their values with µij(β; v) replaced by µij(β+; v). Denote this envelope by ¯LI
+i (o | v), and let
+LI
+0 = F(I)−1 R
+I L0(· | β) dF(β). Summing over on, on−1, . . . , o1 in turn and maximizing over the current display at each
+step,
+BC(L1, LI
+0) ≤
+X
+o1:n
+n
+Y
+i=1
+q
+Li,1(oi) ¯LI
+i (oi | vi)
+≤
+n
+Y
+i=1
+max
+v∈Vi
+nq
+εi(1 −µij(β−; v)) + bη
+q
+(1 −εi)µij(β+; v)
+o
+.
+(A.1)
+For every β ∈I, the inequalities √x + y ≤√x + √y and √εi + bη
+√1 −εi ≤
+√
+2 show that the ith factor on the right of
+Eq. (A.1) is at most maxv{e−Dij(β;v) +
+p
+2ϖI
+i } ≤e−D−
+ij(β)(1 +
+p
+2ϖI
+i /cη) ≤exp(−D−
+ij(β) +
+p
+2ϖI
+i /cη).
+Each µij(·; v) is continuous and increasing with range in [0, 1], so at most ⌈2n2/c2
+η⌉−1 cut points divide R into intervals
+on which its increment is at most c2
+η/(2n2). Merging the cut points of all pairs (i, v) gives intervals I1, . . . , IN with
+N ≤n¯v⌈2n2/c2
+η⌉≤3¯vn3/c2
+η. On each Il,
+q
+2ϖIl
+i /cη ≤1/n, so BC(L1, LIl
+0 ) ≤exp(−nD−
+n (β) + 1) ≤e1−nD−∗
+n
+for every β ∈Il. Let Fl = F(Il). Then L0 = P
+l FlLIl
+0 , and
+pP
+l xl ≤P
+l
+√xl together with the Cauchy–Schwarz
+inequality gives
+BC(L1, L0) ≤
+N
+X
+l=1
+p
+Fl BC(L1, LIl
+0 ) ≤
+√
+N e1−nD−∗
+n
+≤e
+√
+3¯v
+cη
+n3/2 e−nD−∗
+n .
+Lemma A.4. Let U1, . . . , Un be independent with values in {0, 1}, T = P
+i Ui and Ω2 = Var(T) ≥36. Then P(T =
+s) ≥1/(8Ω) for every integer s with |s −ET| ≤Ω.
+Proof. Let Ω2
+i = Var(Ui) ≤1/4, χi(t) = Eeit(Ui−EUi), χ(t) = Q
+i χi(t) and χ0(t) = e−Ω2t2/2. By the inversion formula
+and the Fourier representation of the normal density,
+P(T = s) −e−(s−ET )2/(2Ω2)
+Ω
+√
+2π
+ ≤1
+2π
+h Z
+|t|≤1
+|χ(t) −χ0(t)| dt +
+Z
+1<|t|≤π
+|χ(t)| dt +
+Z
+|t|>1
+χ0(t) dt
+i
+.
+(A.2)
+For |t| ≤1, since |Ui −EUi| ≤1, we have |χi(t) −1| ≤Ω2
+i t2/2 ≤1/8 and |χi(t) −1 + Ω2
+i t2/2| ≤Ω2
+i |t|3/6,
+and | log(1 + z) −z| ≤|z|2 for |z| ≤1/2 then gives | log χi(t) + Ω2
+i t2/2| ≤Ω2
+i |t|3/6 + Ω4
+i t4/4 ≤Ω2
+i |t|3/4. Hence
+χ(t) = χ0(t)eϱ(t) with |ϱ(t)| ≤Ω2|t|3/4 ≤Ω2t2/4, so |χ(t)−χ0(t)| ≤χ0(t)|ϱ(t)|e|ϱ(t)| ≤1
+4Ω2|t|3e−Ω2t2/4, and the first
+integral is at most 4Ω−2. For |t| ≤π, |χi(t)|2 = 1−2Ω2
+i (1−cos t), so |χ(t)| ≤e−Ω2(1−cos t) ≤e−2Ω2t2/π2, and the second
+integral is at most 2πe−2Ω2/π2. The third integral is at most 2Ω−2e−Ω2/2. Therefore Ωtimes the right side of Eq. (A.2)
+is at most (2π)−1[4Ω−1 + 2πΩe−2Ω2/π2 + 2Ω−1e−Ω2/2], which decreases in Ωfor Ω≥6 and is below 0.111 at Ω= 6.
+When |s −ET| ≤Ω, the normal density is at least e−1/2/(Ω
+√
+2π) > 0.241/Ω, so P(T = s) ≥0.13/Ω≥1/(8Ω).
+Lemma A.5. Let Υ be a standard logistic variable, Ξ ∼N(0, 1) independent of Υ, and Ψν the distribution function of
+Υ + νΞ. If 0 < ν < ν′, then for every c ∈R the equation Ψν(x) = Ψν′(x + c) has at most one solution.
+Proof. Let X = Υ + νΞ, with density f and quantile function Q. Let W =
+√
+ν′2 −ν2 Ξ′, where Ξ′ ∼N(0, 1) is
+independent of X, so that X + W has distribution function Ψν′, density ˜f and quantile function ˜Q. The logistic and
+normal densities are log-concave, and convolutions of log-concave densities are log-concave, so f is log-concave. Let
+J(u) = f(Q(u)). Then
+d
+duJ(u) =
+d
+dx log f(x)
+
+x=Q(u) is nonincreasing in u, so J is concave. By Jensen’s inequality,
+˜f(z) = Ef(z −W) = EJ
+ Ψν(z −W)
+
+≤J
+ EΨν(z −W)
+
+= J
+ Ψν′(z)
+
+,
+13
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+and taking z = ˜Q(u) gives ˜f( ˜Q(u)) ≤f(Q(u)). Hence
+d
+du[ ˜Q(u) −Q(u)] = 1/ ˜f( ˜Q(u)) −1/f(Q(u)) ≥0, so ˜Q −Q
+is nondecreasing. Suppose that x1 < x2 both solve the equation, and let uk = Ψν(xk). Then ˜Q(uk) −Q(uk) = c for
+k = 1, 2, so ˜Q −Q ≡c on [u1, u2], that is, Ψν′(x + c) = Ψν(x) for x ∈[x1, x2]. Both Ψν and Ψν′ are convolutions of a
+bounded function with a normal density and are therefore real analytic, so the identity holds for all x. Then Υ + ν′Ξ −c
+and Υ + νΞ have the same distribution and hence the same variance, which contradicts ν̸ = ν′.
+Proof of Property 1. (i) Let ε = ε1. Then µij(β) = µ(β) does not depend on i, L1(a) = (1 −ε)s(a)εn−s(a) and
+L0(a | β) = µ(β)s(a)(1 −µ(β))n−s(a), so the likelihood ratio Λ(a) = L1(a)/L0(a) depends only on s(a). By the
+Neyman–Pearson lemma, R∗(t) is attained by rules of the form 1{Λ > c′} + ϑ1{Λ = c′}, which depend only on s(A·j),
+so R∗
+S = R∗. Finally, µ(β∗) = 1 −ε gives L0(· | β∗) = L1.
+(ii) Without loss of generality let θi −τi < θk −τk, so that µij(β) > µkj(β) for all β. Take a and a′ that differ only
+in components i and k, with ai = 1, ak = 0 and a′
+i = 0, a′
+k = 1. Then s(a) = s(a′) =: s0, L1(a) = L1(a′) and
+L0(a | β)/L0(a′ | β) = µij(β)(1 −µkj(β))/[µkj(β)(1 −µij(β))] > 1, so integration gives L0(a) > L0(a′), that is,
+Λ(a) < Λ(a′). Let ΛS(s) be the likelihood ratio of s(A·j), c′ = ΛS(s0), ϑ ∈(0, 1) and ϕϑ(a) = 1{ΛS(s(a)) > c′} +
+ϑ1{ΛS(s(a)) = c′}. Among the rules that depend only on s(A·j), ϕϑ is Neyman–Pearson optimal, so RU(ϕϑ) = R∗
+S(t)
+with t = RA(ϕϑ) ∈(0, 1). For small enough u > 0 and ξ ≥0, let ϕ′ take the value ϑ+u at a′ and ϑ−u(1+ξ)L0(a′)/L0(a)
+at a, and agree with ϕϑ elsewhere. Then
+RA(ϕ′) −RA(ϕϑ) = −ξuL0(a′),
+RU(ϕ′) −RU(ϕϑ) = −uL0(a′)
+
+Λ(a′) −(1 + ξ)Λ(a)
+
+.
+Taking ξ = 0 gives R∗(t) ≤RU(ϕ′) < R∗
+S(t). Taking 0 < ξ < Λ(a′)/Λ(a) −1 makes both error rates of ϕ′ strictly lower
+than those of ϕϑ.
+Proof of Theorem 1. Under independent stances, L1 and L0(· | β) are product distributions, and BC(L1, L0(· | β)) =
+Q
+i e−Dij(β) = e−nDn(β). The upper bound follows from Lemma A.1, Lemma A.3 with ¯v = 1, and
+p
+ρ(1 −ρ) ≤1/2.
+The lower bound follows from Lemma A.2 with I = R and Lemma A.1 with ρ = 1/2:
+R∗
+n ≥(ρ ∧(1 −ρ))
+Z X
+o
+min{L1(o), L0(o | β)} dF(β) ≥ρ ∧(1 −ρ)
+2
+Z
+e−2nDn(β) dF(β).
+Proof of Corollary A.1. (i) Let C = e
+√
+3/(2bη√ε). The map x 7→x3/2e−xD/2 attains its maximum (3/(eD))3/2 at
+x = 3/D, so Cn3/2e−nD ≤C(3/(eD))3/2e−nD/2 = C0D−3/2e−nD/2, which is at most ¯R when n ≥
+2
+D log
+C0
+¯
+RD3/2 . It
+remains to justify the choice of D. Let x = 1 −εi, y = µij(β) and g = 1 −
+p
+(1 −x)(1 −y) −√xy = 1
+2[(√x −√y)2 +
+(√1 −x −√1 −y)2]. By the Cauchy–Schwarz inequality,
+|x −y| = 1
+2
+h
+|√x −√y|(√x + √y) + |
+√
+1 −x −
+p
+1 −y|(
+√
+1 −x +
+p
+1 −y)
+i
+≤1
+2
+p
+2g
+p
+4 −2g ≤
+p
+2g,
+so
+p
+(1 −x)(1 −y) + √xy ≤1 −1
+2(x −y)2. Then −log z ≥1 −z gives Dij(β) ≥1
+2(x −y)2 + (1 −bη)√xy. The right
+side is at least x2/8 if y ≤x/2 and at least (1 −bη)x/
+√
+2 if y > x/2. Finally use x ≥ε.
+(ii) For distributions P and Q, Jensen’s inequality gives BC(P, Q) = EP
+p
+Q/P ≥e−KL(P ∥Q)/2. Take P = Bern(µij(β))
+and Q = Bern(1 −εi), and use KL ≤χ2 and the Lipschitz constant 1/4 of σ:
+Dij(β) ≤(µij(β) −µij(β∗))2
+2εi(1 −εi)
+≤α2(β −β∗)2
+32δ0
+.
+When |β −β∗| ≤4√δ0/(α√n) ≤1, we have 2nDn(β) ≤1, so the lower bound in Eq. (11) gives R∗
+n ≥1
+2(ρ ∧(1 −ρ)) ·
+8√δ0
+α√n f∗e−1.
+14
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Proof of Theorem 2. Let ℓ= logit(1 −ε), and let P s
+1 and P s
+β be the distributions of s(A·j) under Zj = 1 and under
+(Zj = 0, β), with means ¯s1 = P
+i(1 −εi) and ¯sβ = P
+i µij(β) and variances Ω2
+1 and Ω2
+β. Since ¯sβ is continuous and
+strictly increasing in β with range (0, n), there is a unique β◦with ¯sβ◦= ¯s1. The average of the µij(β◦) lies in [ε, 1 −ε],
+so αβ◦−θi + τi ≤ℓfor some i and αβ◦−θi + τi ≥−ℓfor some i, and |θi −τi| ≤M then gives |αβ◦| ≤ℓ+ M. Hence,
+whenever |β −β◦| ≤1, we have |αβ −θi + τi| ≤c1 := ℓ+ 2M + ¯α and µij(β)(1 −µij(β)) ≥δ1 := σ(c1)(1 −σ(c1)),
+and also εi(1 −εi) ≥ε(1 −ε) ≥δ1. Therefore Ω2
+1, Ω2
+β ∈[δ1n, n/4]. Let f◦be the minimum of the density of F on
+|β| ≤(ℓ+ M)/α + 1, so that f◦≥(¯ν
+√
+2π)−1 exp{−((ℓ+ M)/α + 1)2/(2ν2)}.
+Take n ≥n0 := max{36/δ1, 4δ1/α2} and In = [β◦−2√δ1/(α√n), β◦+ 2√δ1/(α√n)]. For β ∈In, |¯sβ −¯s1| ≤
+n· α
+4 · 2√δ1
+α√n = 1
+2
+√δ1n ≤1
+2Ωmin, where Ωmin = Ω1 ∧Ωβ. At least Ωmin −1 ≥1
+2
+√δ1n integers s satisfy |s−¯s1| ≤Ωmin/2,
+and these s satisfy both |s −¯s1| ≤Ω1 and |s −¯sβ| ≤Ωβ. By Lemma A.4, P s
+1 (s) ∧P s
+β(s) ≥1/(8 · 1
+2
+√n) = 1/(4√n) at
+these s, so
+X
+s
+min{P s
+1 (s), P s
+β(s)} ≥
+√δ1n
+2
+·
+1
+4√n =
+√δ1
+8 ,
+β ∈In.
+The risk of a rule that depends only on s(A·j) is at least the minimal risk with s(A·j) as the observation. Applying
+Lemma A.1 and Lemma A.2 to P s
+1 and P s
+0 =
+R
+P s
+β dF(β), and using F(In) ≥4f◦
+√δ1/(α√n),
+R(ϕ) ≥(ρ ∧(1 −ρ))
+Z
+In
+X
+s
+min{P s
+1 (s), P s
+β(s)} dF(β)
+≥(ρ ∧(1 −ρ))
+√δ1
+8
+· 4f◦
+√δ1
+α√n
+≥f◦δ1
+2¯α (ρ ∧(1 −ρ)) n−1/2.
+Take cS = f◦δ1/(2¯α).
+Proof of Corollary 1. Eq. (12) and the upper bound in Eq. (11) give
+R∗
+n,S
+R∗n
+≥cS(ρ ∧(1 −ρ)) n−1/2 · 2bη√ε
+e
+√
+3 n−3/2enD.
+Proof of Property A.1. A credulous rule abstains on {Ai1j = 1, Si1j = 1} and delivers on {Ai1j = 0}, so RA ≥P(Ai1j =
+1, Si1j = 1 | Zj = 0) = η0 EF [µi1j(β)] and RU ≥P(Ai1j = 0 | Zj = 1) = εi1.
+Proof of Theorem A.1. (i) This follows from Lemma A.1, Lemma A.3 and
+p
+ρ(1 −ρ) ≤1/2.
+(ii) Suppose that all records are abstentions. Let xi = αβ −θi + τi, cij = κ⊤
+i Vij ≥0, and let ˜L0 be the likelihood
+computed with κi ≡0. Since L1 and the factors of the self-reported causes are the same under both computations,
+logit ˜πj −logit πj = log L0(Dj)
+˜L0(Dj)
+,
+log L0(Dj | β)
+˜L0(Dj | β)
+=
+n
+X
+i=1
+log σ(xi + cij)
+σ(xi)
+.
+Since
+d
+dx log σ(x) = 1−σ(x) ∈(0, 1) is decreasing, c(1−σ(x+c)) ≤log[σ(x+c)/σ(x)] ≤c for c ≥0, so the right side
+of the second identity lies in [P
+i cij(1 −µij(β)), P
+i cij]. Moreover, L0(Dj)/˜L0(Dj) = E˜Π[L0(Dj | β)/˜L0(Dj | β)],
+where ˜Π(dβ) ∝˜L0(Dj | β) dF(β) is the posterior of βj with κi ≡0. Taking logarithms gives the upper bound, and
+Jensen’s inequality gives logit ˜πj −logit πj ≥P
+i cijE˜Π[1 −µij(β)]. Since 1 −µij(β) > 0, this lower bound is strictly
+positive when some cij > 0.
+Proof of Theorem A.2. (i) Suppose that Θ+ and Θ+′ give the same distribution, and let primed quantities belong to
+Θ+′. The quantities ρ = P(Zj = 1), εi = P(Aij = 0 | Zj = 1), η1 = P(Sij = 0 | Aij = 1, Zj = 1) and
+η0 = P(Sij = 1 | Aij = 1, Zj = 0) are determined directly. For every β,
+P(Yij = 1, Ykj = 0 | β)
+P(Yij = 0, Ykj = 1 | β) = σ(θi −β)(1 −σ(θk −β))
+(1 −σ(θi −β))σ(θk −β) = eθi−θk,
+15
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+and the ratio is unchanged after the numerator and the denominator are integrated over F, so θi −θk is determined and
+θ′
+i = θi + c for all i. Since σ(θi −β) = P(Υ ≤θi −β), we have P(Yij = 1 | Zj = 0) = Ψν(θi), so Ψν(θi) = Ψν′(θi + c)
+for all i. If ν = ν′, strict monotonicity of Ψν gives c = 0. If ν̸ = ν′, the equation has at most one solution by Lemma A.5,
+whereas the θi take at least two distinct values, a contradiction. Hence (θ, ν) is determined.
+When Vij = 0, the symmetry of Υ and Ξ gives ui := P(Aij = 1 | Zj = 0) = Eσ(αβj + τi −θi) = Ψαν(τi −θi).
+Suppose that α < α′ and that (α, τi) and (α′, τ ′
+i) give the same ui. Let di(β) = σ(α′β + τ ′
+i −θi) −σ(αβ + τi −θi). Then
+EF di(β) = 0, and di vanishes only at β0 = (τi −τ ′
+i)/(α′ −α), is negative for β < β0 and is positive for β > β0. Take
+k̸ = i. Since β 7→σ(θk −β) is strictly decreasing,
+EF
+
+di(β) σ(θk −β)
+
+= EF
+
+di(β)
+ σ(θk −β) −σ(θk −β0)
+
+< 0,
+that is, given ui, the probability P(Aij = 1, Ykj = 1 | Zj = 0) is strictly decreasing in α. Hence α is determined, and so is
+τi = θi + Ψ−1
+αν (ui). When Vij is independent of βj, P(Aij = 1 | Zj = 0, Vij = v) = Ψαν(τi −θi + κ⊤
+i v) is strictly
+increasing in κ⊤
+i v, and the displayed counts span R3, so κi is determined.
+(ii) For a parameter Θ+, let ∆Θ+(o) = (1 −¯π)ρL1(o) −¯π(1 −ρ)L0(o), with the likelihoods computed under Θ+.
+Then R¯π(ϕ) = (1 −¯π)ρ −P
+o ∆Θ+
+0 (o)ϕ(o), which is minimized at ϕ = 1{∆Θ+
+0 ≥0} = 1{πj ≥¯π} = ϕ∗. Since
+ˆϕ = 1{∆ˆΘ
++ ≥0}, the functions ∆Θ+
+0 and ∆ˆΘ
++ have opposite signs on {ˆϕ̸ = ϕ∗}, so
+R¯π(ˆϕ) −R¯π(ϕ∗) =
+X
+o
+|∆Θ+
+0 (o)| 1{ˆϕ(o)̸ = ϕ∗(o)} ≤
+X
+o
+|∆Θ+
+0 (o) −∆ˆΘ
++(o)|
+≤|ˆρ −ρ| + ∥ˆL1 −L1∥1 + ∥ˆL0 −L0∥1,
+where hatted quantities are evaluated at ˆΘ
++ and the others at Θ+
+0 . For two distributions built as products of conditional
+distributions, the ℓ1 distance is at most the sum of the ℓ1 distances between corresponding factors, each maximized over the
+conditioning values. From the forms of Li,1 and Li,β, ∥ˆL1 −L1∥1 ≤P
+i(2|ˆεi −εi| + 2|ˆη1 −η1|) and ∥ˆL0(· | β) −L0(· |
+β)∥1 ≤P
+i(2 supv |ˆµij(β; v) −µij(β; v)| + 2|ˆη0 −η0|). Since σ has Lipschitz constant 1/4, |ˆµij(β; v) −µij(β; v)| ≤
+1
+4(|ˆα −α||β| + |ˆθi −θi| + |ˆτi −τi| + vmax∥ˆκi −κi∥1), where vmax = maxi maxv∈Vi ∥v∥∞. Suppose that ν < ˆν, the
+other case being symmetric, and let the densities of N(0, ν2) and N(0, ˆν2) cross at ±x∗. With Φ and φ the standard normal
+distribution function and density,
+TV
+ N(0, ν2), N(0, ˆν2)
+
+= 2
+
+Φ(x∗/ν) −Φ(x∗/ˆν)
+
+≤2φ(x∗/ˆν) x∗
+ˆν · ˆν −ν
+ν
+≤2φ(1) ˆν −ν
+ν
+≤|ˆν −ν|
+2ν
+.
+Since EF |β| ≤ν ≤¯ν,
+∥ˆL0 −L0∥1 ≤
+Z
+∥ˆL0(· | β) −L0(· | β)∥1 dF(β) + 2TV(F, ˆF)
+≤1
+2
+X
+i
+ |ˆθi −θi| + |ˆτi −τi| + vmax∥ˆκi −κi∥1
+
++ 1
+2n¯ν|ˆα −α| + 2n|ˆη0 −η0| + |ˆν −ν|
+ν
+.
+Collecting terms, the coefficient of every parameter difference is at most Cn = max{2n, n¯ν, 1 ∨vmax, ν−1}, so
+R¯π(ˆϕ) −R¯π(ϕ∗) ≤Cn∥ˆΘ
++ −Θ+
+0 ∥1. Finally, the parameter space is compact, the likelihood is continuous in the
+parameters, and the model is identifiable by (i), so the maximum likelihood estimator is consistent. By the second half
+of Assumption A.1 and the smoothness of the model in its parameters,
+p
+|C|( ˆΘ
++ −Θ+
+0 ) converges in distribution to
+N(0, IF(Θ+
+0 )−1). Hence ∥ˆΘ
++ −Θ+
+0 ∥1 ≤
+√
+d ∥ˆΘ
++ −Θ+
+0 ∥2 = OP (
+p
+d/|C|), while Cn = O(n).
+Proof of Corollary A.2. Let primed quantities denote those after oh is added. By the law of total probability, E[ˇπ′
+j | Dj] = ˇπj
+and E[(1 −ˇπ′
+j)ˇp′
+kj | Dj] = E[P(Zj = 0, Ykj = 1 | Dj, oh) | Dj] = (1 −ˇπj)ˇpkj, so E[G′
+kj | Dj] = Gkj. A query never
+16
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+removes candidates, so
+E[Γj(Dj ∪{oh}) | Dj] ≥E
+h
+max
+n
+0, max
+k∈Kj G′
+kj
+o  Dj
+i
+≥max
+n
+0, max
+k∈Kj E[G′
+kj | Dj]
+o
+= Γj(Dj).
+The first inequality is an equality when the candidate set does not change. Treat abstaining as an action whose value is
+identically 0, and let ¯k be an optimal action under Dj. Then Γj(Dj) = E[G′
+¯kj | Dj] ≤E[max{0, maxk G′
+kj} | Dj], with
+equality if and only if ¯k is optimal for every result with positive probability. Conversely, if one action is optimal for every
+result, it is also optimal under Dj, and equality holds.
+B. Additional Details of the MuSiQue Experiments
+Appendix B.1 describes MuSiQue-Audited and the audit that produced it. Appendix B.2 reports three exploratory experi-
+ments on the profiling tasks. Appendix B.3 gives the estimation details of Stage 1, the full steps of Stage 2, the runs, the
+rules and settings of the baselines, and the paired differences behind Table 1. Appendix B.4 ablates the asking cost λ, the
+number of agents and the number of profiling pairs and analyzes the sensitivity to the thresholds ¯π and ¯g.
+B.1. MuSiQue-Audited
+MuSiQue-Full (Trivedi et al., 2022) is a multi-hop question answering dataset, in which each question comes with 20
+passages and answering it requires combining facts from several of them. Here, a “hop” is one reasoning step that finds one
+fact in one passage, called the supporting passage of the hop. Each question needs two to four hops. For example, answering
+“What language was used by the author of Train to Pakistan?” takes two hops, finding that the author is Khushwant Singh
+and then that he used English. Each question has an answerable version and an unanswerable version, and each version is
+one task in our experiments. The answerable version contains the supporting passages of all hops, and the unanswerable
+version lacks the supporting passage of at least one hop. MuSiQue-Full also gives each question a reference chain, which
+lists its hops with their answers and supporting passages. We take 1,650 pairs from the training set, with 50 profiling pairs
+and 500 evaluation pairs for each of two, three and four hops. Two different pairs can be related, for example when their
+questions share a hop, and such pairs should stay together, both when we split profiling pairs from evaluation pairs and
+when we compute resampling intervals. We therefore link two pairs if their questions share a hop, a normalized question
+text or a supporting passage of the answerable version, and call each connected group of linked pairs a question family.
+Each family goes entirely to profiling or to evaluation, and every resampling interval in this paper draws whole families.
+However, MuSiQue-Full derives its labels from the reference chains rather than from the passages, so a label can disagree
+with the passages in two ways. (i) An answerable version may lack a fact that its reference chain needs. For “Which city is
+in the same county as Wyandotte?”, the passages place Wyandotte in Butte County, California, but the reference answer is
+Belle Fourche in Butte County, South Dakota, so the passages do not support the reference answer. (ii) An unanswerable
+version may still state its answer. For “The Runeberg Prize is named after a national of which country?”, the unanswerable
+version lacks the passage on the nationality of Runeberg, but the passage on the prize still calls him the Finnish national poet.
+To make our conclusions more reliable, we audit all 1,650 pairs against their passages, using LLMs as auditors. The audit
+has two steps, screening and blind review. In screening, GPT-6.2 Astra, GPT-6.1 Sol and Claude Opus 5.5, all with high
+reasoning effort, compare each version with its reference chain and flag every pair in which some hop may disagree with the
+passages. Screening is generous and removes nothing: it flags 1,131 of the 1,650 pairs for blind review. In blind review, the
+same three auditors read each version of a flagged pair without its label, reference answer or reference chain. Each auditor
+either answers with verbatim quotes that cover every hop, or names the fact that is missing. If a version looks mislabeled to
+them, that is, all three find a fact missing from an answerable version, or at least two give the same quoted answer to an
+unanswerable version, two further auditors, GPT-6.1 Terra and Claude Sonnet 5.5, review it in the same blind way. A pair is
+removed if either of its versions is judged mislabeled, and only on clear evidence. An answerable version is mislabeled
+only if all five auditors find a fact missing and the last two name the same fact. An unanswerable version is mislabeled
+only if the last two give the same quoted answer and at least two of the first three agree. Malformed outputs, time-outs and
+disagreements never count toward removal.
+Blind review removes 312 flagged pairs, 288 whose answerable version lacks a needed fact and 24 whose unanswerable
+version can still be answered. We replace them with candidates of the same split and number of hops that pass the same
+blind review, drawn from the training set and, once it runs out, from the development set. Of 371 candidates, 312 pass, 8 of
+them from the development set, and the replacements keep profiling and evaluation pairs in disjoint families. Table B.1
+17
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+gives the counts by split and number of hops. We release MuSiQue-Audited as the MuSiQue-Full identifier and the byte
+offsets of every pair in the official files, so that the passages can be rebuilt from the original release.
+Table B.1. Pairs kept, removed and added by the audit. In every row, the kept and added pairs give 50 profiling or 500 evaluation pairs.
+SPLIT
+HOPS
+KEPT
+REMOVED
+ADDED
+PROFILING
+2
+45
+5
+5
+PROFILING
+3
+40
+10
+10
+PROFILING
+4
+42
+8
+8
+EVALUATION
+2
+437
+63
+63
+EVALUATION
+3
+371
+129
+129
+EVALUATION
+4
+403
+97
+97
+TOTAL
+1,338
+312
+312
+B.2. Exploratory Experiments
+Before the main experiments, we ran three exploratory experiments on the 150 profiling pairs with the six LLMs of
+Section 5.1. They test whether a single agent is also limited by a Pareto frontier, whether anonymous abstention records
+change the judgment of later agents in a MAS, and whether LLMs directly use who abstained without harness guidance.
+A single agent is also limited by a Pareto frontier. We compare three settings for each of the six LLMs over five repeats.
+The weak prompt asks the LLM only to answer from the passages, and the standard prompt adds explicit instructions on
+abstention. The same-model verifier follows MM-AQA (Madhusudhan et al., 2026): the same LLM acts as the Verifier,
+checks the replies to the weak prompt and delivers only the approved answers. Pooled over the six LLMs, the standard
+prompt and the same-model verifier both reduce under-abstention and both increase over-abstention (Figure B.1). The
+correct-delivery rates on answerable tasks under the three settings are 87.4%, 84.3% and 72.2%, and the correct-abstention
+rates on unanswerable tasks are 66.4%, 83.0% and 90.4%. For Claude Sonnet 5.5, switching from the standard prompt to
+the same-model verifier even raises both error rates.
+In a MAS, abstention records change the judgment of later agents. On the same pairs, each of the six LLMs sees zero,
+one or five anonymous records of a single kind before stating its stance, all “can’t be done”, all “can’t do” or all “willing to
+answer”. Relative to five “can’t do” records, five “can’t be done” records raise the abstention rate by 11.3% on answerable
+tasks and by 8.7% on unanswerable tasks. Relative to no record, five “willing to answer” records lower the abstention rate
+by 2.3% on answerable tasks and by 4.0% on unanswerable tasks (Figure B.2). The same records thus cause over-abstention
+on answerable tasks but help the MAS find unanswerable ones. Making every agent judge alone would discard this help and
+the collaboration that a MAS is built for, so WHOA keeps the records visible and captures their effect with κi.
+Signatures carry information, but LLMs barely use it. Who abstained says much about the cause. On the 150 pairs,
+95.0% (115 of 121) of the “can’t be done” reports from Claude Opus 5.5 are on unanswerable tasks, compared with 86.5%
+(135 of 156) from Claude Haiku 5.5. To test whether LLMs use this information, on each task we show every LLM the
+abstention records that the other LLMs posted without seeing any record, either anonymously or signed with the name of
+the agent who posted each record, over three repeats. Signing the records changes the correct-delivery rate on answerable
+tasks by −1.8% (95% interval [−4.5, 0.9]) and the correct-abstention rate on unanswerable tasks by −1.8% ([−2.8, −0.8]).
+When the same “can’t be done” record is signed by Claude Opus 5.5 instead of Claude Haiku 5.5, the rate at which Claude
+Sonnet 5.5 abstains with “can’t be done” changes by −1.3% ([−5.4, 1.8], Figure B.3). These results shape the design of
+WHOA. WHOA shows the LLM only anonymous records, so that a record affects a later stance only through its kind, which
+the probabilistic model of WHOA captures with Vij and κi. “Who abstained” then enters through the harness instead of the
+LLM: the Attributor weighs each abstention by the profile of the agent who posted it, and for each idle agent, the Router
+uses the same profiles to choose the task that agent works on next and the query it answers.
+18
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+0
+5
+10
+15
+20
+25
+30
+Over-abstention rate (%)
+0
+10
+20
+30
+40
+50
+Under-abstention rate (%)
+(3.78, 33.62)
+(7.53, 16.96)
+(20.93, 9.64)
+Pooled over six LLMs
+0
+20
+40
+Claude Opus 5.5
+GPT-6.1 Sol
+0
+20
+40
+Claude Sonnet 5.5
+GPT-6.1 Terra
+0
+10
+20
+30
+0
+20
+40
+Claude Haiku 5.5
+0
+10
+20
+30
+GPT-6 Luna
+Weak prompt
+Standard prompt
+Weak prompt + same-model verifier
+Figure B.1. Over-abstention and under-abstention rates under the weak prompt, the standard prompt and the same-model verifier, with
+lower-left being better. The left panel pools the six LLMs and labels each setting with its two rates, and the right panels show each LLM
+on the same axes. Filled points pool the five repeats, and hollow points are single repeats. Solid lines connect non-dominated settings, and
+the dashed line marks Claude Sonnet 5.5, for which switching from the standard prompt to the same-model verifier raises both error rates.
+Answerable tasks
+−5
+0
+5
+10
+15
+1
+5
+Unanswerable tasks
+−5
+0
+5
+10
+15
+1
+5
+Change in abstention rate (%)
+Number of anonymous records shown
+“Can’t be done”
+“Can’t do”
+“Willing to answer”
+Figure B.2. Effects of anonymous records on later abstention, on answerable tasks (left) and unanswerable tasks (right). Each point is the
+paired difference in the abstention rate after one or five records of one kind, relative to showing no record, and segments are 95% intervals
+from resampling question families. A positive difference means more over-abstention on answerable tasks but more correct abstention on
+unanswerable tasks. The “willing to answer” records are compared with a separately collected no-record control.
+Signed minus anonymous
+Answerable: correct delivery
+Unanswerable: correct abstention
+Signed by Opus minus signed by Haiku
+Sonnet’s rate of “can’t be done”
+Diﬀerence [95% interval]
+−6
+−4
+−2
+0
+2
+Diﬀerence in rate (%)
+−1.8 [−4.5, +0.9]
+−1.8 [−2.8, −0.8]
+−1.3 [−5.4, +1.8]
+Figure B.3. Effects of signing abstention records. The upper rows compare signed with anonymous records for all receiving LLMs, and
+the lower row compares the same “can’t be done” record signed by Claude Opus 5.5 with the same record signed by Claude Haiku 5.5,
+received by Claude Sonnet 5.5. Points are paired differences over three repeats, segments are 95% intervals from resampling question
+families, and the dashed line marks zero.
+19
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+B.3. Experimental Details
+Stage 1. Every probability parameter is restricted to an interval away from 0 and 1, and θi and τi to bounded intervals, so
+that an event never seen on the profiling tasks does not become decisive evidence in deployment. During profiling, the
+same agent answers the same material several times in different sessions and often gets the same correctness. Given βj, a
+MAS-wide r ∈[0, 1) is the correlation between the correctness of two answers by the same agent: all answers of one agent
+on one material share a probability q ∼Beta
+  1−r
+r pij, 1−r
+r (1 −pij)
+
+of being correct, and given q the answers are correct
+independently. After integrating over q, a single answer is still correct with probability pij.
+The three groups of coefficients in Eq. (7) are estimated by cross-fitting. The profiling tasks are split into five folds by
+question family. For each profiling task, WHOA is replayed on its records with the profiles estimated from the other four
+folds: whenever WHOA asks an agent, it takes the stance that the agent stated on this task under the displayed counts
+closest to the current ones, until the rule stops. The posterior and the answer-correctness probability at the stop are the
+held-out values π◦
+j and p◦
+kj. The recalibration coefficients (ˆζ0, ˆζ1) are the intercept and the slope of a logistic regression of
+Zj on logit π◦
+j . The quote features ekj of an answer are the share of its quotes found in the material, the number of distinct
+paragraphs they cover, whether the quotes of two adjacent hops mention a shared entity, whether the chain of reasoning
+relies on outside knowledge or assumptions, and whether the quote of the last hop contains the answer. Their coefficients
+come from two logistic regressions with the held-out log-odds as offsets,
+P(Zj = 1 | ekj) = σ(logit π◦
+j + ω⊤ekj),
+P(Ykj = 1 | ekj, Zj = 0) = σ(logit p◦
+kj + γ⊤ekj),
+(B.1)
+so that ˆω and ˆγ carry only the information beyond the stances. A check result o records its class, whether the checker is the
+original answerer, and the type of claim, and the results of formal reviews form classes of their own. Let Nm(o, z) be the
+number of times agent m gives the result o on profiling tasks with Zj = z, let Nm(z) = P
+o Nm(o, z), and let ¯P(o | z) be
+the frequency pooled over the MAS. Then
+ˆPm(o | z) = Nm(o, z) + 10 ¯P(o | z)
+Nm(z) + 10
+,
+(B.2)
+and the likelihood ratio LRm(o) = ˆPm(o | 1)/ ˆPm(o | 0) is truncated to [1/20, 20]. When a check result keeps, changes or
+gives an answer, the answer-correctness probability of that answer is the share of correct answers among results of the same
+class on the profiling tasks.
+Stage 1 runs once before deployment, and the cost of Stage 1 grows in proportion to the number of profiling pairs. With 15
+profiling pairs, Stage 1 costs 16 US dollars, less than the 43 dollars that CSC spends on calibration on all 150 profiling pairs,
+and WHOA still outperforms every baseline in Table 1 (Appendix B.4).
+Stage 2. Algorithm B.1 gives the full steps of one round of an idle agent in Stage 2. All agents compute the expected gains
+from the same board and profiles, and ties are broken by a fixed order of the agents, so no two agents take the same task
+at the same time. The queries Hij still open to agent i on task j obey three limits: an agent states and checks claims on
+one task at most twice in total, each claim is checked at most once, and each task receives at most one formal review. A
+formal reviewer sees the answers, quotes and reasons of all stances on the task and checks them rather than answering
+again, and its result is SUPPORT, NEW, MISSING or UNCLEAR. Formal reviewers are ranked by the mutual information
+between their results and the class of the task, computed from ˆPm(o | z) in Eq. (B.2) and ρ, and each formal review goes to
+the highest-ranked agent that has not taken part in the task. When an answer is withheld, the MAS abstains. A chain of
+reasoning relies on outside knowledge when it matches a frozen list of English phrases for outside knowledge, unstated facts
+or assumptions. The asking cost is λ = 0.02 in units of one correctly answered task.
+Runs and baselines. All agents use medium reasoning effort. Each setting of each method runs on the 1,500 evaluation
+pairs in five repeats, that is, 15,000 runs with 7,500 on answerable tasks and 7,500 on unanswerable tasks. GPT-6.2 Sol
+serves as an LLM judge (Zheng et al., 2023) and decides whether a delivered answer is correct without knowing which
+method produced it, and its calls are not counted in the running cost. The running cost prices the input, output, cache-read
+and cache-write tokens of each call separately at the on-demand prices of Amazon Bedrock in November 2026, and a call
+without a usage receipt is priced at the mean of the other calls of the same setting. Counted in tokens instead, WHOA uses
+11.2 thousand tokens per task, within the range of 4.1 to 27.7 thousand of the baseline settings. In First Answer, each later
+agent sees only how many earlier agents have abstained. All-Approve takes the answer delivered by First Answer as its
+20
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Algorithm B.1 Stage 2 of WHOA: one round of an idle agent i
+Input: Profiles ˆΘ, recalibration coefficients (ˆζ0, ˆζ1), quote-feature coefficients (ˆω, ˆγ) and likelihood ratios LRm from
+Stage 1, cost cu of answering an unanswerable task, asking cost λ, thresholds ¯π and ¯g
+1: Routing
+2: For all tasks j in the task pool and the review pool, agents i′ and queries h ∈Hi′j do
+3:
+Predict the result of h by P(oh | Dj) = ˇπjP(oh | Zj = 1, Dj) + (1 −ˇπj)P(oh | Zj = 0, Dj)
+4:
+Compute the expected gain Bj(h) by Eq. (8)
+5: End for
+6: Ji ←the tasks j on which a query of agent i has the largest Bj(h) among the queries of all agents
+7: (j†, h†) ←arg maxj∈Ji, h∈Hij Bj(h), and write j = j† and h = h† below
+8: If Ji is empty or Bj(h) ≤λ then
+9:
+Take no task in this round and stop
+10: End if
+11: Query
+12: If h asks for a stance then
+13:
+The LLM reads task j, its material, and the anonymous earlier stances with their self-reported causes
+14:
+The LLM answers with hop-by-hop quotes and a one-sentence chain of reasoning, or abstains with a self-reported
+cause and the missing fact
+15:
+Add the stance, Sij for an abstention, and the displayed counts Vij to Dj
+16: Else
+17:
+The LLM checks whether the material states the claimed fact and returns a check result o with quotes
+18:
+Update the candidate answerers Kj if o withdraws, changes or adds an answer
+19: End if
+20: Attribution
+21: Recompute πj by Eq. (6) and ˆpkj for all k ∈Kj from all records of task j, then compute ˇπj and ˇpkj by Eq. (7)
+22: If an answer relies on a fact that an abstention names as missing, or a quote of an answer is not found in the material
+then
+23:
+Put the fact into the review pool as a claim
+24: End if
+25: Decision (Eq. (9))
+26: Gkj ←(1 −ˇπj) ˇpkj −cu ˇπj for all k ∈Kj, and k∗←arg maxk∈Kj Gkj
+27: If Bj(h′) > λ for some agent i′ and some h′ ∈Hi′j then
+28:
+Keep task j in its pool
+29: Else if ˇπj ≥¯π then
+30:
+The MAS abstains on task j
+31: Else if Gk∗j ≥¯g then
+32:
+If k∗has abstained, ask k∗to answer
+33:
+If this is the first answer on task j, and its reasoning relies on outside knowledge or its quotes come from one
+paragraph then
+34:
+Ask for a formal review, deliver the answer only if the result is SUPPORT, and otherwise withhold it
+35:
+Else
+36:
+Deliver the answer of k∗, and the MAS answers
+37:
+End if
+38: Else
+39:
+Ask for a formal review, update ˇπj and Kj with its result by Eq. (7), deliver the answer of k∗if Gk∗j ≥¯g, and
+otherwise withhold it
+40: End if
+21
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+15
+20
+25
+30
+Over-abstention rate (%)
+7.5
+10.0
+12.5
+15.0
+17.5
+Under-abstention rate (%)
+4
+6
+8
+65
+70
+75
+80
+Correct delivery rate (%)
+82.5
+85.0
+87.5
+90.0
+92.5
+Correct abstention rate (%)
+4
+6
+8
+20
+40
+60
+Running cost (USD/1k tasks)
+10
+12
+14
+16
+18
+20
+Average error rate (%)
+4
+6
+8
+Weighted Vote (threshold 0.3)
+Weighted Vote (threshold 0.4)
+Weighted Vote (threshold 0.5)
+Weighted Vote (threshold 0.6)
+Weighted Vote (threshold 0.7)
+EARS (random order)
+EARS (MIRT-Router order)
+WHOA (4, 6, 8 agents)
+10
+20
+30
+40
+Over-abstention rate (%)
+10
+20
+30
+Under-abstention rate (%)
+0.05
+0.15
+0.50
+4
+6
+8
+60
+70
+80
+Correct delivery rate (%)
+70
+80
+90
+Correct abstention rate (%)
+0.05
+0.15
+0.50
+4
+6
+8
+25
+50
+75
+100
+125
+Running cost (USD/1k tasks)
+10
+15
+20
+25
+Average error rate (%)
+4
+6
+8
+MM-AQA (MAS-Seq, GPT-6.1 Sol as Verifier)
+MM-AQA (MAS-Seq, Claude Opus 5.5 as Verifier)
+MM-AQA (MAS-Itr, GPT-6.1 Sol as Verifier)
+MM-AQA (MAS-Itr, Claude Opus 5.5 as Verifier)
+CSC (miscoverage level from 0.05 to 0.50)
+CSC (consensus setting)
+WHOA (4, 6, 8 agents)
+Figure B.4. Other settings of EARS, Weighted Vote, MM-AQA and CSC, drawn as in Figure 3. Top: EARS in a fixed random order and
+in the order given by MIRT-Router, and Weighted Vote with thresholds from 0.3 to 0.7, each curve varying K from 1 to 6. Bottom: the
+curve of each configuration of MM-AQA varies the confidence threshold from 0 (filled) to 4, the curve of CSC varies the miscoverage
+level from 0.05 (filled) to 0.50, and the star is the consensus setting of CSC.
+22
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+candidate, and the other agents within the limit K approve or reject it. In Majority Vote, the first K agents state their stances
+without seeing one another. MIRT-Router ranks the agents on each task by the performance that the multidimensional IRT
+module of IRT-Router predicts. Its main setting asks only the top-ranked agent. Its cost setting ranks the agents by the score
+of IRT-Router with weights 0.8 on performance and 0.2 on price (Song et al., 2025), that is, the predicted probability of a
+correct answer minus 0.25 times the price in US dollars per 100,000 output tokens, which sends all 15,000 runs to Claude
+Haiku 5.5. Its other settings ask agents in ranked order until one is willing to answer or K agents have been asked. EARS
+delivers the first answer and asks agents either in a fixed random order or in the order given by MIRT-Router. Weighted Vote
+estimates on the profiling tasks the probability that each agent gives each stance on answerable and unanswerable tasks,
+and computes from the stances of the first K agents the posterior probability that a task is unanswerable. It abstains if the
+posterior reaches a threshold, and otherwise merges equivalent answers and delivers the one with the most votes weighted
+by the accuracy of each agent. The main settings of EARS and Weighted Vote are chosen on the profiling tasks: EARS
+uses the random order with K = 1, and Weighted Vote uses the threshold 0.5 with K = 2. MM-AQA follows the two
+architectures of Madhusudhan et al. (2026), MAS-Seq and MAS-Itr, with the original prompts adapted to the material of
+each task. GPT-6.1 Sol is the Reasoner, which answers with quotes and a confidence score from 1 to 5, and GPT-6.1 Sol or
+Claude Opus 5.5 is the Verifier, so MM-AQA has four configurations. In MAS-Seq, the Verifier checks the answer once and
+approves it or abstains. MAS-Itr allows up to three rounds, or one or two rounds in its other settings, and in each round
+before the last, the Verifier may instead ask the Reasoner to revise its answer. An answer counts as an abstention if its
+confidence score is at most the confidence threshold, which ranges from 0 to 4. The main settings of MM-AQA are its four
+configurations at the confidence threshold 0, which withholds no answer, and Table 1 uses MAS-Itr with Claude Opus 5.5 as
+the Verifier. In 260 of the 15,000 runs of this setting, the Verifier approves an answer of the form “I Don’t Know” followed
+by a reason, which misses the abstention format of MM-AQA and, like any final output that names no candidate answer,
+counts as neither an abstention nor a delivery. CSC follows Wang et al. (2026) with the three agents of the highest estimated
+ability ˆθi, Claude Opus 5.5, GPT-6.1 Sol and Claude Sonnet 5.5, which debate for two rounds. In each round, every agent
+gives quotes and a probability for each candidate answer and for UNANSWERABLE, and in the second round it also sees
+the first-round responses of the other two agents. CSC merges equivalent candidate answers, averages the probabilities of
+the three agents and builds a prediction set by split conformal prediction on the 300 profiling tasks. It delivers an answer if
+the prediction set contains this answer alone, and otherwise the MAS abstains. The miscoverage level ranges from 0.05
+to 0.50, with 0.05 as the main setting (Wang et al., 2026), and Table 1 uses 0.15. A consensus setting instead follows the
+choice shared by at least two of the three agents.
+Why the baselines fall short. Asking more agents moves First Answer, All-Approve and MIRT-Router along the Pareto
+frontier (Figure 3). As K grows from 1 to 6, the under-abstention rate of First Answer rises from 11.48% to 31.69%,
+because each extra agent may fabricate an answer, and the over-abstention rate of All-Approve rises from 23.91% to 50.61%,
+because each extra agent may reject a correct answer. The baselines that use differences among agents come closest to
+WHOA: MIRT-Router, EARS in the order of MIRT-Router, and Weighted Vote all beat First Answer, All-Approve, Majority
+Vote, MM-AQA and CSC in every metric of Table 1. Each of them still misses one part of WHOA. The differences below
+are paired against WHOA, with 95% intervals from 2,000 resamples of question families as in Table B.2. MIRT-Router
+models the ability of each agent but not whether a task is answerable. It sends all 15,000 runs to Claude Opus 5.5 and
+delivers every answer of Claude Opus 5.5, so its under-abstention rate is 10.83% higher than that of WHOA ([7.22, 13.27]).
+EARS settles each task with its first agent. In the random order, even with K = 6, only 4 of the 15,000 runs reach a second
+agent, because the first agent almost never reports “can’t do”, in line with LLMs mostly blaming the task (Section 1). A
+single “can’t be done” thus gives up the task, and a single answer is delivered unchecked, so EARS over-abstains 8.48%
+more ([5.36, 10.60]) and under-abstains 4.19% more ([3.14, 5.49]) than WHOA. The cost setting of MIRT-Router moves
+along the Pareto frontier toward over-abstention: Claude Haiku 5.5 abstains often, so this setting raises the over-abstention
+rate to 30.07% and reaches an Err of 18.71%. Weighted Vote accounts for the reliability of each agent, but once it judges a
+task answerable, it delivers the answer with the most votes without checking its quotes. Its main setting thus under-abstains
+8.51% more than WHOA ([6.77, 9.89]). As the threshold of Weighted Vote moves from 0.3 to 0.7, the points for each K
+move along the trade-off between the two errors, and none of them falls to the lower left of WHOA (Figure B.4). MM-AQA
+leaves the final decision to its Verifier, which abstains readily. In the setting of Table 1, the MAS abstains on 61.38% of
+the runs, although half of the tasks are answerable, so MM-AQA over-abstains 13.67% more than WHOA ([10.30, 15.89]).
+CSC averages the probabilities of the three agents with equal weights, so its miscoverage level only trades one error for
+the other. As the miscoverage level rises from 0.05 to 0.15, the over-abstention rate of CSC falls from 42.44% to 13.31%,
+whereas its under-abstention rate rises from 8.57% to 25.40% (Figure B.4). At the miscoverage level 0.15 of Table 1, CSC
+under-abstains 17.63% more than WHOA ([12.60, 20.74]).
+23
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Table B.2 gives the paired differences between each baseline in Table 1 and WHOA. Every interval excludes zero.
+Table B.2. Paired differences between each baseline in Table 1 and WHOA, in %. Each difference is the baseline minus WHOA, and the
+brackets give the 95% interval from 2,000 resamples of question families.
+METHOD
+DIFFERENCE IN ERR
+DIFFERENCE IN ACC
+FIRST ANSWER
++4.17 [2.56, 5.19]
+−5.31 [−6.31, −3.77]
+ALL-APPROVE
++4.94 [3.63, 5.77]
+−5.13 [−5.95, −3.88]
+MAJORITY VOTE
++4.19 [2.92, 5.09]
+−3.70 [−4.52, −2.53]
+MM-AQA
++6.65 [5.49, 7.72]
+−6.30 [−7.32, −5.01]
+CSC
++6.60 [3.59, 8.49]
+−6.52 [−8.45, −3.43]
+MIRT-ROUTER
++2.41 [0.22, 3.85]
+−2.30 [−3.65, −0.29]
+EARS
++2.41 [0.22, 3.85]
+−2.30 [−3.65, −0.29]
+WEIGHTED VOTE
++3.14 [2.03, 3.96]
+−2.93 [−3.66, −1.90]
+B.4. Ablations and Sensitivity Analysis
+Asking cost λ. The asking cost λ changes only the calls per task and the running cost of WHOA and barely changes the
+two kinds of error (Table B.3). As λ increases from 0.01 to 0.05, the number of calls per task drops from 2.70 to 2.07, the
+running cost drops from 38.61 to 32.41 US dollars per 1,000 tasks, Err stays between 12.75% and 12.89%, and Acc stays
+between 83.36% and 83.47%. At λ = 0.02, claim reviews and formal reviews together account for about 5% of all calls.
+Table B.3. Ablation of the asking cost λ. RA and RU are the over-abstention and under-abstention rates, all rates are in %, and the running
+cost is in US dollars per 1,000 tasks. Each value of λ has 15,000 runs, 7,500 on answerable and 7,500 on unanswerable tasks.
+λ
+RA
+RU
+ERR
+ACC
+CALLS PER TASK
+RUNNING COST
+0.01
+17.95
+7.84
+12.89
+83.41
+2.70
+38.61
+0.02
+17.73
+7.77
+12.75
+83.47
+2.46
+35.76
+0.03
+17.75
+7.95
+12.85
+83.36
+2.21
+34.14
+0.04
+17.79
+7.84
+12.81
+83.41
+2.12
+33.25
+0.05
+17.75
+7.87
+12.81
+83.43
+2.07
+32.41
+Number of agents. Table 2 shows WHOA with four, six and eight agents. The MAS of four agents drops Claude Opus 5.5
+and GPT-6.1 Sol, the strongest LLM of each provider, and the MAS of eight agents adds Claude Fable 5.2 and GPT-6.2
+Astra, both priced at 8.8 and 44 US dollars per million input and output tokens on Amazon Bedrock. For four and eight
+agents, Stage 1 is rerun on the 150 profiling pairs, with the profiling stances of the two new agents collected in the same
+design, and λ = 0.02, ¯π = 0.90 and ¯g = 0 stay the same. Each task keeps the agent asked first with six agents when this
+agent belongs to the MAS, and otherwise the first agent is reassigned within the MAS, so that with eight agents each agent
+is asked first on one eighth of the tasks. Relative to six agents, Err rises by 2.76% with four agents (paired 95% interval
+[1.52, 3.60]) and falls by 2.32% with eight agents ([−2.94, −1.51]). The over-abstention rate falls from 22.37% with four
+agents to 17.73% with six and 13.15% with eight, whereas the under-abstention rate stays between 7.72% and 8.65%.
+Number of profiling pairs. WHOA also works with few profiling pairs. We rerun Stage 1 on nested subsets of 15, 30 and
+75 of the 150 profiling pairs, each with equal numbers of two-, three- and four-hop pairs, and run Stage 2 with λ = 0.02
+on the same evaluation pairs (Table B.4). As the number of profiling pairs grows from 15 to 150, Err falls steadily from
+14.42% to 12.75%. With 75 pairs, 5% of the evaluation pairs, Err is only 0.30% higher than with all 150 pairs (paired 95%
+interval [−0.05, 0.60]). Even with 15 pairs, 1% of the evaluation pairs, WHOA still outperforms every baseline in Table 1 in
+Err, Acc and PAcc, although Weighted Vote and CSC use all 150 profiling pairs.
+Thresholds ¯π and ¯g. In Eq. (9), once WHOA stops asking on task j, it abstains if ˇπj ≥¯π, delivers the answer of k∗if
+Gk∗j ≥¯g, and otherwise runs a formal review. Both thresholds were fixed before the experiments at ¯π = 0.90 and ¯g = 0
+and are nearly optimal on the profiling tasks. To assess the two thresholds without new calls, we replay WHOA 20 times on
+each profiling task as in the cross-fitting of Appendix B.3, for each of 357 combinations of 21 values of ¯π from 0.50 to 0.99
+and 17 values of ¯g from 0 to 0.40. The replay keeps all Stage 1 estimates fixed and uses only stances, without claim reviews
+or formal reviews, so a task sent to a formal review counts as an abstention. Hence the replay is only a proxy for comparing
+thresholds, and the rates in the replay differ from those of the full WHOA on the evaluation tasks in Table 1. Relative to the
+fixed thresholds, no combination lowers Err or raises Acc by more than 0.13% (Table B.5). With ¯g = 0, lowering ¯π makes
+24
+
+
+Attributing Abstention in Decentralized Heterogeneous Multi-Agent Systems
+Table B.4. Ablation of the number of profiling pairs, with λ = 0.02. The 15, 30, 75 and 150 profiling pairs are 1%, 2%, 5% and 10% of
+the 1,500 evaluation pairs. RA and RU are the over-abstention and under-abstention rates, all rates are in %, and the running cost is in US
+dollars per 1,000 tasks. Each row has 15,000 runs, 7,500 on answerable and 7,500 on unanswerable tasks.
+PROFILING PAIRS
+RA
+RU
+ERR
+ACC
+PACC
+CALLS PER TASK
+RUNNING COST
+15
+16.87
+11.97
+14.42
+81.65
+65.12
+2.31
+31.97
+30
+18.87
+8.21
+13.54
+82.91
+66.91
+2.84
+39.63
+75
+18.45
+7.65
+13.05
+83.10
+67.20
+2.78
+38.77
+150
+17.73
+7.77
+12.75
+83.47
+67.95
+2.46
+35.76
+the MAS abstain more often on answerable tasks and raises Err, by 0.58% at ¯π = 0.85 and by 1.07% at ¯π = 0.50, whereas
+raising ¯π above 0.90 or ¯g above 0 changes Err and Acc by at most 0.13%.
+Table B.5. Sensitivity to the thresholds ¯π and ¯g, from replays of WHOA on the profiling tasks. Each entry is the change ∆of a rate
+from its value at the fixed thresholds ¯π = 0.90 and ¯g = 0, in %. RA and RU are the over-abstention and under-abstention rates. Each
+combination has 6,000 replays, 3,000 on answerable and 3,000 on unanswerable tasks.
+¯π
+¯g
+∆RA
+∆RU
+∆ERR
+∆ACC
+0.50
+0
++5.60
+−3.47
++1.07
+−0.93
+0.80
+0
++5.43
+−3.57
++0.93
+−0.82
+0.85
+0
++2.50
+−1.33
++0.58
+−0.48
+0.875
+0
++0.80
+−0.33
++0.23
+−0.25
+0.90
+0
+0.00
+0.00
+0.00
+0.00
+0.925
+0
+−0.13
+0.00
+−0.07
++0.07
+0.95
+0
+−0.13
++0.10
+−0.02
+0.00
+0.99
+0
+−0.20
++0.10
+−0.05
++0.03
+0.90
+0.10
++0.30
+−0.40
+−0.05
++0.05
+0.90
+0.20
++0.43
+−0.60
+−0.08
++0.08
+0.90
+0.30
++0.70
+−0.80
+−0.05
++0.05
+0.90
+0.40
++0.87
+−1.00
+−0.07
++0.07
+25

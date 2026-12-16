@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-12</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-16</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 21 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-12 00:15:14 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-16 06:18:30 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日共读21篇，精读8篇，聚焦AI智能体自进化与自动化研究。最值得关注的是《Mini-Frontier-Lab》提出的智能体能否从零自动化AI研究并训练语言模型（9.0/10），以及脉冲神经网络递归自我改进方向。普通读者可优先看这两篇精读，再按兴趣速读群体智能体与自进化智能体的相关研究。</p>
+<p>今天共扫描21篇论文（精读8篇、速读13篇），主线聚焦AI推理基础设施与智能体的递归自我改进。最值得看的是两篇9.0分精读《Anydev-Auto》与《Error Books》，前者展示从人在环到全自动的自改进系统，后者用“错误簿”控制递归自改进中的附带退化；速读中《AgentCR》与《LatentShield》也值得关注智能体决策能力演进和多智能体边界监控。普通读者建议先读这两篇9.0分精读，抓住“自我改进如何不越改越差”这一核心问题，再按兴趣跟进智能体推荐与多智能体系统方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,9 +81,9 @@
     <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Mini-Frontier-Lab: Can Agents Automate AI Research and Train Language Models from Scratch?">Mini-Frontier-Lab: Can Agents Automate AI Research and Train Language Models from Scratch?</span></li><li><span class="dpr-home-dashboard-paper-title" title="SpikeRSI: Recursive Self-Improvement for Spiking Neural Network Design">SpikeRSI: Recursive Self-Improvement for Spiking Neural Network Design</span></li><li><span class="dpr-home-dashboard-paper-title" title="Fused Multi-Latent Reasoning: Unified Multimodal Reasoning in Latent Space">Fused Multi-Latent Reasoning: Unified Multimodal Reasoning in Latent Space</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Anydev-Auto: A Self-Improving System, from Human-in-the-Loop to Fully Automatic. Recursive Self-Improvement for AI Inference Infrastructure">Anydev-Auto: A Self-Improving System, from Human-in-the-Loop to Fully Automatic. Recursive Self-Improvement for AI Inference Infrastructure</span></li><li><span class="dpr-home-dashboard-paper-title" title="Better at Tasks, Better at Self-Improvement? Controlling Collateral Regressions in Recursive Self-Improvement via Error Books">Better at Tasks, Better at Self-Improvement? Controlling Collateral Regressions in Recursive Self-Improvement via Error Books</span></li><li><span class="dpr-home-dashboard-paper-title" title="Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning">Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Self-Evolving Swarm of AI Researchers for Open-Ended Optimization">A Self-Evolving Swarm of AI Researchers for Open-Ended Optimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Solver Progress Outruns Selection in Self-Evolving Agents">When Solver Progress Outruns Selection in Self-Evolving Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Structured Experience Distillation for VLA Self-Improvement">Structured Experience Distillation for VLA Self-Improvement</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Distributed Natural Policy Gradient Primal-Dual Methods for Constrained Multi-Agent Reinforcement Learning">Distributed Natural Policy Gradient Primal-Dual Methods for Constrained Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="AgentCR: Self-Improving Agentic Recommendation by Evolving Decision Competence">AgentCR: Self-Improving Agentic Recommendation by Evolving Decision Competence</span></li><li><span class="dpr-home-dashboard-paper-title" title="LatentShield: Composable Latent Multi-Agent Systems with Decision-Boundary Monitoring">LatentShield: Composable Latent Multi-Agent Systems with Decision-Boundary Monitoring</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span></div>
 </section>
 </div>
 

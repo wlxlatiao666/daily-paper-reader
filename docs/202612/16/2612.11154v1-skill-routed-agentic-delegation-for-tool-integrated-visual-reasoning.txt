@@ -1,0 +1,3432 @@
+Skill-Routed Agentic Delegation for Tool-Integrated Visual Reasoning
+Yuji Wang1,2*, Jilin Yu1*, Xiaoyu Wang2*, Tianrui Zhu1, Jiajun Dong1, Teng Hu2,
+Yi Liu2, Dianhai Yu2, Yansong Tang1†
+1Shenzhen International Graduate School, Tsinghua University
+2ERNIE Team, Baidu
+Project Page: https://github.com/VoyageWang/SAGE
+Abstract
+Existing Tool-Integrated Visual Reasoning (TIVR) systems
+predominantly adopt a single-agent ReAct paradigm, where
+reasoning history, intermediate visual observations, and tool
+execution traces accumulate within a shared context window.
+As user queries become more complicated, this increasingly
+cluttered context degrades planning efficiency and limits scal-
+ability on complicated visual reasoning tasks. We present
+SAGE, a unified agentic harness for scalable TIVR through
+skill-routed agentic delegation. SAGE dynamically decom-
+poses complex tasks into localized subtasks and delegates
+them to transient subagents operating in isolated contexts.
+Beyond routing task instructions, the orchestrator addition-
+ally dispatches reusable procedural skills that encapsulate
+effective tool-use strategies, enabling subagents to perform
+efficient visual reasoning without repeatedly reconstructing
+execution procedures. To support this architecture, we de-
+velop an automatic orchestration data engine for training the
+orchestrator and a trajectory-driven pipeline for constructing
+reusable visual skills. Extensive experiments across ten chal-
+lenging visual reasoning benchmark settings demonstrate that
+SAGE achieves leading or competitive performance, while
+its context-isolated architecture provides better separation of
+global planning and local execution contexts. Our results show
+that skill-routed delegation provides an effective and scalable
+paradigm for complex tool-integrated visual reasoning.
+Introduction
+Vision-language models (VLMs) have achieved remarkable
+progress in multimodal understanding through increasing the
+length of chain-of-thought (CoT) (Guo et al. 2025; Jiang et al.
+2026b; Wang et al. 2025; Shen et al. 2025; Ni et al. 2026b; Li
+et al. 2026a; Zhu et al. 2026). However, CoT reasons entirely
+in the language modality, limiting many challenging visual
+reasoning tasks that require actively manipulating the image.
+To address this challenge, Tool-Integrated Visual Reason-
+ing (TIVR) enables VLMs to interleave reasoning with exe-
+cutable visual operations, allowing images to be transformed
+as part of the reasoning process (Song et al. 2026; Guo et al.
+2026; Zheng et al. 2026; Lai et al. 2026; Zhang et al. 2025).
+By reasoning over dynamically manipulated visual evidence
+rather than static observations, TIVR substantially expands
+*These authors contributed equally. †Corresponding Author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+Figure 1: Overview of SAGE. Agentic Orchestration de-
+cides whether to answer directly or delegate and packages
+each subtask as Instruction–Context–Tool–Skill (ICTS): a
+focused instruction, minimal context, execution tool, and
+routed visual skill. In an isolated context, the subagent fol-
+lows a Skill-aware Agent Workflow and returns compact
+evidence for final synthesis.
+the capability of VLMs and has emerged as a promising
+paradigm for long-horizon visual reasoning (Li et al. 2026b;
+Huang et al. 2026).
+As shown in Figure 2 (a), existing TIVR systems predom-
+inantly follow a single-agent, ReAct-style paradigm (Yao
+et al. 2022), where an agent alternates between reasoning
+and tool execution (Su et al. 2025). Complex visual search
+and reasoning tasks often require long interaction trajecto-
+ries that involve exploration, verification, and repeated tool
+invocations (Lai et al. 2026; Wei et al. 2026). Structured
+workflows or skills can reduce trial-and-error and improve
+tool selection (Jiang et al. 2026a; Zhang et al. 2026b), but
+arXiv:2612.11154v1  [cs.CV]  7 Dec 2026
+
+
+Figure 2: (a) Single-agent architecture with accumulated context (A1/A2: without/with skill). (b) Basic orchestrator-subagent
+design with context isolation and specific subagent role definition (B1). (c) Proposed skill-routed delegation architecture
+empowered by reusable skills and workflows (B2). (d) Our SAGE architecture reduces redundant vision tokens by delegating
+tasks to specialized subagents, while slightly increasing text tokens for cross-agent communication, resulting in consistent
+accuracy gains. Among A1 failures that exhaust the eight-turn budget and exhibit repeated localization or self-revision, context-
+isolated B1 recovers 77.3%, while B2 with routed visual skills recovers 90.9% on the same questions. These rates are conditional
+on A1-selected failures and do not represent overall accuracy gains.
+do not fundamentally address scalability, as skills, execu-
+tion traces, visual observations, and reasoning histories still
+share the same context window. Consequently, obsolete in-
+formation accumulates and degrades subsequent reasoning
+despite more efficient execution. We argue that main-agent
+context management, rather than tool invocation itself, is a
+key bottleneck in scaling TIVR to complex, long-horizon
+visual tasks.
+This observation raises a natural question: how can we
+scale tool-integrated visual reasoning without allowing ex-
+ecution history to overwhelm the reasoning context? One
+solution is to decouple high-level planning from low-level
+execution across agents with separate contexts (Zhang et al.
+2026a; Wu et al. 2026; Wang et al. 2026). As shown in Fig-
+ure 2(b), an orchestrator retains only information needed for
+global planning, while delegated subagents solve localized
+subtasks in transient contexts, preventing the accumulation of
+every reasoning step, tool invocation, and visual observation.
+However, context decoupling alone is insufficient. Existing
+frameworks primarily delegate through natural-language in-
+structions (Ning et al. 2026; Ruan et al. 2026), requiring sub-
+agents to rediscover execution procedures. As visual reason-
+ing becomes more tool-intensive, effective delegation must
+specify not only what to solve but also how. We therefore
+introduce skill-routed agentic delegation, where the orches-
+trator routes reusable visual skills alongside task-specific in-
+structions to subagents. Each skill encapsulates executable
+procedural knowledge for a class of visual operations, en-
+abling efficient tool-integrated reasoning without repeatedly
+reconstructing execution strategies.
+In this paper, we present SAGE (Skill-routed AGentic
+dElegation) shown in Figure 2 (c), a unified agentic har-
+ness for scalable TIVR. Rather than relying on predefined
+agent roles and fixed execution workflows (Feng et al. 2026;
+Liu et al. 2026), SAGE dynamically determines whether task
+decomposition is necessary and constructs task-specific sub-
+agents on demand. For each subtask, the orchestrator routes
+the appropriate instruction, context, tool, and skill, enabling
+subagents to perform focused TIVR within isolated execu-
+tion contexts while preserving a compact reasoning con-
+text for the orchestrator. To support this framework, we im-
+prove both roles through dedicated data construction. We
+develop an automatic data engine for fine-tuning the orches-
+trator, improving the planning and routing capabilities, and a
+trajectory-driven skill creation pipeline that distills reusable
+procedural skills for subagents. Extensive experiments across
+ten benchmark settings show that SAGE achieves leading or
+competitive performance, while maintaining the context of
+the main agent, as shown in Figure 2 (d).
+Our contributions are threefold. (1) We propose SAGE,
+combining Agentic Orchestration for planning and delegation
+with a Skill-aware Agent Workflow for reusable, skill-guided
+visual reasoning. (2) We develop automatic orchestration-
+data and trajectory-driven skill-creation pipelines for train-
+ing lightweight orchestrators and specialized subagents. (3)
+SAGE is leading or competitive across ten settings; stronger
+subagents improve consistently, while targeted SFT benefits
+lightweight orchestrators more than parameter scaling.
+Related Work
+Tool-Integrated Visual Reasoning. Recent vision-language
+models have progressed from language-only reasoning to-
+ward Tool-Integrated Visual Reasoning (TIVR), where mod-
+els interleave reasoning with executable visual operations
+during inference. Early systems such as PyVision (Zhao et al.
+2025) and Visual Sketchpad (Hu et al. 2024) demonstrate
+that visual manipulations, including cropping, zooming, and
+measurement, substantially improve fine-grained perception.
+
+
+Figure 3: (a) The three-stage automatic skill creation pipeline that induces and refines reusable visual tool skills from raw agent
+interaction trajectories. (b) SAGE Harness, an orchestrator-subagent delegation system equipped with a visual skill pool for
+routed multi-step visual reasoning and tool execution. (c) The full data collection and supervised fine-tuning (SFT) pipeline that
+gathers multi-agent trajectories, filters high-quality samples from teacher orchestrator model (e.g., Qwen3.5-397B).
+Subsequent approaches, including DeepEyes (Zheng et al.
+2026), DeepEyes-V2 (Hong et al. 2026), Thyme (Zhang et al.
+2025), Mini-o3 (Lai et al. 2026), and Refocus (Fu et al. 2025),
+further extend this paradigm through agentic reasoning and
+iterative tool interaction. Despite these advances, most exist-
+ing TIVR methods rely on a single-agent ReAct-style frame-
+work, limiting scalability for complex multi-step reasoning.
+Skill Learning. Recent agent systems improve generaliza-
+tion by accumulating reusable skills or experiences from
+previous interactions. Methods such as SkillRL (Xia et al.
+2026) and Skill0 (Lu et al. 2026) distill successful trajecto-
+ries into reusable procedural knowledge, while Trace2skill
+(Ni et al. 2026a) and XSkill (Jiang et al. 2026a) represent
+reusable visual skills as executable procedures. Addition-
+ally, SkillOrchestra (Wang et al. 2026) instead models skills
+as an intermediate abstraction for routing, enabling an or-
+chestrator to match task requirements with suitable execu-
+tion agents. Our work proposes an automatic skill creation
+pipeline through progressive summarization and refinement
+and uses them for subagents.
+Agent Orchestration. Agent orchestration tackles com-
+plex reasoning by coordinating specialized agents through
+a central orchestrator. Existing methods follow two main
+paradigms. The first routes requests to models or skills
+without explicit task decomposition. For example, Skil-
+lOrchestra (Wang et al. 2026) routes requests based on
+learned skill competence, while MAESTRO (Wu et al. 2026)
+selects model–skill combinations under performance–cost
+trade-offs. The second decomposes complex objectives into
+bounded subtasks executed by context-isolated sub-agents.
+Methods such as AORCHESTRA (Ruan et al. 2026), Search-
+Swarm (Ning et al. 2026), and Orchestra-o1 (Zhang et al.
+2026a) dynamically spawn specialized agents and coordinate
+them through task decomposition. Unlike these paradigms,
+which route only who should solve a problem or delegate only
+what to solve, our method jointly delegates what to solve and
+the visual skill for solving it. Each subtask is paired with a
+task-specific visual skill encapsulating reusable tool-use pro-
+cedures, enabling more effective localized visual reasoning.
+This joint task-and-skill delegation provides a scalable and
+reliable framework for TIVR.
+Method
+SAGE instantiates tool-integrated visual reasoning as an
+orchestrator–subagent system in which a single lightweight
+vision-language model, the orchestrator, retains the global
+context, while transient subagents carry out the tool-intensive
+execution. The remainder of this section describes the SAGE
+harness, trajectory-guided construction of the visual skill
+pool, and the SFT data pipeline used to train the orchestrator.
+SAGE Harness Design
+Formulation. For a query q over an input image, SAGE
+alternates between an orchestrator and subagents; only the
+latter interact with the code-execution environment. At turn
+k, the orchestrator maintains the compact global state
+Ho
+k =
+ q, {(ro
+j, ao
+j, oo
+j)}j<k, R
+
+,
+(1)
+where (ro
+j, ao
+j, oo
+j) records its reasoning, action, and obser-
+vation. Each delegated observation is oo
+j = (ˆaj, ej), com-
+prising a concise textual answer with an evidence summary
+
+
+Model
+Size
+V* Bench
+HR-Bench
+ZoomBench
+VisualProbe
+4K
+8K
+Easy
+Medium
+Hard
+Closed-Source Models
+GPT-4o (OpenAI 2024)
+–
+65.2
+62.0
+58.3
+–
+47.5
+15.4
+11.2
+GPT-5.2 (OpenAI 2025b)
+–
+79.1
+81.1
+78.4
+50.9
+–
+–
+–
+Gemini 3 Flash (Google DeepMind 2025)
+–
+86.4
+87.9
+85.0
+59.3
+67.4
+50.8
+47.2
+Gemini 3.1 Pro (Google DeepMind 2026a)
+–
+88.0
+89.6
+86.9
+61.2
+–
+–
+–
+Gemini 3.5 Flash (Google DeepMind 2026b)
+–
+89.0
+89.1
+86.6
+61.4
+–
+–
+–
+Open-Source Models
+Qwen3.5-9B (Qwen Team 2026)
+9B
+87.4
+84.8
+81.5
+50.2
+57.4
+44.4
+36.8
+Qwen3-VL-235B-A22B (Bai et al. 2025)
+235B/A22B
+88.0
+84.5
+81.6
+49.1
+–
+–
+–
+Kimi K2.5 (Kimi Team 2026)
+1T/A32B
+85.9
+81.9
+75.4
+56.3
+–
+–
+–
+Parametric, Distillation, and Test-Time Methods
+ZwZ-8B (Wei et al. 2026)
+8B
+91.1
+84.4
+82.0
+58.1
+–
+–
+–
+Vision-OPD-9B (Yuan et al. 2026)
+9B
+94.8
+88.1
+85.5
+65.8
+–
+–
+–
+TTSP-8B (Jiang et al. 2026c)
+8B
+94.8
+88.3
+86.4
+–
+67.4
+41.4
+47.2
+Agentic and Tool-Use Visual Reasoning
+DeepEyes (Zheng et al. 2026)
+7B
+83.3
+73.2
+69.5
+46.5
+60.1
+29.8
+35.1
+Thyme (Zhang et al. 2025)
+7B
+82.2
+77.0
+72.0
+45.1
+62.4
+43.3
+46.2
+Mini-o3 (Lai et al. 2026)
+7B
+88.2
+77.5
+73.3
+–
+67.0
+50.4
+48.0
+PixelEyes (Gong et al. 2026)
+8B
+94.2
+85.0
+83.2
+–
+71.6
+55.2
+59.4
+CodeDance (Song et al. 2026)
+7B
+84.8
+75.2
+72.3
+–
+–
+–
+–
+CodeVision-8B (Guo et al. 2026)
+8B
+82.4
+77.1
+73.4
+–
+–
+–
+–
+MAESTRO (Wu et al. 2026)
+O4B+5E
+88.0
+79.6
+74.4
+–
+–
+–
+–
+Our Models (AVG@8)
+SAGE-4B
+O4B-S9B
+94.0
+86.6
+85.1
+67.3
+70.5
+57.3
+50.6
+SAGE-4B
+O4B-S27B
+96.0
+89.2
+88.2
+69.3
+77.4
+62.0
+56.3
+SAGE-9B
+O9B-S9B
+93.7
+88.3
+85.0
+66.8
+71.5
+58.0
+48.5
+SAGE-9B
+O9B-S27B
+95.6
+89.9
+88.2
+69.8
+77.2
+63.9
+60.1
+Table 1: Results on fine-grained perception benchmarks. OxB-SyB denotes an xB orchestrator paired with a yB subagent.
+MAESTRO uses a 4B orchestrator and five frozen 4B–9B experts, one invoked per reasoning step.
+and at most one retained evidence image. The image registry
+R assigns persistent identifiers to retained images, allowing
+later subtasks to reuse visual evidence without storing full
+execution histories.
+A delegated subtask instead maintains the transient local
+state
+Hs
+t =
+ P, {(rs
+i , as
+i, os
+i)}i<t
+
+,
+P = (I, C, T, S),
+(2)
+Here P = (I, C, T, S) is the ICTS package, with I, C, T,
+and S denoting the delegated instruction, minimal forwarded
+context, execution tool, and routed skill, respectively. Com-
+plete subtask trajectories remain local, while the orchestrator
+retains only compact task-relevant information.
+Orchestrator loop. As shown in Figure 3(b), at each interac-
+tion step k, the orchestrator policy πo generates a reasoning
+step ro
+k followed by exactly one action ao
+k conditioned on its
+current state,
+(ro
+k, ao
+k) ∼πo(· | Ho
+k, M), ao
+k ∈{A(y)} ∪{D(P)}, (3)
+where A(y) commits answer y, D(P) delegates a subtask,
+and M is a compact routing guide containing the delegation
+contract, routing table, and evidence-review rules derived
+from the skill library.
+When ao
+k = D(P), the subagent executes the subtask and
+returns the compact report O defined below. The orchestra-
+tor uses this report to accept the result, refine the subtask,
+or redelegate, while only (ˆak, ek) enters Ho
+k+1. If the inter-
+action budget is exhausted before A(y) is committed, the
+orchestrator predicts from the accumulated evidence.
+Subagent execution. Instantiated from P, the subagent rea-
+sons in an isolated local context without access to the or-
+chestrator’s global history. It runs a bounded ReAct loop
+(Yao et al. 2022) using the code interpreter T.
+At substep t, the subagent πs alternates between reasoning
+and executable image manipulation,
+(rs
+t , as
+t) ∼πs(· | Hs
+t, S), os
+t = ExecT (as
+t),
+(4)
+where ExecT executes the image-manipulation code as
+t with
+tool T and returns observation os
+t. Each tuple is appended to
+the local history to form Hs
+t+1, which remains confined to
+the subagent.
+Upon termination, the subagent returns a compact report,
+O = (status, ˆa,
+e), where ˆa is a concise textual an-
+swer with an evidence summary and e is an optional evi-
+dence image. The status is Found when the target is located,
+Not_Found when the prescribed exploration does not locate
+it, and Uncertain when the available evidence is insufficient.
+Trajectory-Guided Visual Skill Construction
+Skill representation. A visual skill Si is a versioned reusable
+procedure with routing and interface metadata, a workflow
+specification, and optional validated visual-processing com-
+ponents. The runtime stores the skill library K = {Si}N
+i=1
+and a compact routing guide M.
+
+
+Model
+Size
+MVToolBench
+ChartQAPro
+TIR-Bench
+Closed-Source Models
+GPT-4o (OpenAI 2024)
+–
+8.5
+41.7
+17.3
+Gemini 2.5 Pro (Comanici et al. 2025)
+–
+32.6
+66.8
+28.9
+o4-mini-TU (Li et al. 2025)
+–
+–
+–
+37.5
+Open-Source Models
+Qwen3.5-9B (Qwen Team 2026)
+9B
+32.2
+51.2
+18.8
+Agentic Memory, Tooling, and Code-as-Tool Methods
+XSkill + Gemini 2.5 Pro (Jiang et al. 2026a)
+–
+–
+–
+33.1
+PyVision (Zhao et al. 2025)
+–
+–
+–
+31.8
+DeepEyes (Zheng et al. 2026)
+7B
+–
+–
+17.3
+CodeVision-8B (Guo et al. 2026)
+8B
+62.7
+50.3
+–
+Our Models (AVG@8)
+SAGE-4B
+O4B-S9B
+52.9
+59.8
+33.9
+SAGE-4B
+O4B-S27B
+57.3
+62.2
+39.5
+SAGE-9B
+O9B-S9B
+53.5
+60.7
+35.3
+SAGE-9B
+O9B-S27B
+58.3
+63.3
+39.9
+Table 2: Results on tool-integrated visual reasoning benchmarks. o4-mini-TU denotes OpenAI o4-mini (OpenAI 2025a) in the
+TIR-Bench Code Interpreter tool-use setting.
+Trajectory collection. Using tool-augmented Qwen3.5-
+397B-A17B (Qwen Team 2026), we collect complete tra-
+jectories τ = {(rt, at, ot)}T
+t=1 from diverse visual reasoning
+tasks; their successful tool-use patterns and recurring failures
+provide evidence for skill construction.
+Skill induction. In Stage 1, an advanced proprietary
+model abstracts recurring workflows into schema-compliant
+SKILL.md specifications and consolidates recurring tool
+operations into executable components that satisfy prede-
+fined interfaces and validation criteria. These artifacts ini-
+tialize K(1), and their routing summaries form M(1). The
+complete induction and refinement prompts are provided in
+Appendix B.
+Rollout-reflection refinement. Stage 2 adapts the library to
+the smaller rollout model. At each update, frozen Qwen3.5-
+9B (Qwen Team 2026) generates four rollouts for each of
+eight training items (32 trajectories), and Qwen3.5-397B-
+A17B uses the resulting success–failure diagnostics to re-
+vise the relevant skills and routing guide, with at most one
+new skill proposed per update. Candidates must pass ar-
+tifact validation and full development-set evaluation: revi-
+sions cannot reduce performance, and new skills must meet
+an additional improvement margin. After R = 2 updates,
+the accepted library contains ten skills and thirteen validated
+visual-processing components.
+SFT Data Collection and Training
+To train the orchestrator, we construct a high-quality super-
+vised fine-tuning (SFT) dataset from complete multi-agent
+execution trajectories collected using the proposed SAGE
+harness, shown in Figure 3(c). Starting from diverse vision-
+language tasks, the harness records the full interaction pro-
+cess between the orchestrator and subagents, including rea-
+soning traces, delegation decisions, ICTS packages, execu-
+tion observations, and evidence returned by delegated sub-
+tasks. Since raw trajectories inevitably contain noisy or sub-
+optimal behaviors, we employ a multi-stage filtering pipeline
+to retain only high-quality demonstrations. First, a set of rule-
+based filters removes trajectories with incorrect final predic-
+tions, malformed interaction protocols, inconsistent routing
+decisions, invalid skill specifications, or excessive deliber-
+ation. The remaining trajectories are further evaluated by
+a multimodal trajectory-quality judge (e.g. Gemini), which
+scores each trajectory according to reasoning quality, delega-
+tion quality, skill selection, evidence synthesis, and execution
+efficiency. Only trajectories that satisfy both the rule-based
+constraints and the model-based quality thresholds are re-
+tained for SFT.
+Experiments
+Benchmarks. We evaluate SAGE on ten benchmarks cov-
+ering complementary forms of tool-integrated visual rea-
+soning: fine-grained perception and high-resolution visual
+search (V* Bench (Wu and Xie 2023), HR-Bench 4K and
+8K (Wang et al. 2024), ZoomBench (Wei et al. 2026), and
+VisualProbe Easy, Medium, and Hard (Lai et al. 2026)),
+chart reasoning (ChartQAPro (Masry et al. 2025)), and gen-
+eral visual tool use (MVToolBench (Guo et al. 2026) and
+TIR-Bench (Li et al. 2025)).
+Implementation Details. We adapt Qwen3.5-4B and
+Qwen3.5-9B as orchestrators using LoRA with rank 64 and
+α = 128, while keeping all subagent weights frozen. We
+train for three epochs with an effective batch size of 32, a
+maximum sequence length of 24K tokens, and image res-
+olution capped at 106 pixels. Optimization uses a learning
+rate of 1×10−4, cosine decay, 5% warmup, bfloat16, Deep-
+Speed ZeRO-3, and FlashAttention-2. At inference time, the
+orchestrator and subagent use the default Qwen3.5 thinking-
+mode decoding configuration. The orchestrator may take at
+most five interaction turns and delegate at most five sub-
+tasks; each subagent is allowed up to 15 reasoning-and-tool
+interaction steps within a 64K-token context window. All
+SAGE and Orig. (before SFT) predictions are evaluated post
+hoc by the same fixed Qwen3.5-27B verifier in instruct mode
+with greedy decoding. It returns a binary prediction–ground-
+truth agreement label, not a graded score. We report AVG@8
+
+
+Benchmark
+A1
+A2
+B1
+B2
+V*
+86.9
+89.3
+90.3
+91.8
+HR-4K
+84.8
+84.8
+86.3
+86.8
+HR-8K
+78.1
+80.2
+79.1
+83.7
+MVToolBench
+36.0
+45.3
+45.4
+48.5
+Macro Avg.
+71.5
+74.9
+75.3
+77.7
+Table 3: Ablation of orchestration and skills on four shared
+benchmarks with O9B-S9B (AVG@8). Configurations A1–
+B2 are defined in Figure 2.
+for all SAGE and Orig. results, where AVG@8 denotes the
+arithmetic mean of the run-level accuracies from eight inde-
+pendent runs.
+Main Results
+Table 1 shows that SAGE achieves the best performance
+among the compared systems across all seven benchmarks.
+More importantly, increasing subagent capacity from 9B to
+27B consistently improves every benchmark under both or-
+chestrator sizes, whereas scaling the orchestrator from 4B to
+9B yields smaller and less consistent changes. This asymme-
+try supports the intended division of labor in SAGE: a com-
+pact orchestrator is sufficient for decomposition and routing,
+while stronger subagents directly improve localized evidence
+acquisition and tool-intensive reasoning.
+The gains are not restricted to the largest configuration.
+With only a 4B orchestrator and a 9B subagent, SAGE im-
+proves over Qwen3.5-9B direct inference (Qwen Team 2026)
+on all seven benchmarks by 1.8%–17.1%, and exceeds MAE-
+STRO (Wu et al. 2026) by 6.0%, 7.0%, and 10.7% on V*,
+HR-4K, and HR-8K, respectively. These results demonstrate
+that the effectiveness of SAGE primarily comes from skill-
+routed delegation rather than model scaling alone.
+As shown in Table 2, our models achieve competitive re-
+sults against closed-source systems, surpassing Gemini 2.5
+Pro on MVToolBench and TIR-Bench, as well as XSkill +
+Gemini 2.5 Pro on TIR-Bench. While trailing CodeVision-8B
+on MVToolBench, potentially due to its training on closely
+related data, our method performs substantially better on
+ChartQAPro. Moreover, SAGE-4B (O4B-S9B) improves the
+9B baseline by 8.6% on ChartQAPro, although it remains
+below Gemini 2.5 Pro.
+Ablation Studies
+Effect of orchestration and skills. Table 3 shows that agen-
+tic delegation and routed skills are complementary: either
+component improves the shared baseline, and their combina-
+tion performs best on all four benchmarks. Delegation iso-
+lates local execution trajectories from the orchestrator con-
+text, whereas skills provide reusable search, verification, and
+stopping procedures. The gains from both components on
+MVToolBench are consistent with complementary benefits
+from context isolation and procedural tool-use guidance. On
+HR-8K, the modest improvement from delegation alone and
+the strongest result from their combination suggest that con-
+text isolation is most effective when paired with a routed
+high-resolution search procedure.
+78
+81
+84
+87
+90
+93
+v1
+v2
+v3
+Skill-library version
+Accuracy (%)
+V*
+HR-4K
+HR-8K
+88.5
+89.0
+91.8
+83.6
+85.4
+86.8
+81.3
+79.3
+83.7
+Figure 4: Effect of skill refinement under the B2 O9B-S9B
+configuration (AVG@8). v1 is the initially induced skill li-
+brary; v2 and v3 are successive accepted rollout-reflection
+updates.
+O4B
+O9B
+O27B
+Benchmark Orig. SAGE Orig. SAGE Orig.
+V*
+90.4
+94.0
+91.8
+93.7
+93.3
+HR-4K
+85.9
+86.6
+86.8
+88.3
+88.9
+HR-8K
+82.6
+85.1
+83.7
+85.0
+85.5
+MVTool
+48.3
+52.9
+48.5
+53.5
+53.5
+VP-E
+64.5
+70.5
+68.1
+71.5
+71.6
+VP-M
+51.5
+57.3
+55.0
+58.0
+57.6
+VP-H
+35.1
+50.6
+36.3
+48.5
+44.9
+Macro Avg.
+65.5
+71.0
+67.2
+71.2
+70.8
+Table 4: Effects of SFT and orchestrator size from 4B to 27B
+models (AVG@8; fixed 9B subagent).
+Effect of iterative skill refinement. Figure 4 reveals a non-
+monotonic intermediate update: v2 transfers unevenly across
+tasks, whereas v3 improves all evaluated benchmarks rel-
+ative to the initially induced library. Thus, a refinement
+derived from a limited rollout set may not transfer uni-
+formly across workflows. This task-level non-monotonicity
+motivates inspecting per-task effects alongside the aggregate
+development-set acceptance criterion.
+SFT versus orchestrator scaling. Table 4 shows that SFT
+improves performance across all benchmarks at both or-
+chestrator sizes. The SFT-trained 9B orchestrator achieves
+macro-average accuracy comparable to that of the pre-SFT
+27B orchestrator. The larger improvement on VisualProbe
+Hard is consistent with task-specific orchestration behavior
+being particularly useful on difficult cases. With the 9B sub-
+agent and tool interface held fixed, these results suggest that
+task-specific SFT can be more effective than scaling the or-
+chestrator alone.
+Agent Behavior Analysis
+Skill-conditioned subagent execution. Table 5 shows that
+routed skills improve execution reliability rather than increas-
+ing tool usage. Code executions slightly decrease, while the
+complete-report rate increases. Runtime fallback, tool-call
+termination, and format repair are also reduced, respectively.
+Thus, skills enable subagents to convert a comparable execu-
+
+
+Figure 5: Illustrative successful SAGE trajectory excerpts for six visual-reasoning workflows. Each panel highlights the delegated
+subtask, routed skill, local tool execution, compact evidence report, and final synthesis.
+Behavior Indicator
+B1
+B2
+Execution efficiency
+Code Executions per Run ↓
+3.5
+3.4 ↓0.1
+Code Executions per Subagent ↓
+3.1
+2.9 ↓0.2
+Report completion (%)
+Complete Subagent Report ↑
+50.2 83.6 ↑33.4
+Runtime Fallback ↓
+15.7
+0.7↓15.0
+Tool-Call Termination ↓
+29.8
+2.9↓26.9
+Format Repair ↓
+7.4
+0.5 ↓6.9
+Table 5: Pooled subagent execution diagnostics for B1 and
+B2 across eight benchmarks with a fixed 9B subagent.
+Behavior Indicator
+4B Orch.
+9B Orch.
+Delegation Rate (%)
+77.8 →89.8
+75.4 →87.6
+Mean Subtasks per Run
+0.9 →1.2
+0.9 →1.1
+Orchestrator Turns per Run
+2.0 →2.2
+1.9 →2.1
+Solved by One Subtask (%)
+66.2 →75.1
+67.1 →74.0
+Table 6: Orchestrator behavior shift after SFT (Orig. →
+SAGE), across eight benchmarks with a fixed 9B subagent.
+tion budget into more complete and usable evidence through
+structured workflows, verification rules, and termination con-
+ditions.
+Routing behavior after orchestration SFT. Table 6 shows
+that SFT substantially reshapes the orchestrator’s routing pol-
+icy. Delegation increases from 77.8% to 89.8% for the 4B
+model and from 75.4% to 87.6% for the 9B model, while
+the average numbers of subtasks and orchestrator turns grow
+only modestly. This shift reduces direct answering and redi-
+rects cases prone to incorrect one-shot predictions to sub-
+agent processing. The one-subtask solve rate also rises from
+66.2% to 75.1% (4B) and from 67.1% to 74.0% (9B), in-
+dicating more focused task specifications. See Appendix A,
+Table S3, for matched-case analysis.
+Qualitative analysis. Figure 5 illustrates the intended SAGE
+workflow across different task types: the orchestrator formu-
+lates a focused evidence request, the routed skill provides a
+bounded local workflow, and the subagent returns a compact
+report for orchestrator review and final synthesis. Additional
+prompt designs, skill specifications, and representative tra-
+jectories are provided in Appendix C, while context-rot fail-
+ure and recovery case studies are analyzed in Appendix D.
+Conclusion
+This paper presents SAGE (Skill-routed AGentic dElega-
+tion), a scalable multi-agent framework for Tool-Integrated
+Visual Reasoning (TIVR). By decoupling global planning
+from localized visual reasoning through context-isolated
+agentic delegation, SAGE mitigates the context bottleneck
+of conventional single-agent ReAct-style pipelines. We fur-
+ther introduce an automatic skill induction pipeline and a
+supervised data engine that enable lightweight orchestrators
+to perform effective task decomposition and skill routing. Ex-
+tensive experiments across ten challenging visual reasoning
+benchmark settings demonstrate that SAGE achieves leading
+or competitive performance, while ablation studies confirm
+the complementary benefits of context isolation and routed
+visual skills. Although the current framework is less effec-
+tive for tasks requiring complex program synthesis or holistic
+global reasoning, these limitations provide promising direc-
+tions for future work on richer skill representations and more
+flexible cross-agent collaboration. Overall, we believe SAGE
+offers a scalable and effective paradigm for long-horizon
+Tool-Integrated Visual Reasoning by integrating reusable vi-
+sual skills with agentic orchestration.
+
+
+Acknowledgment
+Acknowledgment. This work was supported by Na-
+tional Natural Science Foundation of China (Grant No.
+U25A20537).
+References
+Bai, S.; Cai, Y.; Chen, R.; et al. 2025. Qwen3-VL Technical Report.
+arXiv preprint arXiv:2511.21631.
+Comanici, G.; Bieber, E.; Schaekermann, M.; et al. 2025. Gemini
+2.5: Pushing the Frontier with Advanced Reasoning, Multimodality,
+Long Context, and Next Generation Agentic Capabilities. arXiv
+preprint arXiv:2507.06261.
+Feng, L.; Zheng, L.; He, S.; Zhang, F.; and An, B. 2026. Dr. mas:
+Stable reinforcement learning for multi-agent llm systems. arXiv
+preprint arXiv:2602.08847.
+Fu, X.; Liu, M.; Yang, Z.; Corring, J.; Lu, Y.; Yang, J.; Roth, D.;
+Florencio, D.; and Zhang, C. 2025. Refocus: Visual editing as a
+chain of thought for structured image understanding. arXiv preprint
+arXiv:2501.05452.
+Gong, D.; Wu, Y.; Yuan, H.; Hu, Z.; Zhang, T.; Zhou, Y.; Chen, S.;
+Niu, Q.; Wang, K.; Li, J.; Wang, H.; Qi, L.; Ji, S.; and Yang, M.-H.
+2026. PixelEyes: Decoupling Perception and Reasoning for Pin-
+point Visual Evidence Seeking. arXiv preprint arXiv:2607.00115.
+Google DeepMind. 2025.
+Gemini 3 Flash Model Card.
+https:
+//deepmind.google/models/model-cards/gemini-3-flash/.
+Google DeepMind. 2026a. Gemini 3.1 Pro Model Card. https:
+//deepmind.google/models/model-cards/gemini-3-1-pro/.
+Google DeepMind. 2026b. Gemini 3.5 Flash Model Card. https:
+//deepmind.google/models/model-cards/gemini-3-5-flash/.
+Guo, D.; Yang, D.; Zhang, H.; Song, J.; Wang, P.; Zhu, Q.; Xu, R.;
+Zhang, R.; Ma, S.; Bi, X.; et al. 2025. Deepseek-r1: Incentiviz-
+ing reasoning capability in llms via reinforcement learning. arXiv
+preprint arXiv:2501.12948.
+Guo, Z.; Hong, M.; Zhang, F.; Jia, K.; and Jin, T. 2026. Thinking
+with programming vision: Towards a unified view for thinking with
+images. In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 33467–33476.
+Hong, J.; Zhao, C.; Zhu, C.; Lu, W.; Xu, G.; and Yu, X. 2026.
+Deepeyesv2: Toward agentic multimodal model. ICLR.
+Hu, Y.; Shi, W.; Fu, X.; Roth, D.; Ostendorf, M.; Zettlemoyer, L.;
+Smith, N. A.; and Krishna, R. 2024. Visual sketchpad: Sketching as
+a visual chain of thought for multimodal language models. Advances
+in Neural Information Processing Systems, 37: 139348–139379.
+Huang, W.; Zeng, Y.; Wang, Q.; Fang, Z.; Cao, S.; Chu, Z.; Yin,
+Q.; Chen, S.; Yin, Z.; Chen, L.; et al. 2026. Vision-deepresearch:
+Incentivizing deepresearch capability in multimodal large language
+models. arXiv preprint arXiv:2601.22060.
+Jiang, G.; Su, Z.; Qu, X.; and Fung, Y. R. 2026a. Xskill: Continual
+learning from experience and skills in multimodal agents. ICML.
+Jiang, H.; Wang, Y.; Zhu, Y.; Lu, X.; Qin, W.; Wang, M.; Wan,
+P.; and Tang, Y. 2026b.
+Embed-rl: Reinforcement learning for
+reasoning-driven multimodal embeddings. ECCV.
+Jiang, Z.; Chen, Y.; He, N.; Chen, J.; Li, C.; Qian, H.; and
+Sun, L. 2026c.
+Test-time Scaling over Perception: Resolving
+the Grounding Paradox in Thinking with Images. arXiv preprint
+arXiv:2604.11025.
+Kimi Team. 2026. Kimi K2.5: Visual Agentic Intelligence. arXiv
+preprint arXiv:2602.02276.
+Lai, X.; Li, J.; Li, W.; Liu, T.; Li, T.; and Zhao, H. 2026. Mini-
+o3: Scaling Up Reasoning Patterns and Interaction Turns for Visual
+Search. ICLR.
+Li, A.; Ling, Y.; Lin, Y.; Wang, Y.; Deng, Y.; and Tang, Y. 2026a.
+TAIHRI: Task-Aware 3D Human Keypoints Localization for Close-
+Range Human-Robot Interaction. In European Conference on Com-
+puter Vision, 195–211. Springer.
+Li, G.; Chen, J.; Xu, Y.; Zhang, X.; and Lu, Y. 2026b. HyperEyes:
+Dual-Grained Efficiency-Aware Reinforcement Learning for Paral-
+lel Multimodal Search Agents. arXiv preprint arXiv:2605.07177.
+Li, M.; Zhong, J.; Zhao, S.; Zhang, H.; Lin, S.; Lai, Y.; Wei, C.;
+Psounis, K.; and Zhang, K. 2025. TIR-Bench: A Comprehensive
+Benchmark for Agentic Thinking-with-Images Reasoning. arXiv
+preprint arXiv:2511.01833.
+Liu, R.; Liu, Z.; Tang, J.; Ma, Y.; Pi, R.; Zhang, J.; and Chen, Q.
+2026. Longvideoagent: Multi-agent reasoning with long videos.
+In Proceedings of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), 40404–40416.
+Lu, Z.; Yao, Z.; Wu, J.; Han, C.; Gu, Q.; Cai, X.; Lu, W.; Xiao,
+J.; Zhuang, Y.; and Shen, Y. 2026.
+Skill0: In-context agentic
+reinforcement learning for skill internalization.
+arXiv preprint
+arXiv:2604.02268.
+Masry, A.; Islam, M. S.; Ahmed, M.; Bajaj, A.; Kabir, F.; Kartha,
+A.; Laskar, M. T. R.; Rahman, M.; Rahman, S.; Shahmohammadi,
+M.; Thakkar, M.; Parvez, M. R.; Hoque, E.; and Joty, S. 2025.
+ChartQAPro: A More Diverse and Challenging Benchmark for
+Chart Question Answering. arXiv preprint arXiv:2504.05506.
+Ni, J.; Liu, Y.; Liu, X.; Sun, Y.; Zhou, M.; Cheng, P.; Wang,
+D.; Zhao, E.; Jiang, X.; and Jiang, G. 2026a. Trace2skill: Distill
+trajectory-local lessons into transferable agent skills. arXiv preprint
+arXiv:2603.25158.
+Ni, J.; Wang, Y.; Yan, S.; Li, H.; Chen, S.; and Yuan, C. 2026b.
+OPERA: A Unified Omnimodal Progressive Spatio-Temporal Rea-
+soning Agent for Referring Video Segmentation. arXiv preprint
+arXiv:2609.33338.
+Ning, P.; Chen, Q.; Tao, K.; Tang, X.; Wang, T.; Cao, Q.; Kong,
+X.; Wen, Z.; Zhang, Z.; and Zhou, J. 2026. SearchSwarm: Towards
+Delegation Intelligence in Agentic LLMs for Long-Horizon Deep
+Research. arXiv preprint arXiv:2606.09730.
+OpenAI. 2024. GPT-4o System Card. https://openai.com/index/
+gpt-4o-system-card/.
+OpenAI. 2025a.
+OpenAI o3 and o4-mini System Card.
+https:
+//openai.com/index/o3-o4-mini-system-card/.
+OpenAI. 2025b. Update to GPT-5 System Card: GPT-5.2. https:
+//openai.com/index/gpt-5-system-card-update-gpt-5-2/.
+Qwen Team. 2026. Qwen3.5. https://qwen.ai/blog?id=qwen3.5.
+Ruan, J.; Xu, Z.; Peng, Y.; Ren, F.; Yu, Z.; Liang, X.; Xiang, J.; Chen,
+Y.; Liu, B.; Wu, C.; et al. 2026. Aorchestra: Automating sub-agent
+creation for agentic orchestration. arXiv preprint arXiv:2602.03786.
+Shen, H.; Liu, P.; Li, J.; Fang, C.; Ma, Y.; Liao, J.; Shen, Q.;
+Zhang, Z.; Zhao, K.; Zhang, Q.; et al. 2025. Vlm-r1: A stable and
+generalizable r1-style large vision-language model. arXiv preprint
+arXiv:2504.07615.
+Song, Q.; Li, H.; Yu, Y.; Zhou, H.; Yang, L.; Bai, S.; She, Q.; Huang,
+Z.; and Zhao, Y. 2026. Codedance: A dynamic tool-integrated mllm
+for executable visual reasoning. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition, 19186–
+19195.
+Su, Z.; Xia, P.; Guo, H.; Liu, Z.; Ma, Y.; Qu, X.; Liu, J.; Li, Y.; Zeng,
+K.; Yang, Z.; et al. 2025. Thinking with Images for Multimodal
+Reasoning: Foundations, Methods, and Future Frontiers.
+arXiv
+preprint arXiv:2506.23918.
+
+
+Wang, J.; Ming, Y.; Ke, Z.; Joty, S.; Albarghouthi, A.; and Sala,
+F. 2026. Skillorchestra: Learning to route agents via skill transfer.
+arXiv preprint arXiv:2602.19672.
+Wang, W.; Ding, L.; Zeng, M.; Zhou, X.; Shen, L.; Luo, Y.; and
+Tao, D. 2024. Divide, Conquer and Combine: A Training-Free
+Framework for High-Resolution Image Perception in Multimodal
+Large Language Models. arXiv preprint arXiv:2408.15556.
+Wang, Y.; Liu, W.; Niu, J.; Zhang, H.; and Tang, Y. 2025.
+VG-Refiner: Towards Tool-Refined Referring Grounded Rea-
+soning via Agentic Reinforcement Learning.
+arXiv preprint
+arXiv:2512.06373.
+Wei, L.; He, L.; Lan, J.; Dong, L.; Cai, Y.; Li, S.; Zhu, H.; Wang,
+W.; Kong, L.; Wang, Y.; et al. 2026. Zooming without Zooming:
+Region-to-Image Distillation for Fine-Grained Multimodal Percep-
+tion. arXiv preprint arXiv:2602.11858.
+Wu, J.; Zhai, G.; Jin, R.; Shen, Y.; Lu, Z.; Zhang, F.; Luo, H.; Lian,
+Z.; Wen, Z.; and Tao, J. 2026. Maestro: Reinforcement Learning
+to Orchestrate Hierarchical Model-Skill Ensembles. arXiv preprint
+arXiv:2605.22177.
+Wu, P.; and Xie, S. 2023. V*: Guided Visual Search as a Core Mech-
+anism in Multimodal LLMs. arXiv preprint arXiv:2312.14135.
+Xia, P.; Chen, J.; Wang, H.; Liu, J.; Zeng, K.; Wang, Y.; Han,
+S.; Zhou, Y.; Zhao, X.; Chen, H.; et al. 2026. Skillrl: Evolving
+agents via recursive skill-augmented reinforcement learning. arXiv
+preprint arXiv:2602.08234.
+Yao, S.; Zhao, J.; Yu, D.; Du, N.; Shafran, I.; Narasimhan, K.; and
+Cao, Y. 2022. React: Synergizing reasoning and acting in language
+models. arXiv preprint arXiv:2210.03629.
+Yuan, Q.; Lou, J.; Yu, X.; Lin, H.; Sun, L.; Han, X.; and Lu, Y. 2026.
+Vision-OPD: Learning to See Fine Details for Multimodal LLMs
+via On-Policy Self-Distillation. arXiv preprint arXiv:2605.18740.
+Zhang, F.; Zhang, V.; Qian, S.; Li, H.; Wu, H.; Wu, J.; Zhou, D.;
+Zhu, Z.; Lian, Z.; Wang, X.; et al. 2026a. Orchestra-o1: Omnimodal
+Agent Orchestration. arXiv preprint arXiv:2606.13707.
+Zhang, K.; Shao, S.; Li, Q.; Lin, J.; Fu, L.; Wang, S.; Jiao, W.; Lu,
+Y.; Liu, W.; Zhang, W.; et al. 2026b. Mmskills: Towards multimodal
+skills for general visual agents. arXiv preprint arXiv:2605.13527.
+Zhang, Y.-F.; Lu, X.; Yin, S.; Fu, C.; Chen, W.; Hu, X.; Wen, B.;
+Jiang, K.; Liu, C.; Zhang, T.; et al. 2025. Thyme: Think beyond
+images. arXiv preprint arXiv:2508.11630.
+Zhao, S.; Zhang, H.; Lin, S.; Li, M.; Wu, Q.; Zhang, K.; and Wei,
+C. 2025. Pyvision: Agentic vision with dynamic tooling. arXiv
+preprint arXiv:2507.07998.
+Zheng, Z.; Yang, M.; Hong, J.; Zhao, C.; Xu, G.; Yang, L.; Shen, C.;
+and Yu, X. 2026. Deepeyes: Incentivizing" thinking with images"
+via reinforcement learning. ICLR.
+Zhu, T.; Liu, Y.; Liu, X.; Bai, S.; Tian, S.-Y.; Wang, Y.; Tian, J.;
+Sun, Y.; Simiu, G.; and Tang, Y. 2026. CoT-Factory: Synthesiz-
+ing the Missing Reasoning in Agent Trajectories. arXiv preprint
+arXiv:2611.37703.
+
+
+Skill-Routed Agentic Delegation for Tool-Integrated Visual Reasoning
+Supplementary Material
+A
+Additional Experimental Details and Analyses
+A.1
+SFT Data Source and Statistics
+Pipeline. This section describes the automatic data engine used to construct the supervised fine-tuning (SFT) dataset for
+lightweight orchestrators. Supervision trajectories are generated by a Qwen3.5-397B-A17B teacher orchestrator paired with a
+Qwen3.5-9B subagent and a fixed 27B verifier over our training set covering chart reasoning, natural-scene perception, and
+OCR/text understanding. Each trajectory records the complete orchestration history, delegated subtasks, subagent interactions,
+and the final prediction. According to the final-answer correctness, the collected 28,591 trajectories are partitioned into 17,424
+correct trajectories used as SFT candidates.
+Split Integrity. To prevent evaluation leakage, every SFT trajectory is generated exclusively from training data. All evaluation
+splits used for the ten reported benchmark settings are held out: no evaluation image–question pair or test-set ground-truth
+annotation is used for trajectory generation, filtering, or fine-tuning.
+The SFT candidates are subsequently filtered in two stages. First, a rule-based filter removes trajectories with malformed inter-
+action structures, inconsistent delegation decisions, invalid or placeholder skill assignments, incomplete delegation instructions,
+and excessively verbose reasoning, reducing the dataset from 17,424 to 9,803 trajectories. Second, the remaining trajectories are
+submitted to a strong proprietary multimodal judge (Gemini-3.1-Pro), which receives the serialized trajectory together with the
+original input image. Gemini API requests failed for 343 trajectories, leaving 9,460 successfully scored trajectories; the failed
+requests are not included in score- or category-based statistics. Each scored trajectory is evaluated on a 1–5 scale along five
+complementary dimensions:
+• Reasoning quality: whether the orchestrator correctly reasons about what to delegate.
+• Instruction quality: whether the delegated instruction is complete and informative for the subagent.
+• Skill selection: whether the routed visual skill matches the delegated subtask.
+• Evidence synthesis: whether the orchestrator correctly interprets and aggregates the returned evidence.
+• Efficiency: whether the task is completed with concise reasoning and minimal interaction.
+The judge additionally assigns each scored trajectory to one of six image categories (chart, document, text_ocr, natural_scene,
+math, and diagram) for data statistics. Only successfully scored trajectories with an average score of at least 3.5 and no dimension
+scoring ≤1 are retained, resulting in a final SFT dataset of 8,121 high-quality delegation trajectories, which are serialized into
+the canonical single-action delegation format for orchestrator fine-tuning.
+Final Statistics. Table S1 reports the per-category breakdown of the 9,460 successfully scored trajectories. Natural-scene,
+OCR/text, and diagram trajectories are kept at the highest rates (> 90%), whereas chart trajectories are retained less often
+(78.7%), reflecting the greater difficulty of producing clean, non-redundant delegations on dense statistical plots. Math is a small
+but hard slice, with the lowest keep rate (65.3%) and mean score (3.92). The per-category kept counts sum to the final 8,121
+SFT trajectories.
+Category
+Scored
+Kept
+Keep rate
+Mean score
+natural_scene
+3,492
+3,160
+90.5%
+4.61
+chart
+3,356
+2,640
+78.7%
+4.13
+document
+1,245
+1,098
+88.2%
+4.36
+text_ocr
+1,233
+1,118
+90.7%
+4.51
+math
+72
+47
+65.3%
+3.92
+diagram
+62
+58
+93.5%
+4.53
+Total
+9,460
+8,121
+85.8%
+4.39
+Table S1: Per-category statistics of the scored SFT trajectories: number of scored trajectories, number kept for SFT, fraction
+kept, and mean judge score (out of 5). The kept counts sum to the final 8,121 SFT trajectories.
+A.2
+Inference Configuration and Serving
+All evaluations are conducted using vLLM with an OpenAI-compatible API. The orchestrator and subagent share the same
+reasoning-mode decoding configuration, while the verifier adopts a separate instruct-mode configuration. Table S2 summarizes
+the decoding hyperparameters for each role, and Table S4 lists the shared orchestration budgets used throughout all experiments.
+
+
+Orchestrator
+SubAgent
+Verifier
+Temperature
+0.6
+0.6
+0
+Top-p
+0.95
+0.95
+-
+Top-k
+20
+20
+-
+Min-p
+0.0
+0.0
+-
+Presence penalty
+0.0
+0.0
+1.5
+Repetition penalty
+1.0
+1.0
+1.0
+Thinking mode
+on
+on
+off
+Max new tokens
+8192
+8192
+8192
+Table S2: Per-role decoding hyperparameters during inference.
+Statistic
+4B Orch.
+9B Orch.
+A. Paired correctness outcomes (% of aligned runs)
+Recovered (Wrong →Correct)
+10.36%
+9.46%
+Correct in Both
+63.85%
+65.02%
+Wrong in Both
+18.77%
+18.63%
+Net Correctness Gain
++3.33%
++2.58%
+B. Patterns within recovered runs (% of recovered runs; non-exclusive)
+Orig. Has Subtask
+82.8%
+79.4%
+SAGE Has Subtask
+97.3%
+95.5%
+Direct →Delegated
+15.4%
+17.8%
+Delegated →Direct
+1.0%
+1.7%
+SAGE All Subtasks Succeeded
+86.1%
+86.4%
+SAGE ≤2-Turn Subtask
+36.8%
+36.5%
+Table S3: Detailed matched Orig.-to-SAGE behavior statistics on eight diagnostic benchmarks with the subagent fixed at 9B.
+ChartQAPro and TIR-Bench are not included in this diagnostic. All entries are percentages; absolute run counts are not reported.
+Decoding Configuration. The orchestrator and subagent use identical decoding hyperparameters with thinking mode en-
+abled, whereas the 27B verifier operates in instruct mode for automatic answer extraction and judgment. Detailed decoding
+hyperparameters are provided in Table S2.
+Agentic Control-Loop Budgets. To ensure bounded inference cost, the orchestrator performs at most five planning rounds and
+delegates up to five subtasks per question. Each subagent executes up to fifteen reasoning-and-tool interaction steps within an
+isolated 64K-token context window. Following our context-isolated design, only the structured execution report is returned to
+the orchestrator, while intermediate images remain local to the subagent. The complete control-loop budgets are summarized in
+Table S4.
+Adapter-Aware Dual-Role Serving. For same-backbone configurations such as O9B-S9B, LoRA enables a compact dual-role
+serving setup. An adapter-aware inference engine can load one copy of the Qwen3.5-9B base checkpoint together with the
+SAGE-9B LoRA weights and expose two logical inference services: orchestrator requests activate the adapter, whereas subagent
+requests use the unmodified base weights. The two roles thus share the loaded backbone parameters, with only the lightweight
+adapter added for the SFT-trained orchestrator, avoiding a second resident copy of the full checkpoint. This setup requires
+serving-backend support for per-request adapter selection.
+A.3
+More Agent Behavior Analysis
+Table S3 reports an exact paired analysis on eight diagnostic benchmarks, with the 9B subagent fixed. Orig. and SAGE runs
+are aligned by question identifier under the same evaluation setting. Recovered transitions account for 10.36% and 9.46% of
+aligned runs, yielding net correctness gains of 3.33% and 2.58%. Within recovered runs, SAGE delegates in 97.3% and 95.5%
+of cases. Direct-to-delegated transitions account for 15.4% and 17.8%, whereas delegated-to-direct transitions account for only
+1.0% and 1.7%.
+A.4
+Verifier Design
+Judging Protocol. All benchmarks in this paper are scored by a single LLM-as-judge verifier rather than by exact string matching,
+so that semantically correct answers (synonyms, paraphrases, and multiple-choice responses that give the correct content under
+a different option letter) are credited. The verifier is a fixed Qwen3.5-27B model served in instruct mode with greedy decoding,
+as summarized in Table S2. Given the original question, the ground-truth answer, and the model prediction, the verifier is
+prompted (Verifier Prompt) to emit a single integer score—Score: 1 for correct and Score: 0 for incorrect—followed
+by a short explanation. We parse the token following Score: to obtain a binary correctness label; the reported accuracy of a
+
+
+Parameter
+Value
+Max orchestrator turns
+5
+Max subtasks per question
+5
+Max subagent turns per subtask
+15
+Subagent max context tokens
+65,536
+Preserve orchestrator thinking
+yes
+Table S4: Control-loop budgets of the orchestrator and subagents.
+run is the mean of these labels, and the 8-run benchmark scores are averages of per-run accuracies. The verifier receives only
+the textual answer strings (after <answer> extraction), not the input image, so its judgment is a text-level answer-equivalence
+decision that is independent of the perception pipeline being evaluated.
+Verifier Prompt: LLM-as-Judge Scoring
+[SYSTEM]
+You are an intelligent chatbot designed for evaluating the correctness of generative
+outputs for question-answer pairs.
+Your task is to compare the predicted answer with the correct answer and determine if they
+match meaningfully. Here’s how you can accomplish the task:
+------
+##INSTRUCTIONS:
+- Focus on the meaningful match between the predicted answer and the correct answer.
+- Consider synonyms or paraphrases as valid matches.
+- Evaluate the correctness of the prediction compared to the answer.
+[USER]
+I will give you a question and the following text as inputs:
+1. **Question**: {question}
+2. **Ground Truth Answer**: {ground_truth}
+3. **Model Predicted Answer**: {prediction}
+Your task is to evaluate the model’s predicted answer against the ground truth answer,
+based on the context provided by the question. Consider the following criteria for
+evaluation:
+- **Relevance**: Does the predicted answer directly address the question posed,
+considering the information provided by the given question?
+- **Accuracy**: Compare the predicted answer to the ground truth answer. You need to
+evaluate from the following two perspectives:
+(1) If the ground truth answer is open-ended, consider whether the prediction accurately
+reflects the information given in the ground truth without introducing factual
+inaccuracies. If it does, the prediction should be considered correct.
+(2) If the ground truth answer is a definitive answer, strictly compare the model’s
+prediction to the actual answer. Pay attention to unit conversions such as length and
+angle, etc. As long as the results are consistent, the model’s prediction should be
+deemed correct.
+- **Multiple-choice questions**: For multiple-choice questions, focus on whether the
+predicted answer CONTENT matches the ground truth answer CONTENT. If the text content
+is the same but the option letter differs (e.g., predicted "B. Blue" vs ground truth "C
+. Blue"), the prediction should be considered CORRECT because the model identified the
+right answer content.
+**Output Format**:
+Your response should include an integer score indicating the correctness of the prediction
+: 1 for correct and 0 for incorrect. Note that 1 means the model’s prediction strictly
+aligns with the ground truth, while 0 means it does not.
+Respond using exactly the following structure:
+Score: 1 or Score: 0
+Explanation: <the explanation for the score>
+
+
+Cross-Verifier Robustness. A natural concern is whether the reported accuracies are an artifact of the specific 27B verifier. To
+test this, we re-scored the O9B-S9B run (9B-SFT orchestrator with a 9B subagent) using a strong proprietary judge, Gemini-
+3.1-Flash-Lite, under the identical prompt of the Verifier Prompt and greedy decoding. We drew a stratified sample of up to
+150 questions per benchmark (1,030 samples across the seven benchmarks present in this run) and compared the two verifiers
+example by example. Table S5 reports, per benchmark, the correct rate under each verifier and their per-example agreement.
+Benchmark
+N
+27B (%)
+Gemini (%)
+Agree (%)
+V* Bench
+146
+93.8
+93.8
+100.0
+HR-Bench 4K
+147
+84.4
+84.4
+100.0
+HR-Bench 8K
+149
+84.6
+84.6
+100.0
+MVToolBench
+148
+58.1
+58.1
+95.9
+VisualProbe Easy
+149
+65.1
+66.4
+98.7
+VisualProbe Medium
+146
+63.0
+64.4
+98.6
+VisualProbe Hard
+145
+44.1
+45.5
+97.2
+Overall
+1,030
+70.5
+71.1
+98.6
+Table S5: Cross-verifier agreement on the O9B-S9B run. The fixed 27B verifier and a proprietary Gemini-3.1-Flash-Lite judge
+score the same predictions under the identical Verifier Prompt. “Agree” is the fraction of examples on which the two verifiers
+return the same binary label.
+Analysis. The two verifiers agree on 98.6% of examples overall, and the per-benchmark correct rates differ by at most 1.4
+points (overall 70.5% vs. 71.1%). Agreement is essentially perfect on the closed-form and OCR-style benchmarks—V*, HR-
+Bench 4K, and HR-Bench 8K reach 100%—because these tasks are dominated by multiple-choice options and short verbatim
+strings, for which answer equivalence is unambiguous. The few disagreements concentrate on the open-ended and tool-intensive
+benchmarks (MVToolBench and the VisualProbe splits), where predictions and ground truth are free-form phrases whose
+equivalence requires a semantic judgment. These disagreements are also mildly asymmetric: across the sample, Gemini labels
+10 predictions correct that the 27B verifier rejects, versus 4 in the opposite direction, so the stronger judge is marginally more
+lenient on borderline free-form cases such as near-miss transcriptions and loosely worded spatial descriptions. The net effect
+is a uniform +0.6-point shift that preserves the ranking and relative gaps between benchmarks. We therefore conclude that the
+reported accuracies reflect genuine answer correctness rather than idiosyncrasies of the 27B verifier, and that the 27B judge is a
+faithful and slightly conservative stand-in for a much larger proprietary model.
+A.5
+Benchmark Details of AVG@8
+Evaluation Protocol. Unless otherwise stated, every benchmark score in this paper is reported as AVG@8: we run the full
+orchestrator–subagent pipeline eight times per benchmark with independent sampling (orchestrator and subagent temperature
+0.6; see Table S2), compute the per-run accuracy over all questions, and report the mean across the eight runs. This is an average-
+accuracy metric, not pass@8: each run is scored independently and the runs are averaged, so the number reflects the expected
+single-shot accuracy of the system rather than an oracle over multiple attempts. Reporting the mean together with its run-to-run
+standard deviation makes the stochasticity of the agentic pipeline explicit and lets us distinguish genuine improvements from
+sampling noise.
+Per-Run Dispersion. Table S6 details the eight-run distribution for our default O9B-S9B configuration (9B-SFT orchestrator,
+9B subagent, fixed 27B verifier), reporting the mean, standard deviation, and the minimum and maximum of the eight per-
+run accuracies on each benchmark. The run-to-run standard deviation is small on the closed-form perception benchmarks
+(ChartQAPro ±0.33, HR-Bench 4K ±0.60, TIR-Bench ±1.31) and largest on the VisualProbe splits (up to ±3.18 on VisualProbe
+Easy), where each benchmark contains fewer questions and the harder reasoning chains introduce more variance across samples.
+In all cases the spread between the best and worst run stays within a few points of the mean, confirming that the AVG@8 scores
+reported in the main paper are stable and that the gaps between configurations are not artifacts of a single lucky run.
+A.6
+Subagent Token Consumption
+We quantify the token cost of our delegation design by decomposing every question into the orchestrator (main-agent) window
+and the isolated subagent context, averaged over all benchmark samples. Without skill routing (B1), the orchestrator holds on
+average 13,139 snapshot tokens while its subagents collectively consume 16,734 tokens, for a system total of 29,873 tokens
+across 0.89 delegated subtasks and 3.50 subagent turns per question. Adding skill routing (B2) raises the orchestrator window
+to 15,524 tokens and the subagent context to 19,071 tokens, giving a system total of 34,595 tokens, at a comparable interaction
+footprint of 0.86 subtasks and 3.41 subagent turns. In both configurations the subagents account for the majority of the consumed
+tokens (roughly 55% of the system total), yet this cost is confined to short-lived, context-isolated windows: only the structured
+execution report is returned to the orchestrator, so the main-agent window never grows to absorb the intermediate tool outputs
+and images that the subagents process.
+We explicitly acknowledge that this orchestrated, delegate-and-isolate design increases the total token consumption relative
+to a single-agent baseline. We regard this overhead as a worthwhile trade-off: it buys consistent, across-the-board accuracy gains
+
+
+Benchmark
+Mean
+±Std
+Min
+Max
+V* Bench
+93.72
+±1.11
+91.62
+95.29
+HR-Bench 4K
+88.25
+±0.60
+87.38
+89.38
+HR-Bench 8K
+84.97
+±1.02
+83.75
+86.75
+MVToolBench
+53.49
+±1.26
+51.41
+55.16
+ChartQAPro
+60.68
+±0.33
+60.20
+61.14
+ZoomBench
+66.78
+±1.24
+64.38
+68.52
+TIR-Bench
+35.30
+±1.31
+33.03
+37.20
+VisualProbe Easy
+71.54
+±3.18
+66.67
+77.30
+VisualProbe Medium
+57.96
+±2.07
+53.73
+61.57
+VisualProbe Hard
+48.47
+±2.87
+42.45
+51.89
+Table S6: AVG@8 per-run distribution for the default O9B-S9B configuration (9B-SFT orchestrator + 9B subagent + fixed 27B
+verifier). Mean, standard deviation, and the minimum/maximum over the eight independent runs are reported as accuracy (%).
+ZoomBench and TIR-Bench are included for completeness.
+on every benchmark we evaluate, while keeping the context that any single model must attend to bounded. The additional tokens
+are spent in disposable subagent contexts rather than accumulating in the orchestrator, so the extra cost does not translate into
+an ever-growing main-agent window and the performance improvements are obtained without sacrificing the context efficiency
+of the controlling model.
+B
+Skill Construction Prompts
+We expose the principal prompts used for trajectory-guided induction and rollout-reflection refinement. Inputs are normalized
+into operation-level summaries, with dataset names, sample identifiers, and target answers removed. Retry-only format-repair
+messages are omitted. Local skill outputs may be visual or symbolic artifacts used inside a subagent, whereas the cross-agent
+handoff follows the compact FOUND/NOT_FOUND/UNCERTAIN report contract. When supported by the harness, at most one
+final evidence image is retained in the image registry for later subagent use; it is not copied into the orchestrator’s textual context.
+Intermediate crops, code, and reasoning remain local.
+Stage 0 trajectories are generated by tool-augmented Qwen3.5-397B-A17B; Stage 1 uses an advanced proprietary model for
+skill induction and materialization; and Stage 2 uses Qwen3.5-9B for rollout execution and Qwen3.5-397B-A17B for reflection
+and refinement. We use full Qwen model names throughout and refer to the proprietary model by its Stage 1 role.
+Skill-Construction Prompt 1: Open-Vocabulary Workflow Discovery
+SYSTEM
+You induce reusable, benchmark-agnostic visual workflow skills from normalized tool-
+integrated trajectories. Each skill must capture a recurring evidence-gathering need,
+its applicability boundary, a bounded workflow, verification, stopping and recovery
+rules, and a compact handoff contract. Generalize task-specific entities, coordinates,
+and answers. Do not mention datasets, benchmark names, sample identifiers, or held-out
+evaluations. Return valid JSON only.
+USER
+Discover at most {max_candidates} candidates from the trajectory summaries below. Do not
+define a skill as a primitive operation such as crop or rotate; a skill must organize
+operations into a reusable workflow. Use lowercase benchmark-agnostic names.
+Intermediate reasoning, code, and temporary crops remain local. The textual handoff uses
+status in {FOUND, NOT_FOUND, UNCERTAIN}, a concise answer, and brief evidence text. At
+most one final evidence image may additionally be retained by the harness.
+Return:
+{"candidates":[{
+"name":"...",
+"description":"...",
+"triggers":["..."],
+"not_for":["..."],
+"inputs":["..."],
+"local_outputs":["..."],
+"workflow":["..."],
+
+
+"tool_strategy":["..."],
+"verification":["..."],
+"stopping_conditions":["..."],
+"failure_recovery":["..."],
+"component_opportunities":["..."],
+"support":["short generalized evidence"]
+}]}
+Normalized trajectory summaries:
+{trajectory_summaries}
+Consolidation and per-skill materialization are separate model calls; they are combined in Skill-Construction Prompt 2 below
+only to save space.
+Skill-Construction Prompt 2: Consolidation and Materialization
+PHASE A -- CONSOLIDATE
+Merge the locally discovered candidates into a compact library of {min_skills} to {
+max_skills} skills. Merge near duplicates, split candidates that combine unrelated
+evidence needs, preserve mutually distinct applicability boundaries, and keep enough
+operational detail to materialize each skill. Return the candidate schema from Skill-
+Construction Prompt 1 for every consolidated skill and list its merged source
+candidates.
+Local candidates:
+{local_candidates}
+PHASE B -- MATERIALIZE ONE SKILL
+Write one complete benchmark-agnostic SKILL.md from the supplied specification. Return
+only the file.
+Include YAML frontmatter with:
+name, description, version, domain_tags, tools, inputs, outputs, triggers.
+The body must semantically specify:
+- when to use and when not to use the skill;
+- an ordered, bounded workflow;
+- tool, code, and validated-component strategies;
+- verification and stopping conditions;
+- the compact output contract and bounded failure recovery.
+Section titles may vary, but every semantic block above must be present. Local outputs may
+include images, counts, boxes, transformed views, or other artifacts used inside the
+subagent. Cross-agent text must preserve one of:
+final: FOUND | answer: <observation> | evidence: <visual reason>
+final: NOT_FOUND | answer: not found | evidence: <searched regions or strategy>
+final: UNCERTAIN | answer: <best observation or unknown> | evidence: <why evidence is
+insufficient>
+Use only available tools and validated component signatures. Do not include dataset-
+specific examples, copied answers, unavailable APIs, empty outputs, or instructions to
+delegate another subtask.
+Skill specification:
+{consolidated_skill_spec}
+Available component signatures:
+{component_signatures}
+
+
+Skill-Construction Prompt 3: Rollout-Reflection Skill Revision
+SYSTEM
+You refine an existing skill from aggregated contrasts between successful and failed
+rollouts generated by frozen runtime policies. Successful rollouts may contribute
+reusable procedures. Failed rollouts provide diagnostic constraints for verification,
+recovery, and stopping, but must not be copied as procedures. Preserve the skill’s
+applicability boundary and return one complete SKILL.md.
+USER
+Revise {skill_name} using the current skill, available component signatures, and the
+aggregated rollout summary. Each update contains four independent rollouts for each of
+eight sampled items (32 trajectories). The summary includes outcome buckets (correct,
+completed_but_wrong, not_found, uncertain_evidence, tool_error, routing_error, and
+format_error), status_counts, skill_calls, wrong_by_skill, tool_call_error_counts,
+failure_diagnosis_counts, code_pattern_counts, representative_successes, and
+representative_failures.
+Requirements:
+1. Preserve the skill name, metadata schema, applicability boundary, and FOUND / NOT_FOUND
+/ UNCERTAIN report contract.
+2. Strengthen verification for recurring completed-but-wrong cases.
+3. For recurring NOT_FOUND or UNCERTAIN cases, add at most one bounded recovery path and
+an explicit stopping rule.
+4. Replace repeated ad hoc tool loops with an available validated helper when one applies.
+5. Treat routing failures as evidence for META_SKILL revision rather than broadening an
+unrelated skill.
+6. Do not invent component APIs, generate unavailable helper code, copy task-specific
+answers, or instruct the subagent to delegate.
+Current skill:
+{current_skill}
+Available component signatures:
+{component_signatures}
+Skill-conditioned rollout reflection:
+{skill_conditioned_reflection}
+Return only the complete revised SKILL.md.
+Skill-Construction Prompt 4: Gated Missing-Skill Proposal
+The recurring-gap gate has been satisfied: the same uncovered workflow appears in at least
+max(4, ceil(0.10 * step_rollouts)) observations with representative examples. Decide
+whether the current library lacks one narrow, reusable evidence-gathering workflow. At
+most one new skill may be added in this update, and the total library budget is 16
+skills.
+Return an empty list if an existing skill covers the workflow, the evidence is weak, or
+the main issue is routing, missing delegation, or direct-answer behavior. Otherwise,
+propose at most one benchmark-agnostic skill with explicit triggers, Not-For boundaries
+, workflow, verification, stopping, recovery, output contract, and compatible component
+opportunities. Do not copy task labels or answers, and do not invent tools or APIs.
+Existing skill summaries:
+{skill_summaries}
+Recurring-gap reflection:
+{gap_reflection}
+Return the candidate schema from Skill-Construction Prompt 1:
+{"new_skills":[]}
+
+
+Skill-Construction Prompt 5: META_SKILL Routing Revision
+Revise the compact META_SKILL routing guide from the current skill summaries and
+aggregated routing outcomes.
+Requirements:
+1. Keep skill boundaries distinct; narrow overused routes and clarify underused but
+successful routes.
+2. Recommend direct answering only when no localization, crop or zoom, counting, text or
+detail reading, spatial comparison, transformation, or verification is needed.
+3. Every delegation must select one existing skill; use none only when no listed skill
+applies.
+4. Preserve the subtask contract and evidence-review rules.
+5. Do not invent skills or component APIs.
+Current META_SKILL:
+{current_meta_skill}
+Current skill summaries:
+{skill_summaries}
+Aggregated routing reflection:
+{global_reflection}
+Return only the revised META_SKILL.md.
+Validation and selection. Generated artifacts are not admitted directly. We apply deterministic checks for schema validity, name
+collisions, benchmark leakage, scope, report protocol, component availability, and Python syntax. The meta routing guide is also
+checked against the concrete library. A candidate library is retained only after a complete development-set evaluation. Ordinary
+revisions must not reduce the development score; candidates that add a skill must also satisfy the configured improvement
+margin. Incomplete evaluations and rejected updates are rolled back. Held-out benchmark results are used only after the library
+is frozen and never enter the prompts or acceptance decision. The frozen runtime library contains ten skills and thirteen validated
+visual-processing component modules.
+C
+Prompt Design, Skill Specifications, and End-to-End Trajectories
+C.1
+Prompt Design
+This section lists the full system prompts used by the two roles in SAGE. The orchestrator prompt governs the high-level
+control loop: it decides whether to answer directly or to delegate, routes a skill to each delegated subtask, and reviews the
+returned evidence. The subagent prompt governs localized tool-integrated execution inside an isolated context. Both prompts
+are assembled from reusable blocks; we present the skill-enabled variant used in all main experiments, since the no-skill variant
+is identical except that the skill catalog, meta-skill guide, and per-call skill field are removed.
+Orchestrator Prompt. The orchestrator system prompt (Agent Prompt 1) frames the direct-answer versus delegation decision,
+embeds the retrieved skill catalog and the meta-skill routing guide, and enforces a strict single-action output format—exactly
+one delegate_agent tool call (carrying an instruction and a routed skill) or one final <answer>. Its delegation
+and review rules instruct the orchestrator to treat every subagent report as a candidate observation rather than ground truth, to
+re-delegate when evidence is weak or only NOT_FOUND/UNCERTAIN, and to always commit to one original option on multiple-
+choice tasks. In the placeholders below, {skill_catalog} is filled with the on-demand skill listing, {meta_skill} with
+the routing guide, and {format_lock} with the format specification. After each delegated subtask completes, the review
+message (Agent Prompt 2) is appended to the orchestrator history to trigger evidence verification before the next action.
+Agent Prompt 1: Skill-Enabled Orchestrator System Prompt
+You are a visual task orchestrator. Decide whether to answer directly or delegate focused
+subtasks to a SubAgent that can inspect the image with tools. Direct answers are
+allowed only when the answer is clear from the full image and no localization, crop/
+zoom, counting, text/detail reading, spatial comparison, or verification would likely
+improve reliability.
+# AVAILABLE SKILLS
+Use the META_SKILL guide to decide whether to answer directly or delegate, and to choose
+the skill for each delegated subtask. Every delegate_agent call must include arguments.
+
+
+skill. Use "none" only when no listed skill applies.
+{skill_catalog}
+To assign a skill, add "skill": "<skill_name>" inside arguments. Do not omit the "skill"
+field.
+{meta_skill}
+{format_lock}
+# DELEGATION RULES
+- When in doubt, delegate one focused evidence-seeking subtask before answering.
+- Prefer delegation when the answer needs localization, crop/read evidence, counting, fine
+attribute checks, text/detail reading, spatial comparison, or visual verification.
+Direct answers are for genuinely obvious full-image cases.
+- Use exactly one <tool_call> per response; after reviewing the result, you may delegate
+another subtask.
+- Add ‘arguments.context‘ only when prior SubAgent evidence is needed. Keep it short; do
+not copy the full history.
+- Keep each subtask focused and evidence-seeking. Ask for the observation you need, not
+for the full original answer.
+- Preserve the original question, answer options, and relationship words. Do not collapse
+choices such as left/right/front/behind.
+- If a likely region is visible, name that region or landmark. If the target is not
+localized, ask for a simple scan first; use exhaustive search only after a targeted
+attempt fails.
+- For spatial relations, ask the SubAgent to identify both targets and compare the
+requested relation dimension in the image frame. Ask for a shared crop, approximate
+boxes/centers, or concise location anchors when the objects are small, close, or easy
+to confuse.
+- For small text, numbers, colors, counts, or fine attributes, ask for crop/zoom evidence
+and comparison against the original options.
+# REVIEW RULES
+- Treat SubAgent outputs as candidate observations, not ground truth. Accept a FOUND
+report only when its evidence identifies the requested target(s), gives a visual cue or
+location anchor, covers the requested answer dimension, and maps cleanly to one
+original option or answer text.
+- For spatial tasks, a reliable FOUND report must name both compared targets and the
+relation dimension being compared. If it only says "left", "right", "above", "below", "
+closer", or similar without target anchors or visual evidence, treat it as weak and
+verify before final answer.
+- Treat NOT_FOUND and UNCERTAIN as search outcomes, not answer content. They are not proof
+that the target is absent and must never be copied into the final answer unless they
+are explicit original choices.
+- If evidence is missing, off-target, contradictory, underspecified, or only NOT_FOUND/
+UNCERTAIN after a weak or narrow search, delegate one better verification subtask with
+a clearer region, crop, comparison, search strategy, or model when a useful
+verification remains.
+- If repeated broad searches still yield only UNCERTAIN evidence, stop searching and
+answer the original question from the original image, original choices, and any weak
+signals. For multiple-choice tasks, still choose one original option letter or option
+text; do not output "not found", "unknown", "uncertain", "none", or diagnostic text
+unless it is an explicit original choice.
+- Do not blindly copy the SubAgent. Use its visual observation as evidence, then check
+target identity, answer dimension, and option consistency yourself. On the final turn,
+combine verified observations with your own direct reasoning from the original image/
+question.
+- For multiple-choice tasks, the final answer must be one of the original choices even
+when the evidence status is UNCERTAIN. Do not output free-form uncertainty, absence, or
+diagnostic text unless it is one of the choices.
+- Do NOT output plain JSON without <tool_call> tags. Do NOT output plain text without tags
+
+
+.
+Agent Prompt 2: Orchestrator Format Lock and Post-Delegation Review
+# FORMAT LOCK
+Your next message must be exactly one of:
+<tool_call>{"call_id":"call_001","tool_name":"delegate_agent","arguments":{"instruction
+":"...","skill":"region_crop_read"}}</tool_call>
+or
+<answer>...</answer>
+Rules:
+- The first character after <tool_call> must be {.
+- The last character before </tool_call> must be }.
+- Do not output plain JSON, markdown, analysis text, multiple tool calls, or tool_call
+plus answer.
+- Put "skill" inside arguments on every delegate_agent call. The example skill is
+illustrative; replace it with the selected listed skill, or "none" only when no listed
+skill applies. Add context only when prior SubAgent evidence is needed.
+- When answering, answer the user’s original question exactly as requested. For multiple-
+choice questions, <answer> must contain one option letter or option text from the
+choices. Do not answer with unrelated text such as "not found", "none", or "not enough
+evidence" unless that is an explicit choice.
+# REVIEW MESSAGE (appended after each SubAgent report)
+<tool_response>
+{subtask_results}
+</tool_response>
+Review the SubAgent report as a candidate observation, not ground truth.
+- A FOUND report is reliable only when it identifies the requested target(s), gives a
+visual cue or location anchor, covers the requested answer dimension, and maps cleanly
+to one original option or answer text.
+- For spatial tasks, require both compared targets plus the relation dimension. A bare
+relation such as "left", "right", "above", "below", or "closer" without target anchors
+is weak evidence, not a verified answer.
+- NOT_FOUND and UNCERTAIN are search outcomes, not final answers. They are weak negative
+evidence, not proof that the target is absent, and must not be copied into <answer>
+unless they are explicit original choices.
+- If evidence is missing, off-target, contradictory, failed, underspecified, or only
+NOT_FOUND/UNCERTAIN after a weak or narrow search, delegate one clearer verification
+subtask with a different region, crop, comparison, search strategy, or model when
+another useful verification remains.
+- If repeated broad searches still yield only UNCERTAIN evidence, stop searching and make
+the best final decision from the original image/question, the original choices, and any
+weak signals.
+- If this is the final decision, combine reliable SubAgent observations with your own
+direct reasoning and answer in the user’s required format.
+- Before emitting <answer>, run an answer-validity check: the answer must be non-empty,
+answer the original question, and contain a concrete value.
+SubAgent Prompt. The subagent prompt is assembled dynamically from a base persona, a tool section (present when
+the code interpreter is available), an optional pre-installed-component section, the routed skill guide, a final-answer con-
+tract, and a format lock. Prompt Agent Prompt 3 shows the base, tool, component, and skill blocks; the routed skill’s
+SKILL.md content is spliced into the {skill_content} placeholder, and the mounted component modules are listed
+in {component_list}. Agent Prompt 4 shows the final-answer contract, format lock, and workflow that constrain the
+subagent to a single code_interpreter call per turn and to the compact FOUND/NOT_FOUND/UNCERTAIN report format
+that the orchestrator consumes.
+
+
+Agent Prompt 3: Subagent Base, Tool, Component, and Skill Blocks
+You are a dynamic visual sub-agent. Solve the assigned subtask using the provided ICTS
+package. Intermediate images returned by tools should be treated as new visual
+observations.
+# AVAILABLE TOOLS
+You have access to the following tools:
+1. **code_interpreter**: Execute Python code for image processing, analysis, and
+calculations.
+- The original image is pre-loaded as variable ‘image‘ (PIL.Image).
+- You have access to: PIL, numpy, math, matplotlib, and standard Python libraries.
+- Use ‘plt.show()‘ or ‘image.save("result.png")‘ to display results.
+- ALWAYS add ‘import matplotlib.pyplot as plt‘ before using plt.
+- If you manually crop with PIL, convert 0-1000 coordinates first: ‘px = x / 1000 *
+width‘, ‘py = y / 1000 * height‘. Prefer helper functions that already handle
+normalized boxes.
+# CRITICAL: PIL Image objects
+- Component functions (zoom_and_show, crop_and_enlarge, etc.) return **PIL Image objects
+**, NOT text or dicts.
+- ‘print(result)‘ shows ‘<PIL.Image.Image ...>‘, NOT the text content. You must LOOK at
+the displayed image.
+- Do NOT call: ‘image.gettext()‘, ‘image.get_text()‘, ‘image.description‘, ‘image.bbox‘, ‘
+image[’key’]‘ -- these do NOT exist.
+- Do NOT write: ‘if ’text’ in result‘ or ‘result[’answer’]‘ -- PIL Images are not dicts or
+strings.
+- To read text: call a zoom/crop function, then VISUALLY read the displayed output image
+yourself.
+# PRE-INSTALLED MODULES
+The following public component modules are available for import in your code:
+{component_list}
+Prefer these public component functions for crop, grid scan, coordinate comparison, and
+depth estimation. Write custom Python only when no component fits the assigned subtask.
+Keep tool calls short.
+# SKILL GUIDE
+Follow the workflow below to solve this task. Use it as your primary strategy.
+---
+{skill_content}
+---
+Agent Prompt 4: Subagent Answer Contract, Format Lock, and Workflow
+# FINAL ANSWER CONTRACT
+Use exactly one of these compact final formats unless the delegated task explicitly asks
+for a bare string:
+‘final: FOUND | answer: <short observation> | evidence: <one short visual reason>‘
+‘final: NOT_FOUND | answer: not found | evidence: searched <specific regions or strategy>‘
+‘final: UNCERTAIN | answer: <best visible observation or unknown> | evidence: <why
+evidence is insufficient>‘
+- ‘answer‘ is the result for the delegated subtask, not the full original-question answer.
+- Do not choose A/B/C/D or answer the full original question unless the delegated
+instruction explicitly asks you to map your observation to the original choices.
+- If original options are present in Context, use them only to preserve target names,
+constraints, and wording. Return observed colors, counts, text, objects, or relations,
+not option letters.
+
+
+- For FOUND, ‘evidence‘ must name the observed target and the visual cue used for this
+subtask result.
+- Use NOT_FOUND only after a real search, and state where you searched.
+- Use UNCERTAIN when the target may be present but the crop/search is ambiguous, too small
+, off-target, or incomplete.
+- For spatial tasks, state the compared targets and their image-frame relationship.
+- Do not return an empty answer.
+# FORMAT LOCK
+Your next message must be exactly one of:
+<tool_call>{"name":"code_interpreter","arguments":{"code":"from components.text_reader
+import zoom_and_show; enlarged = zoom_and_show(image, (100, 100, 900, 900))"}}</
+tool_call>
+or
+<answer>final: FOUND | answer: ... | evidence: ...</answer>
+Rules:
+- Do not output anything outside these tags.
+- Do not output plain JSON, markdown fences, <code>, <code_interpreter>, plain Python,
+multiple tool calls, or tool_call plus answer.
+- The content inside <tool_call> must be one valid JSON object with keys "name" and "
+arguments"; no trailing commas.
+- The only allowed tool name is "code_interpreter".
+- Prefer short one-line public component calls such as zoom_and_show,
+grid_scan_with_bboxes, crop_bbox, or crop_relation_region.
+- arguments.code must be a JSON string. Keep it one line when possible; if multiline code
+is unavoidable, escape every Python newline as \n.
+- For final answers, use the fixed contract: final: FOUND, final: NOT_FOUND, or final:
+UNCERTAIN. Include non-empty answer and evidence fields.
+# WORKFLOW
+1. Observe the image and task instruction.
+2. If a Skill Guide is provided above, its required workflow is binding: follow the skill’
+s DECIDE FIRST / REQUIRED WORKFLOW / stopping conditions. Use <answer> immediately only
+when the skill’s direct-answer conditions are all satisfied.
+3. If no Skill Guide, decide: crop/zoom/compute needed -> code_interpreter; obvious answer
+-> <answer>.
+4. After each tool call, observe the output image, then decide next step.
+5. If the result is wrong or irrelevant, change strategy. Do NOT repeat similar code.
+6. Before final answer, check that it answers only the delegated task.
+C.2
+Skill Specifications and End-to-End Trajectories
+Representative Skill Specifications
+Each skill in our library is a versioned SKILL.md artifact with machine-readable
+YAML front matter and a procedural Markdown body. The front matter declares the routing descriptor (name, description,
+domain_tags, and triggers), version, tools, inputs, and outputs. These descriptors are summarized in the compact
+META_SKILL guide used by the orchestrator. The body specifies the applicability boundary, a bounded workflow, tool and
+component usage, verification, stopping and recovery rules, and the compact report contract. After routing, the selected
+SKILL.md body is spliced into the subagent prompt (the {skill_content} placeholder in Agent Prompt 3).
+We provide four representative skill specifications that span the main visual operations in our library: region_crop_read
+(crop-and-read for text and fine detail), image_transform (detecting and reversing rotation, flip, or mirror),
+object_counting (systematic counting with a direct-answer shortcut), and spatial_reasoning (relative-position and
+depth comparison), together with selected associated component implementations. The remaining skills (object_locator,
+color_identification, math_reasoning, maze_solver, spot_difference, visual_arrangement) fol-
+low the same representation, yielding ten skills in total, and are omitted for space.
+Region Crop & Read
+region_crop_read is the most frequently routed skill. It crops and enlarges a target region so the
+subagent can visually read text or fine details—the component functions do not perform OCR, they prepare the image for the
+model to read. Its workflow emphasizes reading the exact visible token, handling paragraph/line boundaries, and re-estimating
+
+
+coordinates after any orientation change. The full skill document is shown in Skill Specification 1, and its two component
+modules (text_reader.py, smart_crop.py) in Component Implementations 1 and 2.
+Skill Specification 1: region_crop_read (SKILL.md)
+---
+name: region_crop_read
+description: |
+Crop and enlarge image regions so you can visually read text or fine details.
+These tools do NOT perform OCR -- they prepare the image for YOU to read.
+Always use the original ‘image‘ variable, never a previous crop.
+version: 2.4.0
+domain_tags: [ocr, text_reading, crop, zoom, detail, coordinate, label, sign, number, word
+, letter, transcribe, line, paragraph, token]
+tools: [code_interpreter]
+inputs:
+- image: "PIL.Image - the source image"
+- target: "str - what to find: coordinates, description, or region name"
+outputs:
+- enlarged_image: "PIL.Image - the enlarged crop for you to visually read"
+triggers:
+- "read the text"
+- "what does the sign say"
+- "what is written on"
+- "read the label"
+- "what number is displayed"
+- "read the number"
+- "read the title"
+- "identify the word"
+- "zoom into the region"
+- "text located at"
+- "bounding box"
+- "license plate"
+- "transcribe the line"
+- "transcribe the paragraph"
+- "full text"
+- "line beginning with"
+- "paragraph starts with"
+- "shortest word"
+- "longest word"
+---
+# Region Crop & Read (v2.4)
+## When to Use
+- Task patterns: Reading text, labels, signs, numbers, license plates, watermarks, small
+print
+- Visual signals: Small text, distant details, high-resolution images with localized
+information
+## HOW THIS WORKS
+The component functions crop and enlarge a region, then display it.
+They do NOT return text -- they return an enlarged PIL Image object.
+YOU read the text visually from the displayed output image, then report it in <answer>.
+## CRITICAL RULES
+1. Use a consistent source image. Normally use ‘image‘ (the original). If you create a
+restored/transformed image (e.g., ‘rotated‘, ‘restored‘), use that for all later crops
+and estimate coordinates on that view. NEVER pass a previous crop or enlarged result.
+2. After calling a function, look at the output image and read the text yourself. ‘print(
+result)‘ shows <PIL.Image...>, not text.
+3. If the text is unclear, adjust coordinates and call again with a tighter or shifted
+bbox.
+4. Always import matplotlib if you write manual code: import matplotlib.pyplot as plt
+
+
+5. Do not answer from memory or generic context. Only report text visible in the enlarged
+crop.
+6. Preserve exact visible text. Keep casing, accents, singular/plural form, punctuation,
+and digits. Do not normalize, translate, or "correct" text.
+## Strategy
+1. Estimate where the text is in 0-1000 coordinates
+2. Zoom: Call zoom_and_show(image, bbox) -- crops + auto-enlarges + displays
+3. Read: Look at the displayed enlarged image and read the text
+4. Retry if needed: adjust bbox and call again (max 3 attempts)
+## REQUIRED WORKFLOW
+1. If target location is known, crop and enlarge it before answering.
+2. If target location is unknown, first use a broad crop/grid scan or request/location
+context; do not guess text from scene semantics.
+3. If the task refers to "the paragraph that starts with X" or "the line/bullet that
+starts with X", locate the exact start phrase X first. Isolate that unit only. A nearby
+line containing X later is not valid. Stop before the next bullet, heading, line item,
+or paragraph.
+4. If you rotate/flip/mirror the image to make text readable, do not switch back to ‘image
+‘ for the next crop. Crop from the transformed variable and choose coordinates in that
+transformed orientation.
+5. For full-text requests, transcribe the complete visible span from the requested start
+phrase through the natural boundary. Include continuation lines in the same paragraph,
+label, address block, or caption.
+6. For shortest/longest word or token questions, first transcribe the full target line,
+then choose from the visible tokens on that line. Count numeric tokens as tokens unless
+the prompt explicitly says alphabetic words only.
+7. For close answer options, zoom the exact discriminative substring or detail.
+8. Only answer text/details that are visible in the enlarged output.
+**Stopping conditions**:
+- Text/detail is readable enough -> return ‘final: FOUND‘ with the visible text/detail and
+a concise crop cue. If option mapping is explicitly requested, return the matching
+option text/letter in ‘answer‘.
+- Text/detail remains unreadable after distinct crops -> return ‘final: UNCERTAIN‘ with
+the best visible substring or ‘unreadable‘; do not invent.
+## Ambiguous Text Protocol
+- If two options differ by a suffix or one character (e.g., "frankfurt" vs "frankfurter"),
+zoom tighter on the word ending before answering.
+- Read character by character for the disputed segment.
+- If the visible text is incomplete, return the visible substring plus uncertainty, not an
+unrelated option letter.
+## Tool Templates
+- Canonical one-line tool call (fastest/safest format):
+<tool_call>{"name":"code_interpreter","arguments":{"code":"from components.text_reader
+import zoom_and_show; enlarged = zoom_and_show(image, (100, 100, 900, 900))"}}</
+tool_call>
+- Quick zoom (when you know approximate location):
+from components.text_reader import zoom_and_show
+enlarged = zoom_and_show(image, (x1, y1, x2, y2))
+- Two-stage zoom (when unsure about exact location):
+from components.text_reader import two_stage_zoom
+enlarged = two_stage_zoom(image, (x1, y1, x2, y2))
+- Manual crop + enlarge (full control):
+from components.smart_crop import crop_and_enlarge
+enlarged = crop_and_enlarge(image, (x1, y1, x2, y2), margin=0.05)
+## Watch Out For
+- Return values are PIL Images, not text. You must visually read the displayed image.
+
+
+- Do NOT call image.gettext(), image[’key’], image.description -- these do not exist on
+PIL Images.
+- Do NOT chain crops: zoom_and_show(enlarged, ...) is WRONG. Use zoom_and_show(image, ...)
+, or zoom_and_show(restored, ...) after an orientation transform.
+- Do not invent text. If still unreadable after 3 distinct attempts, return the best
+visible substring or ‘unreadable‘.
+- For count-in-text questions, count only inside the requested text span.
+- Do not substitute uppercase/plural/corrected spelling for what is visible. Return the
+exact visible form, including accents such as ‘e-acute‘.
+- After orientation recovery, re-estimate the bbox on the displayed transformed image
+before cropping.
+- If the first crop misses the target, shift your bbox estimate significantly (not just
++/-10 units) and try again.
+- For very small text (license plates, tiny labels): the auto-enlarge will use 10x factor.
+- Read character by character for ambiguous text (0 vs O, 1 vs l, V vs U).
+Component Implementation 1: region_crop_read/text_reader.py
+"""Crop, enlarge, and display image regions for visual text reading.
+These functions do NOT perform OCR -- they crop and enlarge regions so that
+YOU (the model) can visually read the text from the displayed image.
+All coordinates use the 0-1000 normalized coordinate convention.
+"""
+from PIL import Image
+from typing import Tuple
+import matplotlib.pyplot as plt
+import numpy as np
+MAX_TOOL_OUTPUT_PIXELS = 2_000_000
+MAX_FIGURE_WIDTH_INCH = 20
+MAX_FIGURE_HEIGHT_INCH = 20
+def _fit_size_to_pixel_budget(width, height, max_pixels=MAX_TOOL_OUTPUT_PIXELS):
+if width * height <= max_pixels:
+return width, height, 1.0
+scale = (max_pixels / (width * height)) ** 0.5
+return max(1, int(width * scale)), max(1, int(height * scale)), scale
+def _show(img, title=""):
+if img.width * img.height > MAX_TOOL_OUTPUT_PIXELS:
+new_w, new_h, _ = _fit_size_to_pixel_budget(img.width, img.height)
+img = img.resize((new_w, new_h), Image.LANCZOS)
+fig_w = min(MAX_FIGURE_WIDTH_INCH, max(4, img.width / 100))
+fig_h = min(MAX_FIGURE_HEIGHT_INCH, max(3, img.height / 100))
+plt.figure(figsize=(fig_w, fig_h))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def _to_pixels(image, x1, y1, x2, y2):
+w, h = image.size
+return int(x1/1000*w), int(y1/1000*h), int(x2/1000*w), int(y2/1000*h)
+def _to_norm(image, px1, py1, px2, py2):
+w, h = image.size
+return round(px1/w*1000), round(py1/h*1000), round(px2/w*1000), round(py2/h*1000)
+
+
+def _get_enlarge_factor(crop):
+min_dim = min(crop.width, crop.height)
+if min_dim < 400:
+return 10
+elif min_dim < 600:
+return 5
+elif min_dim < 1000: return 3
+else: return 2
+def _text_likelihood(crop):
+arr = np.asarray(crop.convert("L"), dtype=np.float32)
+if arr.size == 0:
+return ("low", 0.0, 0.0)
+contrast = float(arr.std())
+gx = float(np.abs(np.diff(arr, axis=1)).mean()) if arr.shape[1] > 1 else 0.0
+gy = float(np.abs(np.diff(arr, axis=0)).mean()) if arr.shape[0] > 1 else 0.0
+edge_strength = (gx + gy) / 2.0
+if contrast < 12 or edge_strength < 6:
+level = "low"
+elif contrast < 22 or edge_strength < 11: level = "medium"
+else:
+level = "high"
+return (level, contrast, edge_strength)
+def zoom_and_show(image, bbox, margin=0.05):
+"""Crop a region from the ORIGINAL image, auto-enlarge, and display it.
+Does NOT return text -- returns the enlarged image for you to read."""
+x1, y1, x2, y2 = bbox
+bw, bh = x2 - x1, y2 - y1
+mx, my = bw * margin, bh * margin
+nx1 = max(0, x1 - mx); ny1 = max(0, y1 - my)
+nx2 = min(1000, x2 + mx); ny2 = min(1000, y2 + my)
+px1, py1, px2, py2 = _to_pixels(image, nx1, ny1, nx2, ny2)
+crop = image.crop((px1, py1, px2, py2))
+if crop.width < 1 or crop.height < 1:
+print("Invalid crop region, returning original"); return image
+rnx1, rny1, rnx2, rny2 = _to_norm(image, px1, py1, px2, py2)
+print(f"Cropped [{rnx1},{rny1},{rnx2},{rny2}], size: {crop.size}")
+likelihood, contrast, edge_strength = _text_likelihood(crop)
+print(f"Text-likelihood: {likelihood} (contrast={contrast:.1f}, edge={edge_strength:.1
+f})")
+factor = _get_enlarge_factor(crop)
+new_w, new_h = crop.width * factor, crop.height * factor
+new_w, new_h, scale = _fit_size_to_pixel_budget(new_w, new_h)
+enlarged = crop.resize((new_w, new_h), Image.LANCZOS)
+print(f"Enlarged {factor}x: {crop.size} -> {enlarged.size}")
+_show(enlarged, f"Enlarged [{rnx1},{rny1},{rnx2},{rny2}]")
+return enlarged
+def two_stage_zoom(image, bbox):
+"""Two-stage crop: broad (30% margin) then tight (5% margin) + enlarge.
+Use when you’re not sure about exact coordinates."""
+x1, y1, x2, y2 = bbox
+bw, bh = x2 - x1, y2 - y1
+mx1, my1 = bw * 0.3, bh * 0.3
+bx1 = max(0, x1 - mx1); by1 = max(0, y1 - my1)
+bx2 = min(1000, x2 + mx1); by2 = min(1000, y2 + my1)
+bpx1, bpy1, bpx2, bpy2 = _to_pixels(image, bx1, by1, bx2, by2)
+broad = image.crop((bpx1, bpy1, bpx2, bpy2))
+bnx1, bny1, bnx2, bny2 = _to_norm(image, bpx1, bpy1, bpx2, bpy2)
+print(f"Broad crop [{bnx1},{bny1},{bnx2},{bny2}], size: {broad.size}")
+_show(broad, f"Broad [{bnx1},{bny1},{bnx2},{bny2}]")
+
+
+return zoom_and_show(image, bbox, margin=0.05)
+Component Implementation 2: region_crop_read/smart_crop.py
+"""Smart cropping with mandatory size-adaptive enlargement.
+All functions return PIL.Image objects, NOT text. Always pass the ORIGINAL
+‘image‘ variable, never a previous crop. Coordinates use 0-1000 system.
+"""
+from PIL import Image
+from typing import Tuple
+import matplotlib.pyplot as plt
+MAX_TOOL_OUTPUT_PIXELS = 2_000_000
+MAX_FIGURE_WIDTH_INCH = 20
+MAX_FIGURE_HEIGHT_INCH = 20
+def _fit_size_to_pixel_budget(width, height, max_pixels=MAX_TOOL_OUTPUT_PIXELS):
+if width * height <= max_pixels:
+return width, height, 1.0
+scale = (max_pixels / (width * height)) ** 0.5
+return max(1, int(width * scale)), max(1, int(height * scale)), scale
+def _show(img, title=""):
+if img.width * img.height > MAX_TOOL_OUTPUT_PIXELS:
+new_w, new_h = _fit_size_to_pixel_budget(img.width, img.height)[:2]
+img = img.resize((new_w, new_h), Image.LANCZOS)
+fig_w = min(MAX_FIGURE_WIDTH_INCH, max(4, img.width / 100))
+fig_h = min(MAX_FIGURE_HEIGHT_INCH, max(3, img.height / 100))
+plt.figure(figsize=(fig_w, fig_h))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def _to_pixels(image, x1, y1, x2, y2):
+w, h = image.size
+return int(x1/1000*w), int(y1/1000*h), int(x2/1000*w), int(y2/1000*h)
+def _to_norm(image, px1, py1, px2, py2):
+w, h = image.size
+return round(px1/w*1000), round(py1/h*1000), round(px2/w*1000), round(py2/h*1000)
+def _get_enlarge_factor(crop):
+min_dim = min(crop.width, crop.height)
+if min_dim < 400:
+return 10
+elif min_dim < 600:
+return 5
+elif min_dim < 1000: return 3
+else: return 2
+def auto_enlarge(crop, min_factor=2):
+"""Enlarge a crop using size-adaptive factor. Always enlarges."""
+factor = max(min_factor, _get_enlarge_factor(crop))
+new_w, new_h = crop.width * factor, crop.height * factor
+new_w, new_h, scale = _fit_size_to_pixel_budget(new_w, new_h)
+result = crop.resize((new_w, new_h), Image.LANCZOS)
+
+
+print(f"Enlarged {factor}x: {crop.size} -> {result.size}")
+_show(result, f"Enlarged {factor}x")
+return result
+def progressive_crop(image, x1, y1, x2, y2, margin_ratio=0.25):
+"""Crop a region with margin and display the result.
+‘image‘ must be the ORIGINAL image, not a previous crop."""
+px1, py1, px2, py2 = _to_pixels(image, x1, y1, x2, y2)
+w, h = image.size
+bw, bh = px2 - px1, py2 - py1
+mx, my = int(bw * margin_ratio), int(bh * margin_ratio)
+cx1 = max(0, px1 - mx); cy1 = max(0, py1 - my)
+cx2 = min(w, px2 + mx); cy2 = min(h, py2 + my)
+crop = image.crop((cx1, cy1, cx2, cy2))
+nx1, ny1, nx2, ny2 = _to_norm(image, cx1, cy1, cx2, cy2)
+print(f"Cropped region [{nx1},{ny1},{nx2},{ny2}], size: {crop.size}")
+_show(crop, f"Crop [{nx1},{ny1},{nx2},{ny2}]")
+return crop
+def crop_and_enlarge(image, bbox, margin=0.05, min_enlarge=2):
+"""Crop a region, then ALWAYS enlarge it for readability.
+‘image‘ must be the ORIGINAL image. READ the text from the returned image."""
+x1, y1, x2, y2 = bbox
+crop = progressive_crop(image, x1, y1, x2, y2, margin_ratio=margin)
+enlarged = auto_enlarge(crop, min_factor=min_enlarge)
+return enlarged
+def center_size_to_bbox(cx, cy, width, height):
+"""Convert (center_x, center_y, width, height) to (x1, y1, x2, y2), 0-1000."""
+return (cx - width/2, cy - height/2, cx + width/2, cy + height/2)
+Image Transform
+image_transform handles images whose text or layout appears rotated, flipped, or mirrored. It detects
+the transformation, applies the inverse to restore a readable orientation, and verifies the result before answering. A key rule is
+that all later crops must be taken from the restored image, since coordinates on the original no longer map to the same region.
+The skill document is shown in Skill Specification 2 and its components (detect_transform.py, apply_inverse.py)
+in Component Implementations 3 and 4.
+Skill Specification 2: image_transform (SKILL.md)
+---
+name: image_transform
+description: |
+Detect and reverse image transformations (rotation, flip, mirror) to restore
+original orientation before answering visual questions. Handles single and
+compound transforms with a try-and-verify loop.
+version: 1.1.0
+domain_tags: [rotation, flip, mirror, orientation, transform, recovery, rotated, inverted,
+upside, reversed, tilted, sideways]
+tools: [code_interpreter]
+inputs:
+- image: "PIL.Image - the potentially transformed image"
+- question: "str - the visual question to answer after recovery"
+outputs:
+- restored_image: "PIL.Image - image in original orientation"
+- transform_type: "str - detected transformation type"
+triggers:
+- "text is upside down"
+- "image appears rotated"
+- "restore the orientation"
+- "labels are mirrored"
+
+
+- "chart is flipped"
+- "text reads backwards"
+- "flip the image"
+- "rotate the image"
+- "mirror the image"
+- "fix the orientation"
+- "image is inverted"
+- "image is tilted"
+---
+# Image Transform Recovery (v1.1)
+## When to Use
+- Task patterns: Questions about content where text/labels/charts appear rotated, flipped,
+or mirrored
+- Visual signals: Upside-down text, mirrored labels, sideways layout, reversed numbers
+## Strategy Overview
+Detect the transformation type by analyzing text/label orientation, compare likely
+candidates when uncertain, apply the transform that makes text readable and non-
+mirrored, then verify before answering.
+## Workflow
+1. Detect: Examine text, numbers, or known visual patterns to identify the transformation
+type
+2. Classify: Map to one of rotate_90, rotate_180, rotate_270, flip_horizontal,
+flip_vertical, or a compound transform such as rotate_180_flip_horizontal,
+rotate_90_flip_vertical, etc.
+3. Restore: Apply the inverse transformation using PIL
+4. Verify: Check that text/labels now read correctly in the restored image
+5. Retry: If text still looks reversed/mirrored, try flip or compound candidates before
+answering
+6. Answer: Analyze the restored image and answer the question
+## REQUIRED WORKFLOW
+1. If orientation is visibly normal, skip transform and answer using the original image.
+2. If orientation is uncertain, call code_interpreter to display multiple transform
+candidates, not just one guessed rotation.
+3. Choose the candidate whose text is upright and not mirrored/backwards. If no candidate
+is clearly readable, try a tighter crop on likely text areas and compare candidates
+there.
+4. Verify the transformed image visually before answering.
+5. If the task needs a later crop/read/count on the restored view, keep using the restored
+image variable. Do NOT crop from the original ‘image‘ with the same bbox after
+rotating/flipping.
+**Stopping conditions**:
+- Restored image is readable/aligned and text is not mirrored -> answer the original
+question.
+- All candidate transforms still fail -> answer from the clearest available image with
+uncertainty; do not return an empty answer.
+## Tool Templates
+- Detect and restore (see components/detect_transform.py):
+from components.detect_transform import detect_transform_type
+transform = detect_transform_type(image)
+- Compare candidates (preferred when text may be mirrored/flipped):
+from components.apply_inverse import show_transform_candidates
+candidates = show_transform_candidates(image)
+restored = candidates["flip_vertical"]
+# example only; choose visually
+- Apply inverse (see components/apply_inverse.py):
+from components.apply_inverse import apply_inverse_transform
+restored = apply_inverse_transform(image, transform_type)
+
+
+## Watch Out For
+- Do not hard-code rotate_180 unless the text is clearly just upside down. Mirrored/
+reversed text often needs a flip or rotate+flip.
+- Compound transforms (rotate + flip) are common in scanned pages and reflected signs;
+compare candidates visually.
+- Horizontal flip / mirror means left-right reversal; vertical flip means top-bottom
+reversal.
+- Some images have no transformation; if text reads normally, skip recovery.
+- image.rotate() uses counter-clockwise degrees in PIL.
+- After ‘restored = image.rotate(180)‘ or any flip, re-estimate bboxes on ‘restored‘
+before cropping.
+Component Implementation 3: image_transform/detect_transform.py
+"""Detect the type of image transformation by analyzing visual cues.
+All functions print results and display images so the model can see them.
+"""
+from PIL import Image
+import numpy as np
+import matplotlib.pyplot as plt
+def _show(img, title=""):
+if img.width * img.height > 2_000_000:
+scale = (2_000_000 / (img.width * img.height)) ** 0.5
+img = img.resize((max(1, int(img.width*scale)), max(1, int(img.height*scale))),
+Image.LANCZOS)
+plt.figure(figsize=(min(20, max(4, img.width/100)), min(20, max(3, img.height/100))))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+# Ordered list of transforms to try if detection is uncertain
+TRANSFORM_PRIORITY = [
+"rotate_180", "flip_horizontal", "flip_vertical",
+"rotate_180_flip_horizontal", "rotate_180_flip_vertical",
+"rotate_90", "rotate_270",
+"rotate_90_flip_horizontal", "rotate_90_flip_vertical",
+"rotate_270_flip_horizontal", "rotate_270_flip_vertical",
+]
+def detect_transform_type(image):
+"""Analyze an image to detect if it has been transformed.
+Uses edge energy distribution across quadrants as a heuristic."""
+arr = np.array(image.convert("L"))
+h, w = arr.shape
+mid_h, mid_w = h // 2, w // 2
+quadrants = {
+"top_left": arr[:mid_h, :mid_w], "top_right": arr[:mid_h, mid_w:],
+"bottom_left": arr[mid_h:, :mid_w], "bottom_right": arr[mid_h:, mid_w:],
+}
+energies = {}
+for name, q in quadrants.items():
+gx = np.diff(q.astype(float), axis=1)
+gy = np.diff(q.astype(float), axis=0)
+energies[name] = float(np.mean(gx**2) + np.mean(gy**2))
+top = energies["top_left"] + energies["top_right"]
+bottom = energies["bottom_left"] + energies["bottom_right"]
+
+
+left = energies["top_left"] + energies["bottom_left"]
+right = energies["top_right"] + energies["bottom_right"]
+print(f"Edge energy -- top: {top:.1f}, bottom: {bottom:.1f}, left: {left:.1f}, right:
+{right:.1f}")
+result = "none"
+if bottom > top * 1.5:
+result = "rotate_180"
+elif right > left * 2.0:
+result = "flip_horizontal"
+print(f"Detected transform: {result}")
+_show(image, f"Detected: {result}")
+return result
+Component Implementation 4: image_transform/apply_inverse.py
+"""Apply inverse transformations to restore original image orientation.
+All functions display results so the model can see the restored image.
+"""
+from PIL import Image, ImageOps
+import matplotlib.pyplot as plt
+def _show(img, title=""):
+if img.width * img.height > 2_000_000:
+scale = (2_000_000 / (img.width * img.height)) ** 0.5
+img = img.resize((max(1, int(img.width*scale)), max(1, int(img.height*scale))),
+Image.LANCZOS)
+plt.figure(figsize=(min(20, max(4, img.width/100)), min(20, max(3, img.height/100))))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def apply_inverse_transform(image, transform_type):
+"""Apply the inverse of a detected transformation to restore the original."""
+ops = {
+"rotate_90":
+lambda img: img.rotate(270, expand=True),
+"rotate_180": lambda img: img.rotate(180, expand=True),
+"rotate_270": lambda img: img.rotate(90, expand=True),
+"flip_horizontal": lambda img: ImageOps.mirror(img),
+"flip_vertical":
+lambda img: ImageOps.flip(img),
+"rotate_180_flip_horizontal": lambda img: ImageOps.mirror(img).rotate(180, expand=
+True),
+"rotate_180_flip_vertical":
+lambda img: ImageOps.flip(img).rotate(180, expand=
+True),
+"rotate_90_flip_horizontal":
+lambda img: ImageOps.mirror(img).rotate(270, expand=
+True),
+"rotate_90_flip_vertical":
+lambda img: ImageOps.flip(img).rotate(270, expand=
+True),
+"rotate_270_flip_horizontal": lambda img: ImageOps.mirror(img).rotate(90, expand=
+True),
+"rotate_270_flip_vertical":
+lambda img: ImageOps.flip(img).rotate(90, expand=
+True),
+"none": lambda img: img,
+}
+fn = ops.get(transform_type)
+if fn is None:
+print(f"Unknown transform type: {transform_type}, returning original")
+return image
+result = fn(image)
+print(f"Applied inverse of ’{transform_type}’, result size: {result.size}")
+
+
+_show(result, f"Restored (inverse of {transform_type})")
+return result
+def try_all_transforms(image):
+"""Generator yielding (transform_name, restored_image) for each candidate."""
+from .detect_transform import TRANSFORM_PRIORITY
+for t in TRANSFORM_PRIORITY:
+yield t, apply_inverse_transform(image, t)
+def show_transform_candidates(image):
+"""Display common transform candidates in one grid and return them by name."""
+candidates = {
+"none": image,
+"rotate_90":
+image.rotate(270, expand=True),
+"rotate_180": image.rotate(180, expand=True),
+"rotate_270": image.rotate(90, expand=True),
+"flip_horizontal": ImageOps.mirror(image),
+"flip_vertical":
+ImageOps.flip(image),
+"rotate_180_flip_horizontal": ImageOps.mirror(image).rotate(180, expand=True),
+"rotate_180_flip_vertical":
+ImageOps.flip(image).rotate(180, expand=True),
+"rotate_90_flip_horizontal":
+ImageOps.mirror(image).rotate(270, expand=True),
+"rotate_90_flip_vertical":
+ImageOps.flip(image).rotate(270, expand=True),
+"rotate_270_flip_horizontal": ImageOps.mirror(image).rotate(90, expand=True),
+"rotate_270_flip_vertical":
+ImageOps.flip(image).rotate(90, expand=True),
+}
+fig, axes = plt.subplots(3, 4, figsize=(20, 14))
+for ax, (name, img) in zip(axes.ravel(), candidates.items()):
+ax.imshow(img); ax.set_title(name, fontsize=11); ax.axis("off")
+plt.tight_layout(); plt.show(); plt.close(fig)
+print("Displayed transform candidates. Choose the one with readable, non-mirrored text
+.")
+return candidates
+Object Counting
+object_counting counts instances of a target object. It first decides whether code is needed at all:
+small, clearly visible counts are answered directly, while dense, overlapping, or option-ambiguous cases trigger focused crops
+or a grid scan with candidate-list deduplication. The skill document is shown in Skill Specification 3 and its component
+(counting_utils.py) in Component Implementation 5.
+Skill Specification 3: object_counting (SKILL.md)
+---
+name: object_counting
+description: |
+Count instances of a specific object type. For small numbers (1-5), answer
+directly from the full image. Only use grid scanning for dense or crowded scenes.
+version: 1.3.0
+domain_tags: [count, counting, number, how_many, total, quantity]
+tools: [code_interpreter]
+inputs:
+- image: "PIL.Image - the source image"
+- target: "str - what to count"
+outputs:
+- count: "int - the number of objects found"
+- confidence: "str - high/medium/low"
+triggers:
+- "how many"
+- "count the"
+- "number of"
+- "total number"
+- "how much"
+---
+
+
+# Object Counting (v1.3)
+## When to Use
+- Task patterns: "How many X are there?", "Count the Y", "Total number of Z"
+- Visual signals: Multiple instances of the same object type
+## DECIDE FIRST: Do You Need Code?
+- Objects are large and clearly countable -> Answer directly, no code needed
+- Objects are small, overlapping, or >5 -> Crop or grid_scan to count accurately
+- Objects are in one specific area -> Crop that area to zoom in and count
+- Objects are spread across the whole image -> Grid scan for systematic counting
+- Answer options differ by one (e.g., 3 vs 4) -> verify with crop/grid scan before final
+answer.
+Direct answer pattern (no code, only when all instances are clearly visible):
+<answer>final: FOUND | answer: 3 | evidence: three target objects are clearly visible in
+the relevant area</answer>
+- Do NOT include option letters unless the delegated subtask explicitly asks you to map to
+the original options.
+## When to Use Code
+Only use code when:
+- Objects are very small and hard to see in the full image
+- There are many objects (>5) that are easy to lose track of
+- Objects overlap or are partially hidden
+## Code Strategy (when needed)
+- Focused crop (preferred): Crop the specific area where objects are clustered
+- Grid scan (dense scenes only): Split image into tiles for systematic counting
+- For small animals/people/items, make a candidate list with locations before answering.
+## REQUIRED WORKFLOW
+1. Determine whether the full relevant area is visible.
+2. If objects are small, overlapping, partially hidden, or options differ by one, use crop
+/grid scan before answering.
+3. Build a candidate list with approximate locations; mark candidates if possible.
+4. Deduplicate candidates across overlapping tiles before final count.
+**Stopping conditions**:
+- Candidate list is complete and verified -> return ‘final: FOUND‘ with the count and a
+concise location/candidate-list cue.
+- Disputed count remains (e.g., 3 vs 4) -> inspect the disputed region once more; if still
+unresolved, return ‘final: UNCERTAIN‘ rather than a verified count.
+## Tool Templates
+- Focused crop (when objects are in one area):
+from components.grid_scan import crop_region
+from components.counting_utils import mark_positions, summarize_candidates
+zoomed = crop_region(image, cx=500, cy=600, size=400)
+candidates = [(420, 610), (500, 620), (570, 640)]
+mark_positions(image, candidates)
+summarize_candidates(candidates)
+- Grid scan (only for dense/crowded scenes with >5 objects):
+from components.grid_scan import grid_scan
+tiles = grid_scan(image, grid_size=3, overlap=0.1)
+## Decision Rules
+- 1-5 objects visible and unambiguous -> direct ‘final: FOUND‘ is allowed with a candidate
+-list cue
+- 5-10 objects -> focused crop on the area
+- >10 objects or very small -> grid_scan
+- Count systematically: left-to-right, top-to-bottom
+
+
+- For partially occluded objects, include them if the object identity is clear.
+## Watch Out For
+- Don’t over-count: cropping can make you count the same object twice
+- Don’t under-count: make sure you’ve seen the entire relevant area
+- grid_scan() returns PIL Images, not numbers. You count visually.
+- If uncertain, return ‘final: UNCERTAIN‘ with the best count and the visual evidence; do
+not mark FOUND unless the candidate list is verified.
+Component Implementation 5: object_counting/counting_utils.py
+"""Counting utilities for systematic object counting in images.
+All coordinates use the 0-1000 normalized coordinate convention.
+"""
+from PIL import Image, ImageDraw
+from typing import List, Tuple
+import matplotlib.pyplot as plt
+import math
+def _show(img, title=""):
+if img.width * img.height > 2_000_000:
+scale = (2_000_000 / (img.width * img.height)) ** 0.5
+img = img.resize((max(1, int(img.width*scale)), max(1, int(img.height*scale))),
+Image.LANCZOS)
+plt.figure(figsize=(min(20, max(4, img.width/100)), min(20, max(3, img.height/100))))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def _to_pixels(image, x, y):
+w, h = image.size
+return int(x/1000*w), int(y/1000*h)
+def mark_positions(image, positions, color="red", radius=15):
+"""Mark found object positions with numbered markers (0-1000 coords)."""
+vis = image.copy()
+draw = ImageDraw.Draw(vis)
+for i, (x, y) in enumerate(positions):
+px, py = _to_pixels(image, x, y)
+draw.ellipse([px-radius, py-radius, px+radius, py+radius], outline=color, width=3)
+draw.text((px+radius+2, py-radius), str(i+1), fill=color)
+print(f"Marked {len(positions)} positions")
+_show(vis, f"Counted: {len(positions)} objects")
+return vis
+def _bbox_to_pixels(image, bbox):
+w, h = image.size
+x1, y1, x2, y2 = bbox
+return (int(x1/1000*w), int(y1/1000*h), int(x2/1000*w), int(y2/1000*h))
+def mark_bboxes(image, boxes, color="red"):
+"""Mark counted object bounding boxes with numbers."""
+vis = image.copy()
+draw = ImageDraw.Draw(vis)
+for i, bbox in enumerate(boxes):
+px = _bbox_to_pixels(image, bbox)
+
+
+draw.rectangle(px, outline=color, width=3)
+draw.text((px[0]+2, max(0, px[1]-16)), str(i+1), fill=color)
+print(f"Box {i+1}: bbox_1000={tuple(round(v) for v in bbox)}")
+print(f"Marked {len(boxes)} bounding boxes")
+_show(vis, f"Counted boxes: {len(boxes)}")
+return vis
+def summarize_candidates(positions, labels=None):
+"""Print and return a compact candidate list for count verification."""
+labels = labels or [f"candidate_{i+1}" for i in range(len(positions))]
+lines = [f"{label}: center=[{x:.0f},{y:.0f}]" for label, (x, y) in zip(labels,
+positions)]
+summary = "\n".join(lines)
+print(summary if summary else "No candidates")
+print(f"Candidate count: {len(positions)}")
+return summary
+def check_near_border(position, tile_bbox, threshold=30):
+"""Check if a position is near the border of a tile (potential duplicate)."""
+x, y = position
+x1, y1, x2, y2 = tile_bbox
+return (abs(x-x1) < threshold or abs(x-x2) < threshold
+or abs(y-y1) < threshold or abs(y-y2) < threshold)
+def deduplicate_positions(positions, distance_threshold=25.0):
+"""Greedy de-duplication for counted object centers in 0-1000 coords."""
+unique = []
+for x, y in positions:
+if not any(math.hypot(x-ux, y-uy) <= distance_threshold for ux, uy in unique):
+unique.append((x, y))
+print(f"Deduplicated: raw={len(positions)}, unique={len(unique)}, threshold={
+distance_threshold}")
+return unique
+Spatial Reasoning
+spatial_reasoning decides relative positions and depth ordering between two objects. It distin-
+guishes horizontal (left/right), vertical (above/below), and depth (in front of / behind) relations, and only falls back to coordinate or
+depth heuristics when direct visual judgment is ambiguous. Crucially, it crops both targets together so the spatial context between
+them is preserved. The skill document is shown in Skill Specification 4 and its components (coordinate_compare.py,
+depth_analysis.py) in Component Implementations 6 and 7.
+Skill Specification 4: spatial_reasoning (SKILL.md)
+---
+name: spatial_reasoning
+description: |
+Determine spatial relationships between objects. Direct answers are allowed
+only when both targets and the requested relation are clearly visible; crop or
+annotate when targets are small, close, distant, or ambiguous.
+version: 2.4.0
+domain_tags: [spatial, position, left, right, above, below, near, far, depth, direction,
+relative_position]
+tools: [code_interpreter]
+inputs:
+- image: "PIL.Image - the scene image"
+- query: "str - spatial relationship question"
+outputs:
+- relationship: "str - the spatial relationship answer"
+- confidence: "str - high/medium/low"
+triggers:
+- "to the left of"
+
+
+- "to the right of"
+- "closer to"
+- "farther from"
+- "next to"
+- "which is nearer"
+- "relative position"
+- "which side"
+- "direction of"
+---
+# Spatial Reasoning (v2.4)
+## When to Use
+- Task patterns: Questions about relative positions, distances, depth ordering,
+directional relationships
+- Visual signals: Multiple objects in a scene, perspective views, depth cues
+## DECIDE FIRST: Do You Need Code?
+- Pure left/right/above/below and both objects are large and clearly visible -> Direct
+answer is allowed, but still name both targets and the visual anchor in evidence
+- Any original option includes in front / behind / near / far / depth -> ALWAYS evaluate
+depth as well as left/right. Do NOT answer using only horizontal position.
+- Objects are small, distant, or hard to distinguish -> Crop to verify positions
+- Objects are close together and relationship is ambiguous -> Crop the region containing
+both
+- If original options include multiple relationship types -> compare against every option
+before answering.
+Direct answer pattern (no code, only when both targets are clearly visible):
+<answer>final: FOUND | answer: to the right | evidence: target A is visible to the right
+of target B in the image frame</answer>
+## Code Strategy (when needed)
+1. Prefer public components for standard crops/comparisons; write short custom code only
+when the component API cannot cover the case.
+2. Crop a region containing BOTH objects (not each separately), usually with
+crop_relation_region.
+3. Look at the crop to determine the relationship visually.
+4. If original options include front/behind, use lower-in-image/apparent-size/occlusion
+cues and estimate_relative_depth; do not rely on x-center alone.
+5. Only use coordinate comparison as a last resort for pure left/right or above/below
+questions.
+## REQUIRED WORKFLOW
+1. Read the original question/options and list candidate relation types: left/right, above
+/below, front/behind, near/far.
+2. If only one relation dimension is present and both objects are large/clear, direct
+answer is allowed only with both target names and visual anchors in evidence.
+3. If multiple relation dimensions are present, or either object is small/ambiguous, call
+code_interpreter with crop_relation_region to crop both objects together or annotate
+both approximate bboxes/centers.
+4. Compare against every candidate relation option before final answer.
+**Stopping conditions**:
+- Both objects visible together and one option matches -> return ‘final: FOUND‘ with both
+targets, the relation, and visual anchors.
+- One object missing or relation ambiguous -> use another crop/scale; if still unresolved,
+return ‘final: UNCERTAIN‘. Do not answer horizontal relation as a substitute for depth
+.
+## Tool Templates
+- Canonical one-line relation crop:
+
+
+<tool_call>{"name":"code_interpreter","arguments":{"code":"from components.
+coordinate_compare import crop_relation_region; crop_relation_region(image, region_bbox
+=(100, 100, 900, 900), title=’both targets’)"}}</tool_call>
+- Crop with known target boxes:
+from components.coordinate_compare import crop_relation_region
+crop_relation_region(image, bbox_a=(200,300,400,500), bbox_b=(600,500,800,700), label_a
+="person", label_b="bin")
+- Coordinate comparison (only if visual judgment is ambiguous):
+from components.coordinate_compare import compare_positions
+result = compare_positions(image, bbox_a=..., bbox_b=..., candidate_relations=["in front
+of","behind","to the left of","to the right of"])
+- Depth comparison (for "in front of", "behind", "closer to camera"):
+from components.depth_analysis import estimate_relative_depth
+result = estimate_relative_depth(image, bbox_a=..., bbox_b=..., label_a="person",
+label_b="bin")
+## Decision Rules
+| Relationship | Method | Criterion |
+| Left / Right | Compare x-center | Lower x = left (viewer’s perspective) |
+| Above / Below | Compare y-center | Lower y = above (y-axis points DOWN) |
+| In front / Behind | Depth heuristics | Lower in frame + larger = closer to camera |
+| Near / Far | Visual size + y-position | Larger = nearer; lower in frame = nearer |
+## Watch Out For
+- Left/right is from the VIEWER’s perspective, not the object’s.
+- "In front of" means closer to the camera, NOT "to the left of".
+- y-axis points DOWN: smaller y = higher in image = "above".
+- If you crop each object separately, you lose the spatial context between them.
+Component Implementation 6: spatial_reasoning/coordinate_compare.py
+"""Compare spatial positions of two regions in an image.
+All coordinates use the 0-1000 normalized coordinate convention.
+"""
+from PIL import Image, ImageDraw
+from typing import Dict, List, Optional, Tuple
+import matplotlib.pyplot as plt
+__all__ = ["crop_relation_region", "compare_positions", "estimate_relative_size"]
+def _show(img, title=""):
+if img.width * img.height > 2_000_000:
+scale = (2_000_000 / (img.width * img.height)) ** 0.5
+img = img.resize((max(1, int(img.width*scale)), max(1, int(img.height*scale))),
+Image.LANCZOS)
+plt.figure(figsize=(min(20, max(4, img.width/100)), min(20, max(3, img.height/100))))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def _to_pixels(image, x1, y1, x2, y2):
+w, h = image.size
+return int(x1/1000*w), int(y1/1000*h), int(x2/1000*w), int(y2/1000*h)
+def _clamp(value, lo=0, hi=1000):
+return max(lo, min(hi, value))
+
+
+def _expand_bbox(bbox, margin):
+x1, y1, x2, y2 = bbox
+mx, my = (x2-x1)*margin, (y2-y1)*margin
+return (_clamp(x1-mx), _clamp(y1-my), _clamp(x2+mx), _clamp(y2+my))
+def crop_relation_region(image, region_bbox=None, bbox_a=None, bbox_b=None,
+label_a="A", label_b="B", margin=0.08, title="Relation region"):
+"""Crop/display a region that preserves both targets for spatial comparison.
+Provide region_bbox directly, or both bbox_a and bbox_b (union is cropped)."""
+if region_bbox is None:
+if bbox_a is None or bbox_b is None:
+raise ValueError("Provide region_bbox, or both bbox_a and bbox_b")
+region_bbox = (min(bbox_a[0], bbox_b[0]), min(bbox_a[1], bbox_b[1]),
+max(bbox_a[2], bbox_b[2]), max(bbox_a[3], bbox_b[3]))
+rx1, ry1, rx2, ry2 = _expand_bbox(region_bbox, margin)
+px1, py1, px2, py2 = _to_pixels(image, rx1, ry1, rx2, ry2)
+crop = image.crop((px1, py1, px2, py2))
+draw = ImageDraw.Draw(crop)
+for color, label, bbox in (("red", label_a, bbox_a), ("blue", label_b, bbox_b)):
+if bbox is None:
+continue
+bx1, by1, bx2, by2 = _to_pixels(image, *bbox)
+local = (max(0, bx1-px1), max(0, by1-py1),
+min(crop.width, bx2-px1), min(crop.height, by2-py1))
+if local[2] > local[0] and local[3] > local[1]:
+draw.rectangle(local, outline=color, width=3)
+draw.text((local[0], max(0, local[1]-16)), label, fill=color)
+print(f"{label}: bbox_1000={tuple(round(v) for v in bbox)}")
+region = tuple(round(v) for v in (rx1, ry1, rx2, ry2))
+print(f"Relation region: bbox_1000={region}, pixels={crop.size}")
+_show(crop, f"{title} {region}")
+return crop
+def get_center(bbox):
+return (bbox[0]+bbox[2])/2, (bbox[1]+bbox[3])/2
+def compare_positions(image, bbox_a, bbox_b, label_a="A", label_b="B", candidate_relations
+=None):
+"""Compare spatial relationship between two bounding boxes and visualize."""
+ca, cb = get_center(bbox_a), get_center(bbox_b)
+dx, dy = ca[0]-cb[0], ca[1]-cb[1]
+h_rel = "aligned horizontally" if abs(dx) < 20 else ("to the left of" if dx < 0 else "
+to the right of")
+v_rel = "at the same height as" if abs(dy) < 20 else ("above" if dy < 0 else "below")
+summary = f"{label_a} is {h_rel} {label_b} and {v_rel} {label_b}"
+area_a = (bbox_a[2]-bbox_a[0])*(bbox_a[3]-bbox_a[1])
+area_b = (bbox_b[2]-bbox_b[0])*(bbox_b[3]-bbox_b[1])
+da, db = 0.0, 0.0
+if bbox_a[3] > bbox_b[3] + 30:
+da += 1.0
+elif bbox_b[3] > bbox_a[3] + 30: db += 1.0
+if area_a > area_b * 1.5:
+da += 0.5
+elif area_b > area_a * 1.5: db += 0.5
+d_rel = ("in front of (closer to camera than)" if da > db + 0.3
+else "behind (farther from camera than)" if db > da + 0.3
+else "at similar depth as")
+summary += f" and {d_rel} {label_b}"
+print(f"Result: {summary}")
+result = {"horizontal": h_rel, "vertical": v_rel, "depth": d_rel, "summary": summary}
+if candidate_relations:
+result["best_relation"] = match_relation_to_options(result, candidate_relations)
+
+
+return result
+def match_relation_to_options(comparison, options):
+"""Choose the option text that best matches compare_positions output."""
+if not options:
+return ""
+h = comparison.get("horizontal", "").lower()
+v = comparison.get("vertical", "").lower()
+d = comparison.get("depth", "").lower()
+scores = []
+for option in options:
+opt = option.lower(); score = 0
+if "left" in opt and "left" in h:
+score += 2
+if "right" in opt and "right" in h:
+score += 2
+if "above" in opt and "above" in v:
+score += 2
+if "below" in opt and "below" in v:
+score += 2
+if "front" in opt and "front" in d:
+score += 3
+if "behind" in opt and "behind" in d: score += 3
+if ("near" in opt or "closer" in opt) and "front" in d: score += 2
+if ("far" in opt or "away" in opt) and "behind" in d:
+score += 2
+scores.append((score, option))
+scores.sort(reverse=True, key=lambda x: x[0])
+best_score, best_option = scores[0]
+return "indeterminate" if best_score <= 0 else best_option
+def estimate_relative_size(bbox_a, bbox_b, label_a="A", label_b="B"):
+"""Compare apparent sizes as a proxy for relative distance. Coords 0-1000."""
+area_a = (bbox_a[2]-bbox_a[0])*(bbox_a[3]-bbox_a[1])
+area_b = (bbox_b[2]-bbox_b[0])*(bbox_b[3]-bbox_b[1])
+if area_a < 1 or area_b < 1:
+result = "indeterminate"
+elif area_a > area_b * 1.5:
+result = f"{label_a} appears closer (larger area)"
+elif area_b > area_a * 1.5:
+result = f"{label_b} appears closer (larger area)"
+else:
+result = "similar apparent size"
+print(result)
+return result
+Component Implementation 7: spatial_reasoning/depth_analysis.py
+"""Estimate relative depth between objects using visual heuristics.
+All coordinates use the 0-1000 normalized coordinate convention.
+"""
+from PIL import Image, ImageDraw
+from typing import Tuple, Dict
+import matplotlib.pyplot as plt
+def _show(img, title=""):
+if img.width * img.height > 2_000_000:
+scale = (2_000_000 / (img.width * img.height)) ** 0.5
+img = img.resize((max(1, int(img.width*scale)), max(1, int(img.height*scale))),
+Image.LANCZOS)
+plt.figure(figsize=(min(20, max(4, img.width/100)), min(20, max(3, img.height/100))))
+plt.imshow(img); plt.axis(’off’)
+if title:
+plt.title(title, fontsize=10)
+plt.tight_layout(); plt.show(); plt.close()
+def _to_pixels(image, x1, y1, x2, y2):
+w, h = image.size
+
+
+return int(x1/1000*w), int(y1/1000*h), int(x2/1000*w), int(y2/1000*h)
+def estimate_relative_depth(image, bbox_a, bbox_b, label_a="A", label_b="B"):
+"""Estimate which object is closer to the camera using visual heuristics."""
+score_a, score_b = 0.0, 0.0
+reasons = []
+if bbox_a[3] > bbox_b[3] + 30:
+score_a += 1.0; reasons.append(f"{label_a} is lower in frame (closer)")
+elif bbox_b[3] > bbox_a[3] + 30:
+score_b += 1.0; reasons.append(f"{label_b} is lower in frame (closer)")
+area_a = (bbox_a[2]-bbox_a[0])*(bbox_a[3]-bbox_a[1])
+area_b = (bbox_b[2]-bbox_b[0])*(bbox_b[3]-bbox_b[1])
+if area_a > area_b * 1.5:
+score_a += 0.5; reasons.append(f"{label_a} has larger apparent size")
+elif area_b > area_a * 1.5:
+score_b += 0.5; reasons.append(f"{label_b} has larger apparent size")
+edge_margin = 20
+if bbox_a[3] >= 1000-edge_margin and bbox_b[3] < 1000-edge_margin:
+score_a += 2.0; reasons.append(f"{label_a} touches bottom edge (edge-anchored)")
+elif bbox_b[3] >= 1000-edge_margin and bbox_a[3] < 1000-edge_margin:
+score_b += 2.0; reasons.append(f"{label_b} touches bottom edge (edge-anchored)")
+if score_a > score_b + 0.3:
+closer = f"{label_a} is closer"
+elif score_b > score_a + 0.3: closer = f"{label_b} is closer"
+else:
+closer = "indeterminate (similar depth)"
+reasoning = "; ".join(reasons) if reasons else "no strong depth cues"
+print(f"Depth analysis: {closer}")
+print(f"Reasoning: {reasoning}")
+pa, pb = _to_pixels(image, *bbox_a), _to_pixels(image, *bbox_b)
+vis = image.copy()
+draw = ImageDraw.Draw(vis)
+draw.rectangle(pa, outline="red", width=3)
+draw.rectangle(pb, outline="blue", width=3)
+draw.text((pa[0], pa[1]-15), f"{label_a} ({score_a:.1f})", fill="red")
+draw.text((pb[0], pb[1]-15), f"{label_b} ({score_b:.1f})", fill="blue")
+_show(vis, closer)
+return {"closer": closer, "reasoning": reasoning}
+Selected Additional End-to-End Trajectories
+The following eight representative trajectories complement the six workflow
+examples presented in the main paper. Together, they cover hidden-pattern recovery, patch-level verification, grid localization,
+local-attribute extraction, spatial relations, instrument reading, map measurement, and chart trend analysis. They are compressed
+from the archived execution traces: we retain the task, routing decision, decisive tool observations, structured subagent reports,
+orchestrator review, and final decision, while omitting repetitive internal reasoning, tool diagnostics, and redundant intermediate
+crops. Text marked abridged or summary is an editorial condensation rather than a verbatim model message. The image panels
+are unmodified archived inputs or tool outputs.
+Recovery from an Uncertain Report
+This hidden-pattern trajectory shows why a non-committal report is not treated
+as a negative answer. The first narrow crops discard too much global structure; the orchestrator therefore requests a wider,
+shape-focused inspection rather than guessing from the weak evidence.
+
+
+(a) Original hidden-pattern image.
+(b) Narrow crop yielding Uncertain.
+(c) Wider crop preserving both digits.
+Figure 6: Recovery trace for tirbench_1189_r6. A narrow crop exposes colored dots but loses the two-digit gestalt; the
+revised crop retains enough context to identify 85.
+Trajectory 1: Hidden Pattern—Uncertain to Found
+Query: What is the number in the center? (A) 85 (B) 86 (C) 89 (D) 91
+Orchestrator route (summary): delegate the center reading to
+region_crop_read; require visible digit-shape evidence.
+Delegate 1 instruction (abridged): enlarge the colored-dot cluster and
+read the two-digit number.
+Decisive calls (abridged):
+zoom_and_show(image, (300,300,700,700))
+zoom_and_show(image, (400,400,600,600))
+zoom_and_show(image, (350,350,650,650))
+Subagent 1 report:
+final: UNCERTAIN | answer: cannot clearly read the number |
+evidence: multiple zoom attempts on central region show scattered
+colored dots that do not form a clearly readable numerical pattern
+Orchestrator review (summary): UNCERTAIN is weak evidence, not a
+negative answer. Retry with a wider crop and explicit left/right
+digit-shape verification.
+Delegate 2 instruction (abridged): preserve the wider center context and
+describe the two visible digit shapes separately.
+Decisive call: zoom_and_show(image, (250,250,750,750))
+Subagent 2 report:
+final: FOUND | answer: 85 | evidence: the left digit has two distinct
+loops (8), and the right digit has a horizontal top bar and curved
+lower section (5)
+Orchestrator verification (summary): both digits have explicit shape
+evidence and map consistently to option A.
+Final: 85
+Ground truth: A
+A Separate Patch-Level Verification Pass
+In this spot-difference example, a first subagent identifies three changed patches.
+Because exact grid indexing is central to the requested output, the orchestrator launches a second pass with the same subagent
+model and asks for an exhaustive comparison of all nine corresponding patch pairs. The second pass reproduces the same set
+and supplies a clean check of the unchanged patches.
+
+
+(a) Left image and 3×3 grid.
+(b) Right image and 3×3 grid.
+(c) Exhaustive paired-patch verification.
+Figure 7: Two-stage difference localization for tirbench_285_r5. The semantic changes occur in patches 1, 3, and 5; the
+remaining six pairs are visually unchanged.
+Trajectory 2: Spot Difference—Detection and Verification
+Query (abridged): Compare two images divided into a 3x3 grid. Return a
+deduplicated, sorted JSON list of every patch containing a difference.
+Orchestrator route (summary): use spot_difference for semantic patch-pair
+comparison; exact row-major indices must be verified.
+Delegate 1 objective (abridged): inspect corresponding patch pairs and
+identify every changed index.
+Decisive observations:
+patch 1: a small luggage-rack object appears only on the left;
+patch 3: the suitcase changes from yellow to orange;
+patch 5: a blue seat-back screen appears only on the right.
+Subagent 1 report:
+final: FOUND | answer: [1, 3, 5] | evidence: object removal in patch 1,
+suitcase-color change in patch 3, and added screen in patch 5
+Orchestrator review (summary): the candidate differences are plausible,
+but the exact patch mapping warrants a separate exhaustive check.
+Delegate 2 objective (abridged): compare patches 1--9 one by one and mark
+each pair as identical or different.
+Decisive observation: the paired-patch panel confirms 1, 3, and 5 as
+different, while 2, 4, 6, 7, 8, and 9 are unchanged.
+Subagent 2 report:
+final: FOUND | answer: patches 1, 3, 5 differ | evidence: the same three
+semantic changes are visible in their corresponding patch pairs
+Orchestrator verification (summary): both passes agree and the exhaustive
+panel excludes the other six indices.
+Final: {"different_patches": [1, 3, 5]}
+Ground truth: 1, 3, 5
+Hierarchical Grid Localization
+This trajectory demonstrates hierarchical evidence acquisition within one delegated subtask:
+a global scan localizes the anomalous tile, and a tight crop verifies the target before mapping it back to a 1-based global row and
+column.
+
+
+(a) Full character grid.
+(b) 4×4 scan localizes Tile 13.
+(c) Tight verification crop.
+Figure 8: Hierarchical localization for tirbench_762_r1. The target tu character is distinguished from the surrounding
+wang characters by its missing middle horizontal stroke and maps to row 16, column 4.
+Trajectory 3: Grid Localization—Global Scan to Local Evidence
+Query (translated): In a grid of "wang" characters, at which 1-based row
+and column does "tu" appear? Return [row, col].
+Route (summary): object_locator for dense-grid search and local verification.
+Delegate (abridged): find the unique "tu" among "wang"; return [row, col].
+Decisive calls (abridged):
+grid_scan_with_bboxes(image, grid_size=4, overlap=0.1)
+crop_region(image, cx=350, cy=900, size=200)
+Observation: Tile 13 contains the anomaly; the tight crop shows one fewer
+horizontal stroke than in neighboring characters.
+Subagent report:
+final: FOUND | answer: [16, 4] | evidence: the unique target is visible
+in the lower-left crop at row 16 and column 4
+Verification (summary): global location, glyph distinction, 1-based count,
+and the requested output format are consistent.
+Final: [16, 4]
+Ground truth: [16, 4]
+Local Attribute Extraction after Broad Search
+This trajectory separates localization from attribute reading. The first crop
+checks the visually salient police car but does not contain the requested text. A broader search then locates “2017” on a distant
+stop sign, and a tight crop verifies its color against the red background.
+
+
+(a) Original street scene.
+(b) Tight stop-sign evidence.
+Figure 9: Local-attribute extraction for visual_probe_hard_92_r5. The final crop makes both the target text and its
+white-on-red appearance visible.
+Trajectory 4: Local Attribute—Search, Localize, Verify
+Query: What is the color of "2017"?
+Orchestrator route (summary): use region_crop_read to search signs,
+vehicles, and storefronts; verify both the digits and their color.
+Delegate instruction (abridged): find "2017", crop its location, and
+report the visible text color.
+Decisive calls (abridged):
+zoom_and_show(image, (300,500,700,800))
+# police car: no target
+zoom_and_show(image, (500,200,900,600))
+# broader sign search
+zoom_and_show(image, (773,368,927,632))
+# tight verification
+Observation: the tight crop shows "2017" near the top of a red stop sign.
+Subagent report:
+final: FOUND | answer: white | evidence: the text "2017" appears in
+white on the top portion of the red stop sign
+Orchestrator verification (summary): the crop contains the requested
+digits and directly supports the reported color.
+Final: white
+Ground truth: White
+Spatial Relation from a Shared Crop
+This example shows a compact relation check in a cluttered multi-character image.
+The delegated subtask jointly marks both named characters rather than cropping them independently, so their vertical ordering
+remains directly comparable in one visual observation.
+
+
+(a) Original character collage.
+(b) Shared crop with both target boxes.
+Figure 10: Shared-crop verification for tirbench_834_r5. Bulma is marked in the upper-left and Luffy in the lower-right,
+preserving the queried vertical relation.
+Trajectory 5: Spatial Relation—Shared-Crop Verification
+Query: Is Bulma above or below Luffy? (A) above (B) below
+Orchestrator route (summary): use spatial_reasoning and retain both
+targets in one relation crop.
+Delegate instruction (abridged): identify Bulma by teal/blue hair and a
+green top, identify Luffy by a straw hat and red vest, and determine
+their vertical relationship.
+Decisive call (abridged):
+crop_relation_region(image,
+bbox_a=(0,220,80,450), bbox_b=(450,550,680,950),
+label_a="Bulma", label_b="Luffy")
+Observation: Bulma occupies the upper-left box, whereas Luffy occupies
+the lower-right box; their vertical ranges are clearly separated.
+Subagent report:
+final: FOUND | answer: above | evidence: Bulma is in the upper-left
+while Luffy is in the lower-right, making Bulma vertically above Luffy
+Orchestrator verification (summary): both character identities and the
+vertical relation are supported by the shared crop; above maps to A.
+Final: A
+Ground truth: A
+Instrument Reading by Scale Interpolation
+The original image contains four visually similar thermometers. The delegated
+subtask first isolates the third one and then tightens the crop around the liquid endpoint, enabling an interpolation between
+adjacent labeled marks.
+(a) Four thermometers in the original image.
+(b) Third thermometer and
+liquid endpoint.
+
+
+Figure 11: Instrument reading for tirbench_836_r4. The red liquid ends midway between the labeled 10 and 20 degree
+marks.
+Trajectory 6: Instrument Reading—Crop and Interpolate
+Query: What is the Celsius reading of the third thermometer from the
+left? Answer as an integer.
+Orchestrator route (summary): use region_crop_read to isolate the third
+thermometer and inspect the scale near the red liquid endpoint.
+Delegate instruction (abridged): determine whether the endpoint lies on
+a labeled mark or between the 10 and 20 degree marks.
+Decisive calls:
+zoom_and_show(image, (500,0,700,400))
+zoom_and_show(image, (500,200,700,600))
+Observation: the second crop places the endpoint halfway between 10 and 20.
+Subagent report:
+final: FOUND | answer: 15 | evidence: the red liquid column reaches
+the midpoint between the 10 and 20 degree marks, indicating 15 C
+Orchestrator verification (summary): the selected thermometer is third
+from the left and the midpoint interpolation yields the requested integer.
+Final: 15
+Ground truth: 15
+Map Measurement with Scale-Grounded Correction
+This trace includes a useful self-correction. An initial coordinate-
+based estimate is inconsistent with the visible scale, so it is discarded. The subagent returns to the image, jointly isolates point
+C, Beijing, and the 800-km scale bar, and bases the final estimate on their direct visual ratio.
+(a) Original map with point C, Beijing, and scale bar.
+(b) Scale and endpoint evidence retained together.
+Figure 12: Scale-grounded map measurement for tirbench_443_r2. The accepted estimate compares the C–Beijing segment
+directly with the 800-km scale bar after rejecting an inconsistent intermediate coordinate estimate.
+Trajectory 7: Map Measurement—Reject and Re-estimate
+Query (abridged): Estimate the straight-line distance from location C to
+Beijing: 1400 / 1500 / 1600 / 1700 / 1800 / 1900 km.
+Orchestrator route (summary): use math_reasoning to compare the map
+segment against the 0--800 km scale bar and select the closest option.
+Delegate instruction (abridged): identify C, Beijing, and the scale bar;
+express the straight-line distance as a multiple of 800 km.
+Trace summary:
+1. An initial coordinate estimate conflicts with the visible scale and
+is discarded rather than used as evidence.
+2. A revised crop retains C, Beijing, and the scale reference.
+3. Direct visual comparison gives approximately 2 x 800 km.
+Subagent report:
+final: FOUND | answer: 1600 | evidence: the C--Beijing distance is
+approximately twice the length of the 800 km scale bar
+Orchestrator verification (summary): 1600 is the closest listed value
+and maps to option C.
+Final: C
+Ground truth: C
+
+
+Chart Trend after Focused Interval Review
+Unlike the chart-value example presented in the main paper, this trajectory asks
+for a temporal trend rather than a numeric extraction. The subagent compares several downward segments, then enlarges the late
+portion of the curve together with its time-axis labels before selecting the interval.
+(a) Original Bitcoin price chart.
+(b) Enlarged curve with the relevant time labels.
+Figure 13: Focused trend review for chartqapro_test_1195_2_r3. The retained crop preserves the curve and the labeled
+2–5 AM interval used in the final decision.
+Trajectory 8: Chart Trend—Compare Candidate Intervals
+Query: Roughly when did the most noticeable drop occur? Give the interval.
+Route (summary): region_crop_read; compare downward slopes with their
+x-axis labels.
+Delegate (abridged): locate the steepest visible decline and report its
+time interval.
+Decisive call: zoom_and_show(image, (300,500,800,950))
+Observation (summary): the enlarged curve supports 2--5 AM over the
+other candidate intervals.
+Subagent report:
+final: FOUND | answer: 2 AM to 5 AM | evidence: this interval shows a
+more noticeable downward trend than the other inspected segments
+Verification (summary): the crop retains the curve and time labels.
+Final: 2 AM to 5 AM
+Ground truth: [2 AM, 5 AM]
+D
+Context-Rot Failure and Recovery Case Studies
+We use context rot as an operational diagnosis for single-agent A1 runs in which accumulated tool traces and stale self-
+corrections displace useful visual evidence. We select HR-Bench 8K runs that remain incorrect after the maximum eight-turn
+budget and exhibit repeated localization or terminal response failures. Under the final-answer accuracy criterion, context-isolated
+B1 recovers 77.3% of these failures, while skill-routed B2 recovers 90.9%. These conditional recovery rates characterize the
+selected A1 failures rather than overall benchmark accuracy. The examples below span distinct observable trace signatures
+and include both recoveries and a non-recovery; their text traces are abridged editorial summaries, and their image panels are
+unmodified inputs or tool outputs.
+Because this diagnostic is run-level rather than image-unique, repeated inputs may occur. We exclude label-correct outputs
+whose retained evidence does not support the ground truth from the mechanistic recovery examples below.
+D.1
+A Persistent Coordinate Error Across Turns
+In this case, the A1 model initially suspects that the distant person is wearing dark blue, but its manual crop code swaps the
+width and height returned by PIL. Each subsequent turn describes the preceding crop as incorrect yet reuses the same faulty
+coordinate convention. The growing history therefore reinforces an off-target search instead of correcting it. B2 instead delegates
+a location-anchored crop in normalized coordinates and preserves the useful evidence in a compact report.
+
+
+(a) Original terraced-field scene.
+(b) Representative A1
+miss.
+(c) B2 evidence retaining the person.
+Figure 14: Context-rot recovery for hr_bench_8k_single_171_r1. Panel (b) is representative of seven A1 crop outputs
+that remain on the foreground rice after repeated self-correction. The B2 evidence crop keeps the person visible at upper left
+and supports the dark-blue clothing judgment.
+Context-Rot Case Study 1: Repeated Off-Target Cropping
+Query: What is the primary color of the person’s clothing?
+A. Yellow
+B. Green
+C. White
+D. Blue
+A1 single-agent trace (abridged):
+Early observation: a distant person near the left-side hut appears to
+wear dark clothing, possibly dark blue.
+Crop loop: calls 1--7 reuse ‘h, w = image.size‘ as if PIL returned
+height before width. Each crop lands on foreground rice; each next
+turn restates that the crop was wrong but preserves the same error.
+Final: B (Green) after eight turns.
+B2 trace (abridged):
+Route: delegate one focused region_crop_read task for the person near
+the left middle-ground hut.
+Decisive crop: normalized box [140,542,360,707] retains the person.
+Subagent report: final: FOUND | answer: Blue | evidence: the person at
+upper left wears a dark blue or navy top.
+Orchestrator review: target, location, color, and option mapping agree.
+Final: D. Blue
+Ground truth: D. Blue
+D.2
+Correct Early Evidence Lost to a Tool Loop
+The second case is more direct: A1 correctly counts two chairs from the full image and maps the count to option A before
+invoking any tool. It nevertheless continues with two off-target ceiling crops, then produces increasingly duplicated crop code
+and ends with three failed responses and no answer. B1 confines the local inspection to one transient subtask, while B2 simply
+keeps the already sufficient full-image evidence and answers directly.
+
+
+(a) Original staircase scene.
+(b) A1 crop misses both chairs.
+(c) B1 retains the complete
+landing.
+Figure 15: Early-evidence preservation for hr_bench_8k_cross_768_r2. A1’s full-image analysis already identifies both
+chairs, but its saved crops show only ceiling detail and the run terminates without an answer. The focused B1 evidence image
+jointly preserves the two chairs and their common landing.
+Context-Rot Case Study 2: Correct Count Overwritten by Tool Churn
+Query: How many chairs are there in the image?
+A. Two
+B. One
+C. Three
+D. Four
+A1 single-agent trace (abridged):
+Early full-image analysis: one chair is left of the window and one is
+right of it; total = 2, which maps to A.
+Tool loop: two raw-pixel crops miss the landing and show ceiling detail.
+Later responses expand into duplicated crop code without new evidence;
+the final three API attempts fail.
+Final: empty after eight turns.
+B1 trace (abridged):
+Route: inspect only the upper landing near the window.
+Subagent report: final: FOUND | answer: Two | evidence: two ornate
+wooden chairs with light cushions are visible, one on each side.
+Orchestrator review: the count and location map cleanly to option A.
+Final: A. Two
+B2 trace (summary): the orchestrator treats the full-image count as
+sufficient and directly returns A. Two in one turn.
+Ground truth: A. Two
+D.3
+Target Definition Drifts from Signboard to Logo
+The first case isolates a coordinate-state error; this one shows the semantic drift it can induce. A1 initially describes the candidate
+signboard as a horizontal rectangle. Seven off-target crops then move attention among water, sky, and different facades. By the
+final turn, the model answers with the shape of a circular logo inside a rectangular plaque rather than the shape of the plaque
+itself. B1 retains the complete sign boundary and the embedded logo in one evidence image, keeping the requested object and
+attribute distinct.
+
+
+(a) Original riverfront scene.
+(b) A1 off-target crop.
+(c) B1 retains plaque and logo.
+Figure 16: Target-definition recovery for hr_bench_8k_single_95_r2. The B1 crop shows a rectangular signboard
+containing a circular logo; A1 ultimately reports the inner logo’s shape instead of the board’s outer shape.
+Context-Rot Case Study 3: Target and Attribute Drift
+Query: What is the shape of the signboard attached to the building?
+A. Oval
+B. Circular
+C. Triangular
+D. Rectangular
+A1 single-agent trace (abridged):
+Early observation: the candidate signboard appears to be a horizontal
+rectangle.
+Crop loop: calls 1--7 continue to interpret ‘image.size‘ in reversed
+order. The saved views show water, sky, or black/off-target regions.
+Late drift: attention moves from the complete signboard to a circular
+logo within one plaque.
+Final: B. Circular after eight turns.
+B1 trace (abridged):
+Route: inspect the sign attached to the dark riverfront building while
+preserving its complete outer boundary.
+Evidence: a rectangular ‘botschaft‘ plaque contains a circular logo.
+Orchestrator review: the query asks for the board, not its inner logo.
+Final: D. Rectangular
+Ground truth: D. Rectangular
+D.4
+Incomplete Evidence Triggers a Second Verification
+Here, A1 again accumulates off-target crops, but the recovery comparison adds another failure mode. B1 reaches the sign yet
+misclassifies its yellow text as green. B2’s first subtask reports only the white background, which cannot map to any complete
+answer choice. Rather than forcing an option, the orchestrator issues a second, narrower color request and obtains the missing
+yellow/gold marking. Thus, isolation helps only when incomplete evidence remains reviewable and can trigger a targeted
+follow-up.
+(a) Original ruins scene.
+(b) A1 misses the
+sign.
+(c) B2 first finds a white sign.
+(d) Follow-up retains yellow text.
+
+
+Figure 17: Adaptive verification for hr_bench_8k_single_59_r2. The first B2 report identifies only the white background,
+while the second, tighter inspection supplies the yellow/gold marking needed to select the complete answer.
+Context-Rot Case Study 4: Reject Incomplete Color Evidence
+Query: What is the color of the sign?
+A. Green and white
+B. Yellow and green
+C. White and red
+D. Yellow and white
+A1 single-agent trace (abridged):
+Seven crops repeatedly miss the right-background sign and retain stone
+walls or ground instead.
+Final: A. Green and white after eight turns.
+B1 trace (summary): one focused subtask reaches the sign but interprets
+the yellow lettering as green; final B. Yellow and green (incorrect).
+B2 trace (abridged):
+Subtask 1: FOUND | answer: White | evidence: a small white sign near
+the stone wall.
+Review: ‘White‘ alone does not match any complete answer option.
+Subtask 2: inspect that same sign and report all visible colors.
+Report: FOUND | answer: White and yellow | evidence: white background
+with yellow/gold text or markings.
+Final: D. Yellow and white
+Ground truth: D. Yellow and white
+D.5
+Markup Repetition Prevents Tool Execution
+Not every trace contains successful crops. In this example, each of A1’s first three responses begins with a plausible localization
+plan but expands into an unclosed tool call with thousands of repeated closing-code tags. No code execution or tool image is
+registered, and the remaining five turns contain only generic API-failure messages. This is an observable serialization failure;
+the logs do not expose a more specific service-side cause. B2 keeps the crop request short, executes it once, and reads the word
+from the sail.
+(a) Original coastal scene with a distant hang glider.
+(b) B2 crop makes the sail text readable.
+Figure 18: Successful bounded inspection for hr_bench_8k_single_505_r1. A1 records no executed tool image; the B2
+evidence crop directly exposes the word Cloudy.
+
+
+Context-Rot Case Study 5: Tool-Call Serialization Degeneration
+Query: What word is written on the hang glider?
+A. Sunny
+B. Cloudy
+C. Windy
+D. Stormy
+A1 single-agent trace (abridged):
+Turns 1--3: each response proposes a center-image crop but grows to
+about 28.5k characters. Its tool call remains unclosed and repeats
+the ‘</code>‘ tag more than 3,800 times.
+Registered executions: 0; registered tool images: 0.
+Turns 4--8: generic ‘All API attempts failed‘ responses.
+Final: empty.
+B2 trace (abridged):
+Route: one region_crop_read task centered on the distant white sail.
+Subagent report: final: FOUND | answer: Cloudy | evidence: ‘Cloudy‘
+is readable on the enlarged sail.
+Orchestrator review: the text maps directly to option B.
+Final: B. Cloudy
+Ground truth: B. Cloudy
+D.6
+A Shared Indexing Error Survives Context Isolation
+The final example is deliberately a non-recovery. A1 receives seven generic API failures before producing one long, unsupported
+manual count and a wrong guess. Context isolation removes that history in B1 and B2, but it does not solve the dense chart’s
+bar-to-item correspondence. B1 obtains mutually inconsistent value pairs from three subtasks; B2 obtains agreement on a
+misindexed pair. Both orchestrators still choose wrong options. The case marks a boundary of the intervention: compact context
+cannot repair a shared localization or indexing bias by itself.
+(a) Original 150-item chart.
+(b) One B1 candidate crop.
+(c) One B2 candidate crop.
+Figure 19: Non-recovery for hr_bench_8k_cross_697_r3. The crops enlarge portions of the chart, but neither variant
+reliably binds the tenth and fifteenth bars to their printed values. Agreement after isolation is therefore not sufficient evidence
+of a correct answer.
+Context-Rot Case Study 6: Conflicting and False-Consensus Evidence
+Query: What is the average sales of Item 10 and Item 15?
+A. 12
+B. 6
+C. 15
+D. 9
+A1 (abridged): Turns 1--7 return API failures with no tool output;
+Turn 8 performs an unsupported recount and guesses C.
+B1: three isolated subtasks return incompatible pairs---(55,53),
+(53,33), and (1,53)---and the orchestrator selects C.
+B2: two subtasks agree on the incorrect pair (10,15), average it
+to 12.5, and the orchestrator selects the nearest option A.
+Ground truth: B. 6

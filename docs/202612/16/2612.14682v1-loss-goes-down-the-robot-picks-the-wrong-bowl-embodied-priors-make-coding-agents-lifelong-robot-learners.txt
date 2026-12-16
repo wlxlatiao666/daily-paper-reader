@@ -1,0 +1,687 @@
+Loss Goes Down, the Robot Picks the Wrong Bowl:
+Embodied Priors Make Coding Agents Lifelong
+Robot Learners
+Zirui Li1,∗, Zhiqi Mao1,∗, Kuiyu Chen1, Zhi Hou2, Yangang Ren1, Dongming Wu3, Qihang Huang1,
+Ziwei Liu1, and Chen Lv1,†
+1NTU
+2ACE Robotics
+3CUHK
+∗Equal contribution
+†Corresponding author
+FIG. 1. Loss goes down, the robot picks the wrong bowl. Top: with only training telemetry, a coding agent’s weight patches lower the loss, yet the robot
+picks the wrong bowl (new task: 0/50). Bottom: with embodied priors, PACE finds where behavior breaks; an update built from this diagnosis reaches 46/50
+and keeps 53 of 68 old episodes that naive fine-tuning forgets.
+Abstract—Vision-language-action (VLA) policies must keep
+learning after deployment, yet continual fine-tuning erases skills
+in ways that training signals do not reveal: the loss falls while the
+robot reaches for the wrong object. Coding agents that rewrite
+training loops promise to automate continual learning, but what
+should such an agent look at to decide what a robot must not
+forget? We formalize agentic embodied continual learning as a
+sequential decision problem and argue that its success hinges
+on the agent’s observation interface. We present PACE (Prior-
+guided Agentic Continual Embodied learning), which hands a
+coding agent three embodied priors as executable tools: the phase
+structure of manipulation, an ordered chain of counterfactual
+probes, and paired verification. On a π0.5 policy learning four
+LIBERO-Spatial tasks, an agent limited to training telemetry
+selects adapter channels no better than random ones, and its
+weight patches lower the loss without completing a single new-
+task episode. PACE’s probes instead reveal that each old task is
+forgotten at its own phase and that apparent instruction following
+can be a spatial habit. A replay rule derived from this diagnosis
+learns the new task while keeping 53 of 68 old-task episodes that
+naive fine-tuning forgets.
+I. INTRODUCTION
+A robot deployed outside the lab will be asked to learn
+new tasks on the job, and every new task threatens the ones it
+already knows. For vision-language-action (VLA) policies [3,
+10, 2, 23], this continual learning problem is usually addressed
+with a fixed recipe, such as replay, regularization, or gradient
+projection, and judged by an average success rate. Meanwhile,
+coding agents now run machine-learning experiments and steer
+training runs on their own [7, 19, 1], typically by reading
+training telemetry and rewriting code.
+We handed embodied continual learning to such an agent,
+and it failed in a revealing way (Fig. 1, top). On a π0.5
+policy [23] learning four LIBERO-Spatial tasks [16], an agent
+restricted to parameter-space levers either learns the new task
+and forgets the old ones, or keeps the old ones and never
+learns the new one. Its channel choices retain no more old
+behavior than random ones, and its weight patches lower the
+calibration loss without completing a single new-task episode.
+One patched policy lifts the bowl on the cookie box and carries
+it to the plate, leaving the instructed bowl untouched (Fig. 4).
+The agent looks at the wrong evidence: on a robot, what must
+be preserved is a behavior (approach the right object, grasp,
+lift, carry, place), and a loss averages over all of it.
+We argue that the missing ingredient is embodied prior
+knowledge, and that it can be handed to an agent as code
+(Fig. 1, bottom). PACE keeps the coding agent in the loop
+but changes what it observes (Fig. 2), through three priors
+drawn from how roboticists debug a policy. Manipulation
+unfolds in phases with distinct physical success conditions,
+so a lost skill can be traced to the phase where behavior
+first breaks. A failure explanation must survive an ordered
+arXiv:2612.14682v1  [cs.RO]  9 Dec 2026
+
+
+chain of counterfactual probes, each changing one factor of
+the episode. Closed-loop evaluation is noisy, so every claim
+is verified in pairs on the same initial states. With these tools,
+forgetting becomes something the agent can localize, explain,
+and repair. This paper makes three contributions:
+• Problem formulation. We formalize agentic embodied
+continual learning, with the agent’s observation interface
+as an explicit, testable variable and retention measured
+per initial state (Sec. III).
+• Method. PACE packages three embodied priors as agent
+tools in a Diagnose–Update–Verify loop; phase-indexed
+replay turns a diagnosis into an update (Sec. IV).
+• Evidence. Across more than 30 trained or edited
+π0.5 policies and episode-level case studies, we show
+that telemetry-only levers fail, that forgetting is phase-
+specific, and that target selection can be a spatial habit;
+a diagnosis-guided update learns the new task (46/50)
+while keeping 53 of 68 old episodes that naive fine-tuning
+forgets (Sec. V).
+II. RELATED WORK
+A. Continual Learning for Robot Policies
+Classic remedies regularize important weights [11], replay
+experience [26], or project updates away from past-task sub-
+spaces [27, 24]; LIBERO [16] made lifelong robot learning
+measurable, and skill libraries reduce forgetting on it [30].
+Recent VLA studies find that pretrained policies resist forget-
+ting [17], that sequential reinforcement-learning fine-tuning is
+a strong baseline [6], and that continual objectives help [33].
+After deployment, policies are also post-trained from human
+takeovers [13] or from their own mixed-quality rollouts [25],
+and verdicts on continual updates of driving planners can
+reverse when the evaluation loop or the reference checkpoint
+changes [12]. These works fix the update rule in advance; we
+ask who decides what to protect, and on what evidence.
+B. Coding Agents in the Learning Loop
+Language models write robot programs [14], rewards [21],
+and skill libraries [31], conduct ML experiments [7, 19], and
+adjust update rules inside a single training run [1]. Coding
+agents now also act as robot-learning engineers [20] and turn
+a VLA’s failed rollouts into corrective demonstrations [29].
+In driving, agentic models learn when to reconsider their
+decisions and refine skills from closed-loop failures [8], and
+orchestration systems revise their skills from execution records
+while model weights stay fixed [9]. These agents improve
+the current task from losses, scores, or failures; PACE asks
+what an update destroys on earlier tasks. Phase awareness also
+schedules action chunks at test time [22]; we use phases as a
+diagnostic and training prior.
+C. Diagnosing Robot Policies
+Imitation learners can latch onto nuisance correlates of
+the expert’s action [4], LIBERO-trained VLAs collapse when
+layouts or instructions change [34], and language models
+explain robot failures from summarized experience [18]. Ac-
+tivation patching tests whether a VLA’s actions depend on
+its instruction [32], and sequential tests compare two policies
+from few trials [28]. PACE turns such post-hoc analyses into
+tools that a coding agent calls while it learns.
+III. PROBLEM FORMULATION
+A. Continual Task Stream
+A VLA policy πθ(at:t+H | ot, ℓ) maps an observation ot
+(images and proprioception) and an instruction ℓto an action
+chunk. It learns tasks T1, . . . , TK in sequence; task Tk =
+(ℓk, Sk, Dk) has an instruction, a fixed set Sk of evaluation
+initial states, and demonstrations Dk, and the learner may keep
+a small memory M<k of past frames. A rollout τ(θ, s, ℓ)
+from initial state s yields a binary success y(τ); simulator
+and sampling seeds are fixed per state. We use π0.5 [23]: a
+frozen vision-language backbone conditions an 18-layer flow-
+matching [15] action expert (10 denoising steps, re-planning
+every 5 steps), and θ denotes rank-64 adapters [5] on the
+expert’s Q, O, and FFN projections. Our stream has K=4
+LIBERO-Spatial tasks (indices 1, 3, 4, 6, counted from 1;
+Fig. 2, left). They share one object set and differ in layout and
+in which black bowl is the target, so each new target conflicts
+with the old ones: naive fine-tuning forgets every old episode
+(Table I), unlike the milder forgetting reported for pretrained
+VLAs [17]. The start policy learned T1–T3 in sequence with
+gradient projection (below); |Sk| = 50, |D4| = 39, and M
+holds 200 frames per past task.
+B. Behavioral Acquisition and Retention
+Let θ−be the policy before learning Tk, and let Pk =
+{(j, s) : j < k, s ∈Sj, y(τ(θ−, s, ℓj)) = 1} be the old
+episodes it solves. We score a candidate θ by
+Acq(θ) = ∑︁
+s∈Sk y
+(︁
+τ(θ, s, ℓk)
+)︁
+,
+Ret(θ) = ∑︁
+(j,s)∈Pk y
+(︁
+τ(θ, s, ℓj)
+)︁
+.
+(1)
+Because seeds are fixed per state, comparing θ with a reference
+θ′ yields gains G(θ, θ′) and losses L(θ, θ′) on the same
+episodes, not a difference of totals. Retention is thus defined
+over behaviors that already worked, not an aggregate rate.
+C. Agentic Continual Learning
+A coding agent A produces θk through rounds n
+=
+1, . . . , N, starting from θ0 = θ−. In round n it reads its
+evidence En−1 and emits a program an ∈U = Ud ∪Uu ∪Uv:
+a diagnostic program that runs the current policy under a
+controlled intervention, an update program that trains or edits
+it (protection strengths, replay sampling, auxiliary losses,
+weight patches), or a verification program that accepts or
+rejects a candidate. With θn the policy after round n, the
+environment answers through an observation map O, so that
+En = En−1 ∪O(an, θn). The pair I = (O, U) is the agent’s
+interface, and the problem is
+max
+A
+E
+[︁
+Acq(θN) + λ Ret(θN)
+]︁
+s.t.
+∑︁
+n c(an) ≤B, (2)
+
+
+Fig. 2.
+PACE overview. Left: the four-task stream. Middle: three embodied priors as agent tools, with evidence indexed by phase, condition, and state, in
+a Diagnose–Update–Verify loop. Right: telemetry-only updates forget old tasks or never learn T4; PACE learns T4 and keeps most old successes.
+where θk = θN, λ ≥0 weighs retention, and c(an) charges
+compute and agent calls against a budget B. Agents that
+tune a training run from its statistics [7, 1] use a teleme-
+try interface Itel: O returns losses, gradient and projection
+statistics, and success counts on a few development states,
+and U acts on parameters. Its main lever here is PEGP [24],
+gradient projection [27] for adapters, with a per-group strength
+κg ∈[0, 1] from full projection (0) to plain fine-tuning (1),
+g ∈{Q, O, FFN}. PACE keeps U and B but replaces O by
+an embodied interface Iemb, whose outputs are indexed by
+phase, counterfactual condition, and initial state (Sec. IV). Our
+central question is whether changing O alone, with U and B
+fixed, raises the attainable value of Eq. (2).
+IV. PACE: EMBODIED PRIORS AS AGENT TOOLS
+PACE instantiates the embodied interface Iemb with three
+tool libraries that encode what roboticists do implicitly when
+they debug a policy, and with a Diagnose–Update–Verify
+procedure (Alg. 1) that fixes how the agent may use them.
+The tools need no task-specific code, only object poses and
+the gripper command, with thresholds set once per suite.
+A. Phase Structure
+A rollout τ is mapped to a monotone vector of phase
+events ϕ(τ) ∈{0, 1}4: approach (within 80 steps, the gripper
+comes within 10 cm of the target before it first closes),
+lift (the target rises ≥5 cm for three consecutive samples),
+transport (the target comes within 6 cm of the goal), and place
+(LIBERO’s success check). Counting each event over its own
+denominator summarizes a policy as a funnel; the first failing
+phase m⋆(τ) localizes the lost skill. The same prior uses the
+commanded gripper signal to cut demonstrations into windows
+W m, approach (before the first closure), grasp (around it),
+carry (closed until release), and descent (its final lowering),
+so that an update can address one phase. Our phase-indexed
+replay draws old-task frames x from
+qj(x) = (1 −ρ) Unif(Mj) + ρ Unif(Mj ∩W mj),
+(3)
+where mj is the failing phase that diagnosis reports for old
+task j and ρ = 1
+2; the rule itself is task-agnostic, and the task
+mix and replay budget stay unchanged.
+B. Counterfactual Probes
+A probe c re-runs rollouts from its states Sc with exactly
+one factor changed and reports the paired effect ∆c
+=
+1
+|Sc|
+∑︁
+s∈Sc
+[︁
+ϕ(τc(s)) −ϕ(τ(s))
+]︁
+. Once the failing phase is
+localized against a reference policy, the chain runs four probes
+in order: (1) instruction swap: same scene and noise, an
+instruction naming the other target; (2) layout swap: same
+instruction, the two bowl–support pairs exchanged, separating
+relation following from a location habit; (3) same-state fork:
+an identical simulator state continued with other weights, plus
+a re-plan-only control; and (4) module substitution: attention
+outputs of chosen action-expert layers swapped between two
+conditions to localize a control point. Before each probe,
+the agent states a hypothesis h, a rival h′, and a separating
+observation o⋆.
+C. Paired Verification
+Re-evaluating one checkpoint flips 24 of 150 old-task out-
+comes even with identical seeds; paired verification therefore
+estimates a noise floor δ from repeated evaluations of identical
+weights and fixes the target subsets before a candidate is run.
+A candidate θ′ is accepted only if G(θ′, θ) −L(θ′, θ) > δ and
+G(θ′, θbase) −L(θ′, θbase) > δ on the pre-registered subset,
+that is, it must beat both its parent and a budget-matched
+baseline such as uniform replay, with gains and losses counted
+at the targeted phase event.
+D. Agent Interface
+Tools are documented functions that return compact evi-
+dence cards (counts with denominators, per-state tables, fun-
+nels). A Claude Opus 5.5 agent writes diagnostic queries and
+update proposals, a Codex agent implements updates, and a
+fixed harness checks every call against the allowed menu and
+logs each request, prediction, and decision. Held-out states and
+
+
+Algorithm 1 PACE for task Tk
+Require: θ, Tk, memory M<k, baseline θbase, budget B
+1: δ ←verify.noise floor(θ); E ←phases.funnel(θ, T≤k)
+2: while budget B not exhausted do
+3:
+(h, h′, o⋆) ←A(E)
+{hypothesis, rival, test}
+4:
+if h and h′ are not separated by E then
+5:
+E ←E∪probes.next(o⋆)
+{Diagnose}
+6:
+else
+7:
+θ′ ←train(A.recipe(h, E)), e.g. Eq. (3)
+{Update}
+8:
+E ←E∪verify.report(θ′)
+{gains, losses}
+9:
+if verify.accept(θ′, θ, θbase, δ) then
+10:
+θ ←θ′
+{Verify}
+11: return θ
+TABLE I
+SUCCESSES (/50) AFTER LEARNING T4; OLD SUMS T1–T3 (/150); Ret OF
+EQ. (1) COUNTS THE START POLICY’S 91 OLD SUCCESSES KEPT.
+Learner / update
+T1
+T2
+T3
+T4
+Old Ret
+Start (before T4)
+18
+28
+45
+0
+91
+91
+re-evaluated
+17
+25
+41
+–
+83
+75
+Naive fine-tuning
+0
+0
+0
+43
+0
+0
+Full projection (κ=0)
+25
+21
+20
+3
+66
+48
+Telemetry-only agent, no replay
+Relax Q, κ=0.5
+4
+0
+0
+39
+4
+0
+Relax Q, κ=0.25
+7
+0
+0
+27
+7
+0
+Relax O, κ=0.25
+4
+0
+0
+31
+4
+1
+Agent-chosen channelsa
+22
+27
+30
+0
+79
+62
+Random channelsa
+26
+23
+30
+0
+79
+63
+Agent weight patchb
+19
+26
+40
+0
+85
+77
+Replay baselines
+Uniform replay
+48
+28
+31
+43
+107
+68
+Replay + O/FFN protectionc
+44
+38
+41
+38
+123
+79
+PACE (diagnosis-guided update)
+Phase-indexed replay
+49
+26
+30
+46
+105
+63
+Approach distillationd
+22
+17
+37
+30
+76
+59
+Re-evaluating identical weights flips 24/150 old outcomes. 8,000 steps; a2,000. bOne of
+four patches; ridge edit, same mask as a rule-based edit. cChosen by the telemetry-only
+agent once replay was allowed. dStart policy’s approach distilled under old instructions;
+base: Q at κ=0.5, partial replay.
+layouts never reach the agent. The telemetry-only baseline uses
+the same agents, harness, and budget with Itel.
+V. FINDINGS
+The findings follow the agent’s loop: what telemetry misses
+(Sec. V-A), what the priors reveal (Secs. V-B and V-C), how
+a diagnosis becomes an update (Sec. V-D), and how the priors
+shape the agent’s inquiry (Sec. V-E).
+A. Telemetry Hides What Is Lost
+Telemetry did not show the agent (Fig. 3, left) which
+channels carried the old tasks: the adapter channels it chose
+kept as many old episodes as random ones (79/150 each;
+Ret 62 vs. 63), and restoring the 16 channels it named as
+carrying the trade-off left T3 at 1/50, as did restoring 16
+random ones. Its levers also failed: reading losses and success
+counts on five of the 50 states per task, it tuned protection
+over three rounds, and every setting that learned T4 (27–39/50)
+kept at most 7 of 150 old episodes. Four weight patches
+all lowered the calibration loss (the flow-matching loss on
+the T4 demonstrations they were fit to) by 0.1–1.7% and all
+scored 0/50 on T4. When replay was allowed, the agent chose
+replay with O/FFN protection, which scores highest overall
+(161/200); a layout-swap probe shows that its T4 successes
+rest on a spatial habit (Sec. V-C).
+B. Forgetting Is Phase-Specific
+Module substitution shows that each old task is lost at a
+different phase. When the naive policy (0/50 on every old
+task) receives uniform replay’s attention outputs in action-
+expert layers 12–17 during the approach only, T1 recovers
+29/50 placements, T2 lifts the bowl in 17/50 but places none,
+and T3 reaches the bowl in 31/50 but lifts none. What must
+be protected is thus the approach of one task, the carry of
+another, and the grasp of a third.
+C. Instruction Following Can Be a Spatial Habit
+On T4, the start policy reached the target bowl first in 0
+of 50 episodes and the other bowl first in 37. Yet a linear
+readout of the keys and values its action expert receives
+recovers the target side in 200/200 and 199/200 trials over
+50 new layouts: the information is present, but the behavior
+ignores it. A policy trained on T4 with cross-instruction action
+distillation reaches the instructed bowl first in 100/100 trials,
+but in 0/100 after a layout swap, returning to the familiar side;
+replay with O/FFN protection behaves alike (9/10 →0/10)
+while placing 38/50 on T4. Replacing the attention outputs
+of action-expert layers 12–17 with those computed under the
+other instruction redirects the first approach in 196/200 closed-
+loop trials; outputs from the swapped image under the same
+instruction never do (0/200).
+D. Diagnosis-Guided Replay Recovers Lost Behavior
+From the localizations of Sec. V-B, we derive the phase-
+indexed replay of Eq. (3) at the replay budget of uniform
+replay. On 68 old episodes fixed beforehand (solved by the
+start policy and by uniform replay, forgotten by naive fine-
+tuning), it keeps 53 while placing 46/50 on T4, the highest
+new-task score in Table I. It matches uniform replay in total
+successes (151 vs. 150/200). The phase funnel traces 10 of
+its 15 remaining failures to the final descent, where the bowl
+reaches the plate but is never set down on it. A follow-up
+with added descent samples fixes 4 failures but breaks 5 kept
+episodes and, across all 200 episodes, gains and loses 15 each:
+a trade-off that paired verification exposes and totals conceal.
+E. Priors Structure the Agent’s Inquiry
+Inside the harness, the same Opus agent diagnosed target
+selection on a frozen policy twice, with and without the
+probe chain, under the same tools and budget. With the chain,
+it tested the instruction swap before the layout swap and
+predicted the swap’s outcome for both instructions; without
+it, it went straight to the layout swap and predicted one of
+two. Both sessions reached the correct diagnosis on held-out
+layouts, and the chain sharpened the agent’s predictions.
+
+
+Fig. 3.
+PACE in action. Programs of the telemetry-only agent and of the PACE workflow behind phase-indexed replay (top); decision timelines (bottom).
+Fig. 4.
+Case study. Case 1: with a loss-lowering patch, the policy carries the wrong bowl to the plate; the PACE update succeeds. Case 2: phase-event steps
+on one old-task state. Case 3: after a layout swap, the distilled policy reaches the same locations.
+F. Case Study: Three Episodes up Close
+Fig. 4 shows episodes re-run from archived seeds that
+reproduce their recorded outcomes. In Case 1 (T4, state 0),
+the agent that placed the patch had itself warned that, without
+old-task samples or closed-loop evaluation, retention “cannot
+be judged” (translated). Despite the lower calibration loss
+(0.09146 →0.09137), the patched policy lifts the bowl on
+the cookie box at step 65 and carries it to the plate, just
+as the unpatched start policy does; from the same state,
+the PACE update lifts the instructed bowl at step 62 and
+places it at step 96. Case 2 (T2, state 0) shows phase-specific
+forgetting within one episode: naive fine-tuning closes the
+gripper at step 45 without reaching a bowl, the approach-
+only substitution lifts the bowl at step 76 but never carries
+it to the plate, and the PACE update places it at step 93.
+Case 3 replays the spatial habit of Sec. V-C on one layout:
+under either instruction, the distilled policy first reaches the
+instructed bowl, but once the two bowls trade places with their
+supports, it first reaches the other one, and so does replay with
+O/FFN protection.
+VI. CONCLUSION
+A coding agent that reads only training telemetry cannot
+see which behaviors an update destroys (Sec. V-A); one that
+calls embodied priors as tools can. PACE’s probes localize
+forgetting to phases and expose the spatial habit behind
+apparent instruction following (Secs. V-B and V-C), and a
+replay rule derived from this diagnosis learns the new task
+while recovering most of the forgotten behavior (Sec. V-D).
+The priors also suit a real robot: phase events can read the
+gripper command and a tracked object pose, an instruction or
+layout swap changes only the prompt or the scene, and paired
+verification needs only repeated trials from matched initial
+states. Extending this evidence to physical robots, longer task
+streams, and other agents is the next step toward a standard
+interface through which coding agents keep a deployed policy
+learning without erasing old skills.
+REFERENCES
+[1] Xingjian Bai, Jia-Hao Liang, Jayden Teoh, and Vincent
+Sitzmann. Reactive optimizers. arXiv:2610.33826, 2026.
+[2] Kevin Black, Noah Brown, Danny Driess, et al.
+π0:
+A vision-language-action flow model for general robot
+control. In Robotics: Science and Systems (RSS), 2025.
+
+
+[3] Anthony Brohan, Noah Brown, Justice Carbajal, et al.
+RT-2:
+Vision-language-action
+models
+transfer
+web
+knowledge to robotic control. arXiv:2307.15818, 2023.
+[4] Pim de Haan, Dinesh Jayaraman, and Sergey Levine.
+Causal confusion in imitation learning. In Advances in
+Neural Information Processing Systems (NeurIPS), 2019.
+[5] Edward J. Hu, Yelong Shen, Phillip Wallis, et al. LoRA:
+Low-rank adaptation of large language models.
+In
+International Conference on Learning Representations
+(ICLR), 2022.
+[6] Jiaheng Hu, Jay Shim, Chen Tang, et al. Simple recipe
+works: Vision-language-action models are natural contin-
+ual learners with reinforcement learning. In Reinforce-
+ment Learning Conference (RLC), 2026.
+[7] Qian Huang, Jian Vora, Percy Liang, and Jure Leskovec.
+MLAgentBench: Evaluating language agents on machine
+learning experimentation. arXiv:2310.03302, 2023.
+[8] Qihang Huang, Collister Chua, YuJie Yan, et al. Agent-
+MoT: An agentic mixture-of-transformers for end-to-end
+autonomous driving. arXiv:2611.30389, 2026.
+[9] Qihang Huang, Zhidong Wang, Zirui Li, et al. ROSE-
+Drive: Runtime orchestration and system evolution for
+autonomous driving. arXiv:2611.30438, 2026.
+[10] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti,
+et al. OpenVLA: An open-source vision-language-action
+model. arXiv:2406.09246, 2024.
+[11] James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz,
+et al.
+Overcoming catastrophic forgetting in neural
+networks.
+Proceedings of the National Academy of
+Sciences, 114(13):3521–3526, 2017.
+[12] Zirui Li, Zhiqi Mao, Yangang Ren, et al.
+Con-
+tinualDrive: A deployment-anchored, multi-axis bench-
+mark for continual updates of learned driving planners.
+arXiv:2611.32529, 2026.
+[13] Zirui Li, Yujie Yan, Jingxuan Qian, et al.
+FailPoint-
+X: A policy-matched, failure-anchored benchmark for
+offline
+VLA
+post-training
+from
+human
+takeovers.
+arXiv:2611.33769, 2026.
+[14] Jacky Liang, Wenlong Huang, Fei Xia, et al.
+Code
+as policies: Language model programs for embodied
+control. In IEEE International Conference on Robotics
+and Automation (ICRA), 2023.
+[15] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu,
+Maximilian Nickel, and Matt Le.
+Flow matching for
+generative modeling.
+In International Conference on
+Learning Representations (ICLR), 2023.
+[16] Bo Liu, Yifeng Zhu, Chongkai Gao, et al.
+LIBERO:
+Benchmarking knowledge transfer for lifelong robot
+learning. In Advances in Neural Information Processing
+Systems (NeurIPS), Datasets and Benchmarks Track,
+2023.
+[17] Huihan Liu, Changyeon Kim, Bo Liu, Minghuan Liu, and
+Yuke Zhu. Pretrained vision-language-action models are
+surprisingly resistant to forgetting in continual learning.
+arXiv:2603.03818, 2026.
+[18] Zeyi Liu, Arpit Bahety, and Shuran Song. REFLECT:
+Summarizing robot experiences for failure explanation
+and correction.
+In Conference on Robot Learning
+(CoRL), 2023.
+[19] Chris Lu, Cong Lu, Robert Tjarko Lange, Jakob Fo-
+erster, Jeff Clune, and David Ha.
+The AI scientist:
+Towards fully automated open-ended scientific discovery.
+arXiv:2408.06292, 2024.
+[20] Haitong Ma, Chenxiao Gao, Rushi Qiang, Bo Dai, and
+Na Li. RLE-Bench: A qualifying exam for coding agents
+as robot learning engineers. arXiv:2609.34210, 2026.
+[21] Yecheng Jason Ma, William Liang, Guanzhi Wang, et al.
+Eureka: Human-level reward design via coding large lan-
+guage models. In International Conference on Learning
+Representations (ICLR), 2024.
+[22] Junnan Nie, Jiayi Li, Chenghao Liu, et al. PACE: Phase-
+aware chunk execution for robot policies with action
+chunking. In Advances in Neural Information Processing
+Systems (NeurIPS), 2026.
+[23] Physical Intelligence, Kevin Black, Noah Brown, et al.
+π0.5: a vision-language-action model with open-world
+generalization. arXiv:2504.16054, 2025.
+[24] Jingyang Qiao, Zhizhong Zhang, Xin Tan, et al. Gradient
+projection for continual parameter-efficient tuning. IEEE
+Transactions on Pattern Analysis and Machine Intelli-
+gence, 47(10):9316–9329, 2025. doi: 10.1109/TPAMI.
+2025.3587032.
+[25] Yangang Ren, Yujie Yan, Zirui Li, et al. Learning from
+mixed-quality deployment experience for robot manipu-
+lation. arXiv:2609.29000, 2026.
+[26] David Rolnick, Arun Ahuja, Jonathan Schwarz, Timo-
+thy P. Lillicrap, and Greg Wayne. Experience replay for
+continual learning. In Advances in Neural Information
+Processing Systems (NeurIPS), 2019.
+[27] Gobinda Saha, Isha Garg, and Kaushik Roy. Gradient
+projection memory for continual learning.
+In Interna-
+tional Conference on Learning Representations (ICLR),
+2021.
+[28] David Snyder, Asher James Hancock, Apurva Badithela,
+et al.
+Is your imitation learning policy better than
+mine? Policy comparison with near-optimal stopping. In
+Robotics: Science and Systems (RSS), 2025.
+[29] Gongyue Teng, Yuqing Xie, Yixian Zhang, et al. Agentic-
+Teacher: An agentic data engine for failure-driven VLA
+post-training. arXiv:2611.17394, 2026.
+[30] Weikang Wan, Yifeng Zhu, Rutav Shah, and Yuke Zhu.
+LOTUS: Continual imitation learning for robot manip-
+ulation through unsupervised skill discovery.
+In IEEE
+International Conference on Robotics and Automation
+(ICRA), 2024.
+[31] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, et al. Voyager:
+An open-ended embodied agent with large language
+models. arXiv:2305.16291, 2023.
+[32] Theodor Wulff and Angelo Cangelosi.
+Do vision-
+language-action
+models
+understand
+instructions?
+A
+mechanistic interpretability study on language grounding.
+arXiv:2610.10178, 2026.
+
+
+[33] Qixin Zeng, Shuo Zhang, Hongyin Zhang, et al.
+CRL-VLA: Continual vision-language-action learning.
+arXiv:2602.03445, 2026.
+[34] Xueyang Zhou, Yangming Xu, Guiyao Tie, et al.
+LIBERO-PRO: Towards robust and fair evaluation of
+vision-language-action models beyond memorization.
+arXiv:2510.03827, 2025.

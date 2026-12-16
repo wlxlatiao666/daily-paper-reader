@@ -1,0 +1,3788 @@
+1
+Distributed Natural Policy Gradient Primal–Dual Methods for
+Constrained Multi-Agent Reinforcement Learning
+Chenhua Fan, Xuanyu Cao, Honghao Wei
+Abstract—Multi-agent systems arise in many real-world appli-
+cations, including connected vehicles, robot teams, and wireless
+networks. Distributed reinforcement learning enables agents in
+these systems to learn coordinated policies using local ob-
+servations and communication with their neighbors. In many
+applications, however, agents must also satisfy safety or resource
+constraints defined at the system level. Enforcing such constraints
+is challenging because no agent can evaluate the global cost
+from its local observations alone. Existing natural policy gradient
+primal–dual methods provide convergence guarantees for single-
+agent constrained Markov decision processes, whereas existing
+decentralized learning methods primarily address unconstrained
+objectives or agent-specific constraints. In this paper, we develop
+a distributed natural policy gradient primal–dual method for
+learning decentralized policies under a global cost constraint.
+Each agent updates its policy using the conditional advantages
+of the reward and constraint components affected by its actions
+and coordinates a Lagrange multiplier with its neighbors, without
+exchanging policy parameters or using gradient tracking. We
+further introduce an efficient event-triggered communication
+mechanism to reduce multiplier broadcasts. Under tabular soft-
+max policies, self-local costs, and strict feasibility of a product
+policy, we establish O(M −1/5) bounds for both the average
+squared primal Lagrangian stationarity residual and the con-
+straint violation of the output mixture policy. Here, M counts
+all rollouts under the specified conditional sampling oracle with
+a fixed batch size, excluding the cost of acquiring conditional
+initial states. Experiments on a cognitive-radio network illustrate
+the learning performance and communication savings of the
+proposed approach.
+Index Terms—Multi-agent reinforcement learning, constrained
+Markov decision process, global constraint, natural policy gra-
+dient, distributed optimization, event-triggered communication.
+I. INTRODUCTION
+N
+ETWORKED multi-agent systems arise in many applica-
+tions, including wireless networks, smart grids, and robot
+teams. For example, cognitive-radio and cellular networks
+coordinate transmit power across many transceivers, smart
+grids dispatch distributed energy resources across buses, and
+fleets of robots or sensors operate in a shared workspace.
+In these settings, a team of autonomous agents must act
+cooperatively to optimize a shared objective, even though
+each agent observes only its local state and can communicate
+with a limited number of neighbors [1]–[3]. Reinforcement
+learning (RL) provides a way to learn control policies through
+interaction with the environment without prior knowledge of
+the transition dynamics. Its extension to multi-agent systems
+The authors are with the School of Electrical Engineering and Computer
+Science, Washington State University, Pullman, WA, USA (e-mail: chen-
+hua.fan@wsu.edu, xuanyu.cao@wsu.edu, honghao.wei@wsu.edu,).
+Corresponding author: Chenhua Fan.
+has led to considerable progress in learning decentralized
+policies [1], [4], [5]. In many applications, however, opti-
+mizing the team objective alone is insufficient: the agents
+must also satisfy safety and resource constraints. For example,
+connected and autonomous vehicles must coordinate their
+decisions while controlling collision risks when merging or
+navigating intersections and roundabouts [6]. Robot teams
+must avoid collisions and maintain formation while navigating
+toward shared objectives [7]. In edge-intelligence systems,
+distributed devices jointly allocate communication and com-
+puting resources under latency and energy constraints [8]. Sim-
+ilar coupled decisions arise in integrated terrestrial–satellite
+networks, where user association, caching, and transmission
+power jointly determine latency and energy efficiency [9].
+These requirements can be modeled using constrained Markov
+decision processes (CMDPs) [10], but they are more difficult
+to enforce when the relevant cost information is distributed
+across agents.
+In multi-agent CMDPs with global constraints. Rather than
+imposing an independently enforceable constraint on each
+agent, the system limits an aggregate discounted cost formed
+from the local cost contributions of all agents. Such con-
+straints arise in networked decision-making and distributed
+optimization [11], [12], for example, when the system imposes
+a limit on total risk, energy consumption, congestion, or
+interference. No individual agent can therefore determine from
+its local observations alone whether the joint policy is globally
+feasible. Independent local primal–dual updates are generally
+insufficient: the agents must coordinate a common Lagrange
+multiplier based on their local cost estimates [11], [13].
+A centralized coordinator could collect all local cost mea-
+surements, evaluate the aggregate constraint, and broadcast a
+common multiplier. However, this concentrates the communi-
+cation and computation burden at a single node and makes
+the system dependent on that node, limiting scalability [11],
+[14]. We therefore seek a distributed solution in which agents
+coordinate the global constraint multiplier using local cost
+measurements and communication only with their neighbors.
+Reducing communication, however, may affect the con-
+vergence of the learning algorithm. In our setting, agents
+exchange local multipliers to coordinate their responses to
+the aggregate constraint gap. When transmissions are skipped,
+agents use previously received multipliers, which introduces
+errors into both the multiplier-consensus and policy-update
+recursions. An event-triggered protocol must therefore balance
+communication savings against the effects of stale information
+on learning and constraint satisfaction [15], [16].
+These considerations lead to three coupled technical
+questions. First, how can agents recover the correct global
+arXiv:2612.10422v1  [cs.LG]  7 Dec 2026
+
+
+2
+constraint signal from distributed local cost estimates without
+a central coordinator? Second, can simultaneous local policy
+updates under a decentralized product policy be shown to ap-
+proach primal Lagrangian stationarity while the output policy
+mixture approaches feasibility? Third, can redundant commu-
+nication in the dual-coordination layer be suppressed without
+allowing the resulting stale-information error to dominate the
+learning dynamics?
+The single-agent setting provides an important point of
+reference. The Natural Policy Gradient Primal–Dual (NPG-
+PD) method of Ding et al. [13], [17] establishes O(T −1/2)
+optimality-gap and feasibility guarantees under its policy
+and estimation settings, building on the global-convergence
+theory of natural policy gradient [18]. These guarantees and
+sampling settings differ from the squared stationarity resid-
+ual and conditional-rollout count studied here. In the multi-
+agent direction, a rich line of work studies unconstrained
+networked MARL, using consensus over value functions or
+policy parameters to learn team-average returns [2], [4], [5],
+[19]. Constrained multi-agent RL has also begun to receive
+attention—e.g. decentralized policy-gradient descent-ascent
+for safe MARL [12]. The closest decentralized constrained-
+MARL method is Safe Dec-PG [12], which considers agent-
+specific safety constraints that depend on the joint policy and
+uses synchronous consensus and gradient tracking over local
+copies of the policy parameters. Its formulation assumes glob-
+ally observable states and joint actions, and its analysis guaran-
+tees convergence to a neighborhood of a first-order stationary
+point of a nonconvex–concave minimax problem. It therefore
+does not address the setting where decentralized policies
+depend only on local states, a single constraint aggregates cost
+contributions across the network, and the agents must coordi-
+nate a common dual signal without continuously exchanging
+policy parameters. Meanwhile, existing event-triggered MARL
+and distributed optimization methods reduce communication
+in policy-gradient, action-selection, or generic consensus pro-
+cedures [15], [20]. Our analysis instead controls how stale
+scalar multipliers affect both primal Lagrangian stationarity
+and mixture feasibility under an aggregate discounted-cost
+constraint.
+With coupled rewards, simultaneous local updates operate
+over a generally nonconvex product-policy problem. The joint
+advantage need not equal the sum of the local conditional
+advantages used by the agents. Consequently, a performance-
+difference argument for a single-agent CMDP does not auto-
+matically establish global optimality for decentralized policies.
+We therefore study primal Lagrangian stationarity together
+with feasibility of an episode-level mixture of the learned
+product policies.
+We consider N agents on an undirected communication
+graph with factored dynamics and neighborhood-coupled re-
+wards and costs; the team maximizes the average discounted
+reward subject to a single global cost constraint. We address
+these problems with a distributed NPG-PD architecture that
+combines local natural-policy-gradient updates with neighbor-
+based coordination of the global constraint multiplier. The
+algorithm uses the current sampled cost gap directly in its
+projected multiplier update; it does not require an auxiliary
+gradient tracker.
+The main contributions of this work are summarized as
+follows.
+1) Distributed NPG-PD for networked CMDPs with
+a global constraint. We propose distributed NPG-PD,
+a sample-based NPG-PD method in which each agent
+runs a natural-policy-gradient step using a sampled
+conditional Lagrangian advantage, while local copies
+of the multiplier are coordinated through neighbor-to-
+neighbor mixing and projected updates with local sam-
+pled cost gaps. The analysis explicitly controls multiplier
+disagreement, stale broadcasts, and stochastic advantage
+estimates; it does not assume that the network-average
+multiplier equals the global constraint gap.
+2) Convergence guarantees. Under finite tabular soft-
+max parameterization, self-local costs, a strictly feasible
+product policy, and the specified conditional geometric-
+rollout oracle, we prove an O(T −1/5) rate for both the
+time-averaged expected squared Fisher stationarity resid-
+ual and the constraint violation of the output mixture.
+Strict feasibility controls the time-averaged multiplier,
+while a recentered cost-advantage identity controls La-
+grangian curvature through the current primal residual.
+These estimates establish the rate with a fixed batch size.
+For fixed problem dimensions and discount factor, the
+total conditional-rollout count is M = Θ(T), yielding
+an O(M −1/5) bound for both quantities.
+3) Event-triggered communication with convergence
+guarantees. To reduce the communication burden of
+dual coordination, we add an event-triggered protocol
+in which each agent broadcasts its multiplier when its
+change from the last broadcast exceeds σt = ηλc0(t +
+1)−α. Applied before mixing, this rule preserves the
+same convergence rate for α ≥1/5 under the parameter
+schedules in our theorem. The disagreement and vari-
+ation bounds permit active multiplier projections. The
+cognitive-radio case study examines reward–cost tra-
+jectories and communication use across network sizes,
+topologies, and constraint levels.
+II. RELATED WORK
+a) Constrained MDPs and primal-dual policy optimiza-
+tion: Constrained Markov decision processes provide a prin-
+cipled framework for sequential decision-making under safety
+or resource constraints [10]. Early approaches relied on linear
+programming [21] or actor–critic algorithms for constrained
+MDPs [22]. More recently, policy gradient methods have been
+extended to the constrained setting. Ding et al. [13], [17]
+proposed the NPG-PD method that combines natural policy
+gradient ascent on the primal (policy) variable with projected
+subgradient descent on the dual (Lagrange multiplier) variable.
+Under softmax parameterization, they established dimension-
+free global convergence at rate O(1/
+√
+T) for both the opti-
+mality gap and the constraint violation. Other work studies
+duality and safe exploration in CMDPs [23], [24]. In episodic
+CMDPs, Triple-Q achieves sublinear regret and zero cumula-
+tive constraint violation for sufficiently many episodes [25].
+
+
+3
+Model-free guarantees also cover infinite-horizon average-
+reward CMDPs [26] and online CMDPs with anytime ad-
+versarial constraints [27]. However, these works focus on
+the single-agent setting and do not address the challenges
+arising from decentralized execution and limited inter-agent
+communication.
+b) Multi-agent reinforcement learning over networks:
+A first line of work studies scalability in unconstrained net-
+worked MARL by exploiting locality in the interaction graph.
+Qu et al. [4] consider a networked MDP with static and local
+dependencies and develop a scalable actor–critic method based
+on spatial decay of the local value functions. Lin et al.
+[5]
+extend this localization principle to stochastic and potentially
+nonlocal dependency structures, deriving finite-time actor–
+critic error bounds whose constants depend on the rate at
+which information propagates through the network. Scalable
+and sample-efficient distributed policy gradient algorithms
+have also been developed for networked systems [19]. These
+works do not address how locally observed cost contributions
+should be aggregated, priced, and controlled to enforce a
+network-wide feasibility condition. Lu et al. [12] formulate
+Safe Dec-PG for decentralized policy optimization with pri-
+vate rewards and agent-specific safety constraints. It does
+not provide a global policy-optimality bound or an explicit
+convergence rate for the team-level reward gap and aggregate
+constraint violation.
+III. PROBLEM SETTINGS
+We consider a multi-agent system described by an undi-
+rected communication graph G = (V, E), where V and E
+denote the vertex and edge sets, respectively. The system
+consists of N = |V| agents connected by the edges in E. Each
+agent n ∈[N] = {1, 2, · · · , N} is associated with an infinite-
+horizon, γ-discounted, constrained Markov decision process
+(Sn, An, Pn, rn, cn, dn, γ, ρn), where Sn and An denote its
+state and action spaces, and Pn : Sn × An × Sn →[0, 1]
+denotes its transition kernel. We assume that the reward and
+cost functions take values in [0, 1] and that γ ∈(0, 1) is
+the discount factor. The global state and action are s =
+(s1, . . . , sN) ∈S = QN
+n=1 Sn,
+a = (a1, . . . , aN) ∈A =
+QN
+n=1 An where Sn, An are the corresponding state and action
+spaces of agent n. Agent n interacts over the graph with its
+neighborhood N(n) ⊆[N] including n itself. We assume that
+the transition kernel factorizes,
+P(s′ | s, a) =
+N
+Y
+n=1
+Pn(s′
+n | sn, an),
+i.e., s′
+n depends only on (sn, an). The local reward and
+cost of agent n depends only on its neighborhood, denoted
+as rn
+ sN(n), aN(n)
+
+, cn
+ sN(n), aN(n)
+
+. We define the global
+reward of the multi-agent system as the average on all in-
+dividuals, ⋄(s, a) =
+1
+N
+PN
+n=1 ⋄n(sN(n), aN(n)), ⋄∈{r, c}.
+Agents are controlled by their corresponding local policies
+πn : Sn →An, where πn(an|sn) is the probability of
+selecting action an given current state sn. The joint policy
+π : S →A is decentralized as π(a | s) = QN
+n=1 πn(an | sn).
+In this paper, we inplement the softmax policy parameterized
+by θn : Sn × An →R as
+πθn(an|sn) =
+exp(θn(sn, an))
+P
+a′ exp(θn(sn, a′)),
+and write θ = (θ1, . . . , θN) for the joint policy parameter.
+Local states that cannot be reached under any policy from
+the corresponding marginal of the initial distribution can be
+omitted from the policy tables. Throughout the analysis, Sn
+denotes the retained local state space. Let (s0, a0, s1, a1, · · · )
+denote a trajectory generated under πθ, where superscripts
+index time steps. The value, action-value, and advantage
+functions are defined as
+V πθ
+⋄(s) = Eπθ
+h ∞
+X
+t=0
+γt ⋄(st, at)|s0 = s
+i
+,
+Qπθ
+⋄(s, a) = Eπθ
+h ∞
+X
+t=0
+γt ⋄(st, at)|s0 = s, a0 = a
+i
+,
+Aπθ
+⋄(s, a) = Qπθ
+⋄(s, a) −V πθ
+⋄(s).
+Similarly,
+the
+local
+value
+function
+of
+agent
+n
+is
+V πθ
+⋄,n(sN (n))
+=
+Eπθ
+h P∞
+t=0 γt ⋄(st
+N (n), at
+N (n))|s0
+N (n)
+=
+sN (n)
+i
+,
+by
+substituted
+subscripts
+and
+denote
+Qπθ
+⋄,n(sN (n), aN (n)), Aπθ
+⋄,n(sN (n), aN (n))
+similarly.
+The
+discounted return for the parameterized policy πθ under
+initial distribution ρ : S →R is
+J⋄(πθ) = Eπθ,s0∼ρ
+h ∞
+X
+t=0
+γt ⋄(st, at)
+i
+,
+⋄∈{r, c}.
+We write J⋄,n(πθ) for the discounted return of the correspond-
+ing component ⋄n. The system is subject to a global cost
+limit d ∈[0, (1 −γ)−1]. The objective of the decentralized
+constrained MARL problem is to solve
+max
+θ
+Jr(πθ)
+s.t.
+Jc(πθ) ≤d.
+(1)
+Let θ∗
+denote an optimal solution of the multi-agent
+CMDP (1), with corresponding policy π∗= πθ∗.
+The following two conditions are used for the joint sta-
+tionarity and feasibility results; the primal stationarity bound
+also applies to neighborhood-dependent costs without either
+condition.
+Assumption 1 (Slater’s condition). Given the initial distribu-
+tion ρ, there exists a strictly feasible product policy ˜π and a
+constant ξ > 0 such that Jc(˜π) ≤d −ξ.
+Assumption 1 is the standard strict feasibility condition
+for CMDPs. We denote the strictly feasible policy ˜π in this
+assumption by πf in the analysis. We use this slack to control
+the time-averaged multiplier in the primal–dual analysis.
+Assumption 2. Each component cost satisfies ck(s, a) =
+ck(sk, ak).
+Assumption 2 fits the interference-budget example: each
+transmitter’s contribution to interference at the primary re-
+ceiver depends on its own power, while its throughput depends
+
+
+4
+on neighboring transmissions. Despite the locality in constraint
+information, the global cost constraint continues to couple
+all agents through the average of their discounted component
+costs.
+IV. DISTRIBUTED NPG-PD FRAMEWORK
+The constrained objective in (1) resembles a standard single-
+agent CMDP, but neither a direct application of centralized
+NPG–PD nor independent local primal–dual learning is valid
+in the present setting.
+First, centralized NPG–PD assumes that one learner can
+evaluate the global reward and constraint values and maintain
+a single Lagrange multiplier for the CMDP [13], [17]. Here,
+however, agent i observes only its local state and the reward
+and cost components available in its interaction neighborhood.
+In particular, no individual agent can evaluate the global cost
+gap
+Jc(π) −d = 1
+N
+N
+X
+k=1
+Jc,k(π) −d
+(2)
+from its own observation stream. A direct centralized im-
+plementation would therefore require the repeated collection
+of local cost information and the subsequent broadcast of a
+common dual variable. Such a many-to-one and one-to-many
+coordination pattern conflicts with the intended decentralized
+architecture and introduces the communication and coordina-
+tion bottlenecks.
+Second, the correct policy direction for agent i is not
+determined by the reward and cost component indexed by i
+alone. Because a local action ai can enter every component
+k satisfying i ∈N(k), a change in πi can simultaneously
+affect multiple neighborhood reward and cost terms. Existing
+networked MARL methods exploit locality through consensus,
+localized critics, or distributed policy-gradient updates, but
+they do not directly derive the local block natural gradient
+of a team-level Lagrangian with a single globally coupled
+constraint [2], [4], [14]. Our construction instead keeps each
+policy fully decentralized, communicates only a scalar dual
+variable, and derives the policy block used by agent i directly
+from the global Lagrangian.
+These observations lead to two design principles. First,
+every agent must ascend the global Lagrangian along its own
+policy block using all reward and cost components affected
+by that block. Second, the local multiplier copies must be
+coordinated to be collectively optimized associated with the
+global constraint. The remainder of this section derives the
+corresponding primal and dual recursions.
+A. Lagrangian Formulation and Local Policy Update
+We form the Lagrangian of the constrained problem (1) by
+introducing a dual variable λ ≥0 for the cost constraint:
+L(π, λ) = Jr(π) −λ
+ Jc(π) −d
+
+,
+λ ≥0.
+(3)
+Due to the neighboring, a change in one agent’s policy can
+affect several reward and cost components and therefore its
+update must account for these effects on the team objective. To
+construct the policy direction, define the components affected
+by agent i as
+M(i) = {k : i ∈N(k)},
+mi = |M(i)|.
+Factorized dynamics ensure that components outside M(i)
+contribute no derivative with respect to θi, i.e.,
+∇θiJ⋄,k(πθ) = 0,
+k /∈M(i).
+The dependence of J⋄on θi is confined to the components
+in M(i). Summing their advantages accounts for agent i’s
+contribution to the team objective, including its effects on
+neighboring agents.
+Let
+dπ
+ρ(s) = (1 −γ)
+∞
+X
+h=0
+γh Pr
+ρ,π(sh = s)
+and denote its local marginals by dπ
+ρ,i. The conditional
+affected-neighborhood advantage is
+Aπ
+⋄,i(si, ai) = 1
+N Edπ
+ρ ,π
+
+X
+k∈M(i)
+Aπ
+⋄,k(s, a)
+
+si, ai
+
+.
+(4)
+Conditioning on (si, ai) averages over the other agents’ states
+and actions to obtain a direction indexed by the local policy
+table. The factor 1/N follows from the team-average objective.
+This conditional averaging preserves the local policy-gradient
+identity below.
+Writing ψi = ∇θi log πθi(ai | si), the policy-gradient
+decomposition gives
+∇θiJ⋄(πθ) = BEd
+πθ
+ρ,i,πθi[ψiAπθ
+⋄,i].
+(5)
+where B = (1 −γ)−1. Consequently, with Aπ,λ
+L,i = Aπ
+r,i −
+λAπ
+c,i, the natural-gradient equation has the statewise solution
+family
+Fi(θ)wi = ∇θiL(θ, λ),
+wi = BAπθ,λ
+L,i + bi(si)1.
+(6)
+Here Fi = E[ψiψ⊤
+i ] is the Fisher Information Matrix, which
+is block diagonal because distinct agent’s action scores have
+zero conditional mean. Thus the natural-gradient step can be
+computed directly from the local advantage table. We show
+the proofs for these identities in Appendix B.
+B. Conditional Rollout Estimation
+To compute the local advantage function for each agent,
+we utilize following local Q-functions sampled through online
+rollouts. For a local pair (si, ai), define the conditional action
+value
+Qπ
+⋄,i(si, ai) = 1
+N Edπ
+ρ ,π
+
+X
+k∈M(i)
+Qπ
+⋄,k(s, a)
+
+si, ai
+
+.
+(7)
+The goal is to estimate Qπ
+⋄,i(si, ai), denoted as bQ(t)
+⋄,i(si, ai),
+where t is the current iteration. The sampler draws the remain-
+ing state–action coordinates from this conditional occupancy
+law, then generates a continuation under π(t). The continu-
+ation has an independent geometric length H ∈{1, 2, . . .}
+satisfying Pr(H > h) = γh. An undiscounted sum over this
+
+
+5
+random horizon is an unbiased estimate of the infinite-horizon
+discounted return.
+After we estimated local Q-value for each state-action pair
+bQ(t)
+⋄,i(si, ai), the sampled value functions and advantages are
+calculated as
+bV (t)
+⋄,i (si) =
+X
+ai
+π(t)
+i (ai | si) bQ(t)
+⋄,i(si, ai),
+bA(t)
+⋄,i = bQ(t)
+⋄,i −bV (t)
+⋄,i .
+(8)
+Conditional on the pre-sampling history Ft, these advantages
+are unbiased for (4) by the following lemma.
+Lemma 1. The estimators satisfy
+E[ bA(t)
+L,i | Ft] = Aπ(t)
+r,i −eλ(t)
+i Aπ(t)
+c,i ,
+E[ bJ(t)
+c,i | Ft] = Jc,i(π(t)).
+(9)
+C. Policy and Multiplier Updates
+Neighbor mixing coordinates the local penalties assigned to
+the shared constraint. Let λ(t)
+i
+∈[0, Λ] be agent i’s multiplier
+and λb(t)
+i
+its most recent broadcast after the communication
+decision in iteration t. In synchronous setting, b(t) = (t).
+Agent i forms its Lagrangian multiplier
+eλ(t)
+i
+=
+X
+j
+wijλb(t)
+j
+.
+(10)
+where W ∈RN×N is a mixing matrix with elements wij
+satisfying the following Assumption.
+Assumption 3. Let W ∈RN×N be nonnegative and doubly
+stochastic, i.e., 1⊤W = 1⊤and W1 = 1. Let J :=
+1
+N 11⊤
+and assume the mixing contraction β := ∥W −J∥2 < 1.
+The local sampled Lagrangian advantage and logit update
+are
+bA(t)
+L,i = bA(t)
+r,i −eλ(t)
+i
+bA(t)
+c,i,
+θ(t+1)
+i
+= θ(t)
+i
++ ηπB bA(t)
+L,i.
+(11)
+which is equivalent to
+π(t+1)
+i
+(ai | si) ∝π(t)
+i (ai | si) exp
+ ηπB bA(t)
+L,i(si, ai)
+
+.
+(12)
+For each local state, this update π(t+1)
+i
+(· | si) can be inter-
+preted as
+arg
+max
+p∈∆(Ai)
+n
+p, bA(t)
+L,i(si, ·)
+
+−DKL
+ p∥π(t)
+i (· | si)
+
+ηπB
+o
+.
+(13)
+where DKL denotes the Kullback–Leibler divergence. The first
+term favors actions with larger sampled Lagrangian advan-
+tages, while the KL term limits changes from the current action
+distribution. The learning rate ηπ controls the balance between
+the two terms.
+For the dual update, agent i uses a separate batch of
+geometric-horizon rollouts initialized from ρ to estimate its
+component discounted cost bJ(t)
+c,i under the current policy π(t).
+It then performs the projected update
+bg(t)
+i
+= bJ(t)
+c,i −d,
+λ(t+1)
+i
+= Proj[0,Λ]
+ eλ(t)
+i
++ ηλbg(t)
+i
+
+.
+(14)
+Algorithm 1 Distributed NPG-PD with Multiplier Broadcasts
+Require: T, K, ηπ, ηλ, W, Λ, thresholds {σt}, and the sam-
+pler in Section IV-B.
+1: Initialize all policies uniformly and set λ(0)
+i
+= λb(−1)
+i
+= 0
+for every agent.
+2: for t = 0, . . . , T −1 do
+3:
+All agents perform the following steps in parallel.
+4:
+if synchronous mode or |λ(t)
+i
+−λb(t−1)
+i
+| > σt then
+5:
+Broadcast λ(t)
+i ; set λb(t)
+i
+= λ(t)
+i .
+6:
+else
+7:
+Set λb(t)
+i
+= λb(t−1)
+i
+.
+8:
+end if
+9:
+Form eλ(t)
+i
+by (10).
+10:
+For each retained (si, ai), average K conditional roll-
+outs to obtain bQ(t)
+r,i and bQ(t)
+c,i; form the baselines in (8).
+11:
+Update the local policy by (11).
+12:
+Using independent rollouts of π(t) from ρ, estimate bJ(t)
+c,i
+and update λ(t+1)
+i
+by (14).
+13: end for
+14: Select a common τ ∼Unif{0, . . . , T −1} and output
+π(τ). For the stationarity statement, pair it with ¯λτ =
+N −1 P
+i λ(τ)
+i
+.
+The projection radius Λ is selected as a function of the
+prescribed training horizon T. Section V specifies its growth
+with T and chooses a smaller dual learning rate to control
+changes in the Lagrangian during policy learning.
+A positive sampled cost gap increases the multiplier before
+projection, while mixing propagates the effect of the local
+updates through the network. By Lemma 1, the average
+sampled cost gap is conditionally unbiased for the global
+constraint gap:
+E
+"
+1
+N
+X
+i
+bg(t)
+i
+ Ft
+#
+= Jc(π(t)) −d.
+(15)
+V. CONVERGENCE ANALYSIS
+We analyze the algorithm in three steps. We first bound the
+average squared primal Lagrangian stationarity residual and
+then study the constraint violation of the output policy mixture
+by comparing the iterates with a strictly feasible product
+policy. Finally, we combine the two bounds to establish a
+convergence rate with a fixed batch size.
+A. Primal Lagrangian Stationarity
+Define
+S(θ, λ) =
+X
+i
+Ed
+πθ
+ρ,i,πθi[(Aπθ,λ
+L,i )2].
+(16)
+The following lemma relates S(θ, λ) to the gradient of the
+Lagrangian in the Fisher metric.
+Lemma 2. For every policy πθ,
+∇θL(θ, λ)⊤F(θ)†∇θL(θ, λ) = B2S(θ, λ).
+(17)
+
+
+6
+In particular, S(θ, λ) = 0 if and only if ∇θL(θ, λ) = 0.
+Let ¯λt = N −1 P
+i λ(t)
+i
+denote the network-average mul-
+tiplier at iteration t. In the actual policy update, agent i
+uses eλ(t)
+i
+instead of ¯λt. The resulting difference in the ex-
+pected Lagrangian advantage is −(eλ(t)
+i
+−¯λt)Aπ(t)
+c,i . Even if
+the multipliers agree within an iteration, their common value
+can change between iterations. The policy step at iteration t
+ends at L(π(t+1), ¯λt), whereas the next policy step starts at
+L(π(t+1), ¯λt+1). Since the policy is unchanged between these
+two evaluations, the difference is
+L(π(t+1), ¯λt+1) −L(π(t+1), ¯λt)
+= −(¯λt+1 −¯λt)
+ Jc(π(t+1)) −d
+
+.
+Since |Jc(π(t+1)) −d| ≤B, summing the one-step policy
+gains incurs a correction of at most B P
+t<T |¯λt+1 −¯λt|. We
+thus track the mean squared deviation from ¯λt within a round
+and the total variation of ¯λt across rounds.
+Define
+ST = 1
+T
+T −1
+X
+t=0
+E[S(θ(t), ¯λt)],
+D2
+T = 1
+T
+T −1
+X
+t=0
+E∥eλ(t) −¯λt1∥2
+2,
+VT =
+T −1
+X
+t=0
+E|¯λt+1 −¯λt|.
+(18)
+Here ST measures average primal stationarity, D2
+T measures
+the disagreement between the multipliers used by the agents
+and the current network average, and VT measures the varia-
+tion in the average multiplier across iterations.
+The remaining challenge is to bound the gain from
+the
+stochastic
+primal
+update.
+With
+¯λt
+held
+fixed,
+the
+first-order
+term
+in
+the
+change
+of
+the
+Lagrangian
+is
+∇θL(θ(t), ¯λt)⊤(θ(t+1) −θ(t)). The actual gain also depends
+on the curvature of the Lagrangian along the update direction.
+We control this curvature using the local advantage estimates
+and their moments, together with Lt = 1 + maxi eλ(t)
+i , which
+measures the size of the multipliers used in the primal update.
+Appendix D provides the required curvature bounds.
+The following theorem gives the upper-bound form of
+primal stationarity.
+Theorem 1. Suppose
+(4 max
+i
+|Si| −2)Bηπ(1 + Λ) ≤1 −γ
+2
+.
+(19)
+Under Assumption 1, 2 and 3, for some constant C0,
+ST ≤4(1 + 2Λ)
+ηπBT
++ 2B2D2
+T + 4VT
+ηπBT
++ 4C0ηπ
+B2T
+T −1
+X
+t=0
+EL2
+t + 4C2
+0η2
+π
+B4T
+T −1
+X
+t=0
+EL4
+t.
+(20)
+For j = 2, 4, the multiplier moments satisfy
+1
+T
+T −1
+X
+t=0
+ELj
+t ≤(1 + Λ)j−1(1 + NMT ).
+(21)
+where Lt = 1 + maxi eλ(t)
+i .
+Its proof combines Lagrangian smoothness with unbiased
+advantage estimates and a one-step ascent inequality. Tele-
+scoping the Lagrangian values produces the initial-range term,
+while changing the multiplier between rounds produces VT .
+The last two terms account for the size of the sampled primal
+update.
+B. Constraint Violation
+For the following analysis, we define the constraint violation
+as
+µT ∼1
+T
+X
+t<T
+π(t),
+CT = [Jc(µT ) −d]+.
+(22)
+where [·]+ = max{·, 0}. By the performance-difference iden-
+tity, for ⋄∈{r, c},
+J⋄(π) −J⋄(π(t))
+= B
+X
+i
+Edπ
+ρ,i,πi[Aπ(t)
+⋄,i ] + BT⋄(π; π(t)).
+(23)
+where T⋄(π; π(t)) = Edπ
+ρ ,π[Aπ(t)
+⋄
+] −P
+i Edπ
+ρ,i,πi[Aπ(t)
+⋄,i ] cap-
+tures difference between the expected team advantage and the
+sum of the expected local advantages. For self-local costs,
+Aπ(t)
+c
+= P
+i Aπ(t)
+c,i
+at every state–action pair, so Tc = 0.
+Meanwhile, rewards can depend on neighboring agents and
+we prove that |Tr| ≤Cr = B(1 + N −1 P
+i mi).
+One main challenge for the constraint violation analysis is
+that exact policy-gradient blocks do not imply exact perfor-
+mance comparisons across product policies. Plus, we cannot
+derive constraint guarantees from optimality gap via dual
+theory. We address this difficulty by comparing the iterates
+directly with the strictly feasible policy πf from Assumption 1.
+We compare the policy updates with πf at the mean multiplier
+mt = 1
+N 1⊤eλ(t), and the dual updates with the fixed multiplier
+Λ at the current policy π(t). Adding these comparisons cancels
+their common term L(π(t), mt). After averaging over rounds,
+the budget slack of πf contributes at least ξ
+T
+PT −1
+t=0 Emt ≥0,
+while the output policy contributes Λ(Jc(µT ) −d). Since
+Tc = 0, the transfer error stays bounded by BCr as Λ grows.
+Dividing by Λ and taking the positive part therefore bounds
+CT , with a reward-transfer contribution of at most BCr/Λ.
+Choosing zero as the dual comparator in the same argument
+gives the bound on MT in the following lemma.
+Lemma 3. Use mt, e∆t, and e∆T from Appendix E, and define
+MT := 1
+T
+PT −1
+t=0 Emt. Then
+ξMT ≤B + ΓT .
+(24)
+Moreover,
+CT ≤B + ΓT
+Λ
++
+Λ
+2ηλT .
+(25)
+where ΓT is a iterate-dependent constant.
+
+
+7
+C. Convergence
+Combining the stationarity and feasibility bounds yields the
+main convergence result below. In particular, the result uses
+a fixed number of rollouts per table entry and per component
+cost estimate.
+Theorem 2. Under Assumptions 1, 2, and 3, run Algorithm 1
+with any fixed integer K ≥1 and set σt = 0. Choose
+Λ = Λ0T 1/5,
+ηπ = cπT −2/5,
+ηλ = cλT −3/5,
+α ≥1/5,
+(26)
+where Λ0 ≥max{1, 2B/ξ}, cλ > 0, and c0 ≥0. Define
+St := S(θ(t), ¯λt). Let smax = maxi |Si|, as = 4smax −2,
+and τ0 = (1 −γ)/2. Take a fixed cπ > 0 satisfying
+asBcπ(1 + Λ0) ≤τ0.
+Then, for constants independent of T,
+ST = O(T −1/5),
+CT = O(T −1/5).
+Let Qtab = P
+i |Si||Ai|. The total number of rollouts under
+the specified oracle is M = TK(Qtab +N), and the expected
+number of simulated transitions is BM. For fixed problem
+dimensions, discount factor, and batch size, both ST and CT
+are bounded by O(M −1/5).
+Proof. Appendix G proves the multiplier first-moment bound,
+recentered curvature bound, and stochastic one-step estimate,
+then combines them with the network and feasibility compar-
+isons to prove the stated schedule and sample count.
+The key to obtaining the fixed-batch rate is to control
+the curvature of the Lagrangian without relying only on the
+projection radius. A direct smoothness bound introduces a
+term ηπΛ3 in the stationarity estimate. We instead use the
+comparison with the Slater policy to bound the average mixed
+multiplier by a constant. We then freeze the current cost
+advantage and bound the Lagrangian curvature in terms of
+the current primal residual. Using exponential moments of the
+geometric rollout horizon to control the random update yields
+the sharper estimate
+ST = O
+ Λ
+ηπT + ηπΛ + η2
+πΛ3 + η2
+λ + ηλ
+ηπ
+
+.
+(27)
+Under the schedule in (26), these five terms decay with ex-
+ponents 2/5, 1/5, 1/5, 6/5, 1/5, respectively. The comparison
+with the Slater policy and the dual comparator Λ yields the
+same 1/5 exponent for CT . Thus, both guarantees hold without
+a global optimality assumption.
+VI. EVENT-TRIGGERED MECHANISM
+To reduce the number of multiplier broadcasts, each agent
+reuses its last broadcast value as long as the difference from
+its current multiplier remains within a prescribed tolerance.
+The test is performed before mixing, so the same error bound
+applies to the mixed multiplier used in both the policy and
+dual updates. At iteration t, agent i broadcasts if
+|λ(t)
+i
+−λb(t−1)
+i
+| > σt.
+(28)
+Otherwise, its neighbors retain the previous copy. With e(t) =
+λb(t) −λ(t), we have the following guarantees
+∥e(t)∥∞≤σt,
+∥e(t)∥2 ≤
+√
+Nσt.
+(29)
+Both the policy and the dual update now use
+eλ(t) = Wλb(t) = Wλ(t) + We(t).
+(30)
+Thus a skipped message from j changes agent i’s mixed multi-
+plier by wije(t)
+j
+relative to a fresh message at the same iterate.
+Summing over neighbors gives a multiplier error (We(t))i of
+magnitude at most σt. This error directly changes the cost
+advantage weight in the next policy step. It also changes the
+starting point of the projected dual step. For any ℓ∈[0, Λ],
+expanding the squared distance to ℓ1 and using (29) gives
+∥eλ(t) −ℓ1∥2
+2 ≤∥λ(t) −ℓ1∥2
+2 + 2NΛσt + Nσ2
+t .
+The additional terms add up over rounds. After the normaliza-
+tion in the dual comparison, their total contribution is bounded
+by
+ET =
+Λ
+ηλT
+X
+t<T
+σt +
+1
+2ηλT
+X
+t<T
+σ2
+t .
+(31)
+We choose the step-size-scaled threshold
+σt = ηλc0(t + 1)−α,
+c0 ≥0,
+α > 0.
+(32)
+The decay in t progressively tightens the tolerance as training
+proceeds. Setting c0 = 0 exactly retrieves the synchronous
+iterates. The factor ηλ keeps the stale-communication pertur-
+bation on the scale of a dual innovation, as quantified by (35).
+Theorem 3. Use the model, initialization, batch size, and
+horizon-dependent parameters of Theorem 2, and
+σt = c0ηλ(t + 1)−α,
+α ≥1/5,
+(33)
+then
+max{ST , CT } ≤C
+
+T −1/5 + ET
+Λ
+
+.
+(34)
+Consequently, ST = O(T −1/5) and CT = O(T −1/5).
+To characterize the effect of event-triggered communication
+on the multiplier updates, define
+∆t =
+
+E∥(I −J)λ(t)∥2
+2
+1/2
+,
+uK = 1 + 1 + γ
+K
+.
+Here, ∆t measures the disagreement among the local mul-
+tipliers. The projection and mixing estimates in Appendix E
+imply
+∆t+1 ≤β∆t + β
+√
+Nσt + ηλ
+√
+NB√uK.
+(35)
+Thus disagreement is driven by local stochastic innovations
+and stale communication, both filtered through the mixing
+contraction. By (32) and summation from t = 0 with zero
+initialization,
+∆t ≤ηλ
+√
+N(B√uK + βc0)
+1 −β
+.
+(36)
+This bound depends on the network size and connectivity
+through N and β. In particular, the additional error due to
+skipped broadcasts is of the same order in ηλ as the error
+in the synchronous method, so the event-triggered mechanism
+preserves the order of the disagreement bound.
+
+
+8
+VII. EXPERIMENTS
+We evaluate distributed NPG-PD with event-triggered com-
+munication on a wireless resource management problem based
+on a cognitive-radio network with energy harvesting. Unless
+otherwise specified, experiments are repeated over 3 random
+seeds. We report the mean and use shaded regions to indicate
+±1 standard deviation. Motivated by the theoretical assump-
+tion that rewards and costs lie in [0, 1], we normalize each raw
+reward and cost by its empirical maximum (Rmax and Cmax,
+respectively), estimated from random rollouts before training.
+This normalization also helps balance the scales of the primal
+and dual updates.
+A. Environment Description
+We consider a network of N secondary user transmitter-
+receiver pairs deployed in a two-dimensional area [−1, 1]2
+according to a random geometric graph model. Agent n is
+located at position ℓn, and two agents are connected by an
+edge in E if their Euclidean distance is at most a connectivity
+radius R > 0. A primary user is located at a fixed position ℓu.
+a) State and action: Each agent n maintains a discrete
+energy buffer en ∈{0, 1, . . . , Emax} representing its available
+battery level. The local state is sn = en, and the action an ∈
+{0, 1, . . . , Pmax} is the discrete transmit power level chosen
+by agent n, subject to the constraint an ≤en (i.e., an agent
+cannot transmit more power than its current battery level).
+b) Transition dynamics: After transmitting at power level
+an, agent n’s energy is updated as
+et+1
+n
+= clip
+ et
+n −κ at
+n + ht
+n, 0, Emax
+
+,
+where κ is the energy consumption rate and ht
+n is the stochas-
+tic energy harvest: ht
+n = hsize with probability ph and ht
+n = 0
+otherwise. The transition factorizes across agents since each
+agent’s next state depends only on its own state and action.
+c) Reward function:
+Agent n’s reward captures the
+signal-to-interference-plus-noise ratio (SINR) at its receiver,
+minus a linear power cost:
+rn = u log
+
+1+
+D an
+P
+k∈N (n), k̸=n ak gkn + σ2
+noise
+
+−l an, (37)
+where gkn = η/∥ℓk −ℓn∥2 is the path-loss-based interference
+gain from agent k to agent n, D is a direct-link gain factor, u >
+0 is the utility coefficient, l > 0 is the power cost coefficient,
+and σ2
+noise is the noise power. The reward depends on the
+neighborhood N(n) through the interference term.
+d) Cost function and constraint: The cost of agent n
+quantifies the interference it causes to the primary user:
+cn = an · gn,u,
+(38)
+where gn,u = β0∥ℓn −ℓu∥−αpl is the path-loss gain from
+agent n to the priamry user, with β0 the reference gain and
+αpl the path-loss exponent. The global constraint requires
+the average discounted cost to remain below a threshold d:
+Jc(πθ) = 1
+N
+PN
+n=1 Jc,n(πθ) ≤d.
+e) Mixing Matrix Construction: We construct the doubly
+stochastic mixing matrix W using the Metropolis-Hastings
+rule [28]:
+wij =
+
+
+
+
+
+1
+1+max(deg(i),deg(j)),
+if (i, j) ∈E, i̸ = j,
+1 −P
+k̸=i wik,
+if i = j,
+0,
+otherwise,
+(39)
+where deg(i) = |N(i)| −1 is the degree of agent i. This
+construction ensures W is doubly stochastic (1⊤W = 1⊤,
+W1 = 1) and that the spectral gap 1 −σ (where σ = ∥W −
+1
+N 11⊤∥2 < 1) controls the consensus contraction rate.
+f) Default parameters: Unless otherwise stated, we use
+N = 9 agents, connectivity radius R = 0.8, Pmax = 5,
+Emax = 10, κ = 1, harvest probability ph = 0.8, harvest
+size hsize = 5, D = N, u = 1.0, l = 0.1, σ2
+noise = 0.01,
+η = 0.1 (path-loss decay), β0 = 0.1, αpl = 2.0, primar
+location ℓu = (0, 0), discount factor γ = 0.9, K = 5 rollouts
+per state.
+B. Scalability with Agent Count
+We compare networks of N ∈{9, 16, 25, 40} radios at
+connectivity radius R = 0.8 and direct-link gain D = N.
+These runs use an earlier primal–dual implementation with
+cost-gap tracking and parameter averaging. The policies are
+tabular for N = 9, 16 and use neural networks for N = 25, 40.
+16
+20
+24
+28
+32
+Reward
+9 radios
+12.8
+13.6
+14.4
+15.2
+16 radios
+12.0
+13.5
+15.0
+16.5
+25 radios
+10
+11
+12
+13
+40 radios
+0
+2500
+5000
+4
+6
+8
+10
+Cost
+0
+2500
+5000
+6
+12
+18
+24
+30
+0
+2500
+5000
+0
+15
+30
+45
+0
+2500
+5000
+15
+30
+45
+Step
+Cost budget
+Fig. 1.
+Discounted reward (top) and cost (bottom) per radio for N =
+9, 16, 25, 40 from left to right. Each panel has its own vertical scale. Dashed
+lines mark the cost budget d = 5.
+Figure 1 shows the reward (top row) and cost (bottom
+row) trajectories for each N. First, the reward decreases with
+N because more secondary users contribute to the aggregate
+network throughput as mutual interference intensifies. Second,
+the cost constraint becomes progressively harder to satisfy for
+larger N: with more transmitters generating interference to the
+PU, the initial cost overshoot is more pronounced and the dual
+variables require more iterations to steer the cost below d.
+Despite the increased difficulty, the algorithm successfully
+converges for all tested values of N, confirming the scalability
+of the distributed NPG-PD approach. The consistent conver-
+gence behavior across network sizes is a direct consequence
+of the per-agent update structure and the consensus-based dual
+mechanism, which inherently distribute the computational and
+communication load.
+
+
+9
+C. Effect of Graph Topology
+We
+evaluate
+the
+algorithm
+under
+four
+representative
+graph topologies with N
+= 9 agents: (i) a 3 × 3 grid
+graph (Ggrid), (ii) a ring graph (Gring), (iii) a random geomet-
+ric graph (Grandom), and (iv) a fully connected graph (Gfull).
+27.0
+28.5
+30.0
+31.5
+33.0
+Reward
+Grid
+33.0
+34.5
+36.0
+37.5
+39.0
+Ring
+28
+30
+32
+34
+Random
+23
+24
+25
+26
+27
+Fully connected
+0
+1000
+2000
+1.0
+1.2
+1.4
+Cost
+0
+1000
+2000
+0
+1000
+2000
+0
+1000
+2000
+Step
+Cost budget
+Fig. 2. Effect of graph topology on reward (top) and cost (bottom) conver-
+gence for N = 9 agents. From left to right: grid, ring, random geometric,
+and fully connected graphs. The cost threshold d is set to be 1.2. The ring
+topology achieves the highest reward due to reduced mutual interference.
+The ring graph, which has the smallest spectral gap and
+thus the slowest mixing, achieves the highest reward among
+all topologies. Each agent has at most two neighbors, resulting
+in significantly less mutual interference than in denser graphs.
+The reduced interference leads to higher per-agent SINR
+values and, consequently, higher rewards. The fully connected
+graph, conversely, achieves the lowest reward because every
+agent interferes with every other agent, creating the most
+adverse SINR conditions. In terms of cost convergence, all four
+topologies successfully drive the discounted cost below the
+constraint threshold d. The fully connected and grid topologies
+exhibit slightly faster cost convergence, which is consistent
+with their larger spectral gaps enabling faster dual consensus.
+These results suggest that the method can accommodate dif-
+ferent network topologies. They also illustrate how the graph
+affects both the achievable reward through interference and
+the speed of dual coordination through its spectral gap.
+D. Sensitivity to Constraint Threshold
+We examine the algorithm’s behavior under varying con-
+straint thresholds d ∈{0.10, 0.15, 0.20, 0.25} using a smaller
+network configuration.
+0
+1,000
+2,000
+3,000
+4,000
+5,000
+Step
+2.4
+3.0
+3.6
+4.2
+4.8
+Reward
+0
+1,000
+2,000
+3,000
+4,000
+5,000
+Step
+0.10
+0.15
+0.20
+0.25
+0.30
+Cost
+d = 0.10
+d = 0.15
+d = 0.20
+d = 0.25
+Fig. 3. Discounted reward (left) and cost (right) of the episode-level policy
+mixture under four extremely tight interference budgets. Each dashed line
+marks the budget for the cost curve of the same color. Higher constraint
+threshold derives better performance.
+Figure 3 shows the reward (left) and cost (right) trajectories.
+As expected, a tighter constraint (smaller d) limits the ag-
+gregate transmit power budget, forcing agents to adopt more
+conservative transmission strategies that yield lower reward.
+The monotonic relationship between d and the achieved reward
+validates the practical utility of the constraint parameter as a
+single tuning knob for operators to navigate the throughput-
+interference trade-off.
+The common initial policy exceeded every interference
+budget in Fig. 3. Under the tightest budget, reward initially
+falls as the radios reduce interference and cost falls steeply
+early in training. Once it crosses below its budget, it stays
+there even as reward continued to improve and the cost rise
+modestly from its minimum. At every budget d, all output
+policies remain feasible.
+E. Synchronous vs. Event-Triggered Communication
+We isolate the effect of the event-triggered protocol by
+comparing the synchronous (Sync) and event-triggered (ET)
+variants on the N = 9 network and a cost limit d = 5.0.
+Figure 4 plots the discounted reward (top) and the cost
+(bottom) against the cumulative number of dual broadcasts
+on a logarithmic axis.
+18
+24
+30
+Discounted
+mixture reward
+c0 =0.05
+c0 =1
+c0 =2
+c0 =5
+101
+102
+103
+104
+3
+6
+9
+12
+Discounted
+mixture cost
+101
+102
+103
+104
+101
+102
+103
+104
+101
+102
+103
+104
+Cumulative λ broadcasts (log scale)
+Sync
+ET, α=0.2
+ET, α=0.5
+ET, α=1
+Budget d=5
+Fig. 4.
+Discounted reward (top) and cost (bottom) versus cumulative mul-
+tiplier broadcasts on a logarithmic scale. Columns increase c0 from 0.05
+to 1, 2, and 5. Each panel compares three decay exponents with the same
+synchronous baseline. Dotted horizontal lines mark the cost budget d = 5.
+Figure 4 compares three decay exponents α ∈{0.2, 0.5, 1}
+at four threshold coefficients c0 ∈{0.05, 1, 2, 5}. Each con-
+figuration uses the same three paired seeds and runs for 5000
+training rounds. The initial tolerance increases from left to
+right with c0. Within each column, a larger α makes this
+tolerance decay faster.
+At c0 = 0.05, the three ET curves nearly overlap. At the
+default decay rate (α = 0.5), almost all skipped broadcasts
+occur when the local multiplier and the value its neighbors
+store are both zero. ET uses fewer broadcasts than Sync and
+achieves similar final rewards and costs. Under a common
+limit of half the broadcasts in a full Sync run, ET completes
+more training rounds and earns a higher reward in every seed
+pair. Both methods satisfy the cost constraint at their last
+checkpoints within this limit.
+At c0 = 1 and 2, the decay rate has a clearer effect on
+communication. With α = 0.2, the tolerance stays high for
+longer, so neighbors reuse earlier multiplier values across more
+
+
+10
+updates. ET then achieves a final mean reward close to that of
+Sync with substantially fewer broadcasts. Every final policy
+mixture in these two columns satisfies the cost constraint.
+At c0 = 5, the same slow decay yields the fewest broadcasts,
+but final reward falls and varies more across seeds. The mean
+final cost remains below the interference budget.
+Therefore, ET converges to essentially the same perfor-
+mance as Sync with comparable final reward and feasible cost,
+which justifies that the reduction in communication does not
+sacrifice constraint satisfaction.
+F. Summary of Experimental Findings
+Our experimental evaluation leads to the following conclu-
+sions.
+• Scalability. Across the four network sizes, final mean
+reward per radio decreased as N increased. Final mean
+cost met the budget for N = 9, 16 and exceeded it for
+N = 25, 40.
+• Topology robustness. Performance is consistent across
+grid, ring, random geometric, and fully connected
+graph topologies. The interplay between communication
+structure and interference structure produces topology-
+dependent reward levels, but the primal-dual mechanism
+enforces the cost constraint reliably in all cases.
+• Constraint
+adaptivity. The algorithm automatically
+adapts to different constraint thresholds d without re-
+quiring re-tuning of hyperparameters, making it practical
+for real-world deployments where interference limits may
+vary.
+• Communication efficiency. When performance is mea-
+sured against the number of broadcasts, the event-
+triggered
+variant
+significantly
+outperforms
+the
+syn-
+chronous baseline, achieving higher reward and lower
+cost at the same communication budget. This advantage
+stems from the ET mechanism’s ability to concentrate
+broadcasts on iterations where dual variables undergo
+meaningful changes.
+VIII. CONCLUSION
+We have developed a distributed NPG-PD method for local
+policy learning under an aggregate discounted-cost budget.
+Conditional affected-component advantages account for the
+influence of an agent’s actions on the team, while projected
+local-cost innovations coordinate a shared constraint price
+through scalar neighbor exchanges. A step-size-scaled event
+trigger permits stale prices without introducing a gradient
+tracker. The analysis combines stochastic policy estimates, net-
+work disagreement, price variation, and active dual projection.
+With self-local costs and strict feasibility, the improved fixed-
+batch analysis yields O(M −1/5) for squared primal stationar-
+ity and output-mixture constraint violation even when reward
+comparison retains a bounded transfer error. Here M counts
+conditional rollouts, excluding acquisition of conditional initial
+states. Extending the analysis to conditional samples obtained
+from online experience, richer transition coupling, and adap-
+tive trigger schedules remains an important direction.
+REFERENCES
+[1] K. Zhang, Z. Yang, and T. Bas¸ar, “Multi-agent reinforcement learning:
+A selective overview of theories and algorithms,” in Handbook of
+Reinforcement Learning and Control.
+Springer, 2021, pp. 321–384.
+[2] K. Zhang, Z. Yang, H. Liu, T. Zhang, and T. Bas¸ar, “Fully decentralized
+multi-agent reinforcement learning with networked agents,” in Proceed-
+ings of the 35th International Conference on Machine Learning (ICML),
+2018, pp. 5872–5881.
+[3] L. Bus¸oniu, R. Babuˇska, and B. De Schutter, “A comprehensive survey
+of multiagent reinforcement learning,” IEEE Transactions on Systems,
+Man, and Cybernetics, Part C (Applications and Reviews), vol. 38, no. 2,
+pp. 156–172, 2008.
+[4] G. Qu, A. Wierman, and N. Li, “Scalable reinforcement learning of
+localized policies for multi-agent networked systems,” in Proceedings
+of the 2nd Conference on Learning for Dynamics and Control (L4DC),
+2020, pp. 256–266.
+[5] Y. Lin, G. Qu, L. Huang, and A. Wierman, “Multi-agent reinforcement
+learning in stochastic networked systems,” in Advances in Neural
+Information Processing Systems (NeurIPS), 2021.
+[6] Z. Zheng and S. Gu, “Safe multi-agent reinforcement learning
+with bilevel optimization in autonomous driving,” arXiv preprint
+arXiv:2405.18209, 2024.
+[7] M. Dawood, S. Pan, N. Dengler, S. Zhou, A. P. Schoellig, and M. Ben-
+newitz, “Safe multi-agent reinforcement learning for behavior-based
+cooperative navigation,” arXiv preprint arXiv:2312.12861, 2024.
+[8] F. D. Tilahun, A. T. Abebe, and C. G. Kang, “Multi-agent reinforce-
+ment learning for distributed resource allocation in cell-free massive
+mimo-enabled mobile edge computing network,” IEEE Transactions on
+Vehicular Technology, 2023.
+[9] A. Nauman, H. M. Alshahrani, N. Nemri, K. M. Othman, N. O.
+Aljehane, M. Maashi, A. K. Dutta, M. Assiri, and W. U. Khan,
+“Dynamic resource management in integrated noma terrestrial-satellite
+networks using multi-agent reinforcement learning,” arXiv preprint
+arXiv:2310.11814, 2023.
+[10] E. Altman, Constrained Markov Decision Processes.
+Chapman and
+Hall/CRC, 1999.
+[11] T.-H. Chang, A. Nedi´c, and A. Scaglione, “Distributed constrained op-
+timization by consensus-based primal-dual perturbation method,” IEEE
+Transactions on Automatic Control, vol. 59, no. 6, pp. 1524–1538, 2014.
+[12] S. Lu, K. Zhang, T. Chen, T. Bas¸ar, and L. Horesh, “Decentralized policy
+gradient descent ascent for safe multi-agent reinforcement learning,” in
+Proceedings of the AAAI Conference on Artificial Intelligence, vol. 35,
+no. 10, 2021, pp. 8767–8775.
+[13] D. Ding, K. Zhang, J. Duan, T. Bas¸ar, and M. R. Jovanovi´c, “Con-
+vergence and sample complexity of natural policy gradient primal-dual
+methods for constrained MDPs,” Journal of Machine Learning Research,
+vol. 26, no. 256, pp. 1–76, 2025.
+[14] T. Chen, K. Zhang, G. B. Giannakis, and T. Bas¸ar, “Communication-
+efficient policy gradient methods for distributed reinforcement learning,”
+IEEE Transactions on Control of Network Systems, vol. 9, no. 2, pp.
+917–929, 2022.
+[15] C. Nowzari, E. Garcia, and J. Cort´es, “Event-triggered communication
+and control of networked systems for multi-agent consensus,” Automat-
+ica, vol. 105, pp. 1–27, 2019.
+[16] P. Xu, C. Nowzari, and Z. Tian, “A class of distributed event-triggered
+average consensus algorithms for multi-agent systems,” arXiv preprint
+arXiv:1906.02649, 2019.
+[17] D. Ding, K. Zhang, T. Bas¸ar, and M. R. Jovanovi´c, “Natural policy
+gradient primal-dual method for constrained markov decision processes,”
+in Advances in Neural Information Processing Systems (NeurIPS), 2020.
+[18] A. Agarwal, S. M. Kakade, J. D. Lee, and G. Mahajan, “On the theory
+of policy gradient methods: Optimality, approximation, and distribution
+shift,” Journal of Machine Learning Research, vol. 22, no. 98, pp. 1–76,
+2021.
+[19] X. Liu, H. Wei, and L. Ying, “Scalable and sample efficient distributed
+policy gradient algorithms in multi-agent networked systems,” arXiv
+preprint arXiv:2212.06357, 2022.
+[20] G. Hu, Y. Zhu, D. Zhao, M. Zhao, and J. Hao, “Event-triggered
+communication network with limited-bandwidth constraint for multi-
+agent reinforcement learning,” IEEE Transactions on Neural Networks
+and Learning Systems, vol. 34, no. 8, pp. 3966–3978, 2023.
+[21] D. P. de Farias and B. Van Roy, “The linear programming approach
+to approximate dynamic programming,” Operations Research, vol. 51,
+no. 6, pp. 850–865, 2003.
+[22] V. S. Borkar, “An actor-critic algorithm for constrained markov decision
+processes,” Systems & Control Letters, vol. 54, no. 3, pp. 207–213, 2005.
+
+
+11
+[23] S. Paternain, L. F. O. Chamon, M. Calvo-Fullana, and A. Ribeiro,
+“Constrained reinforcement learning has zero duality gap,” in Advances
+in Neural Information Processing Systems (NeurIPS), 2019.
+[24] T. Liu, R. Zhou, D. Kalathil, P. R. Kumar, and C. Tian, “Learning
+policies with zero or bounded constraint violation for constrained
+mdps,” Advances in Neural Information Processing Systems, vol. 34,
+pp. 17 183–17 193, 2021.
+[25] H. Wei, X. Liu, and L. Ying, “Triple-Q: a model-free algorithm
+for constrained reinforcement learning with sublinear regret and zero
+constraint violation,” in Int. Conf. Artificial Intelligence and Statistics
+(AISTATS), 2022.
+[26] ——, “A provably-efficient model-free algorithm for infinite-horizon
+average-reward constrained markov decision processes,” in AAAI Conf.
+Artificial Intelligence, Feb. 2022.
+[27] J. Zhu, K. Yu, D. Lee, X. Liu, and H. Wei, “An optimistic algorithm
+for online cmdps with anytime adversarial constraints,” in Int. Conf.
+Machine Learning (ICML), ser. ICML’25.
+JMLR.org, 2025.
+[28] L. Xiao and S. Boyd, “Fast linear iterations for distributed averaging,”
+Systems & Control Letters, vol. 53, no. 1, pp. 65–78, 2004.
+APPENDIX A
+NOTATION AND AUXILIARY IDENTITIES
+Throughout the appendix, the state and action spaces are
+finite, 0 ≤rk, ck ≤1, and d ∈[0, B], where B := (1 −γ)−1.
+The transition kernel and the policy factorize as in the problem
+setting. Write
+dπ
+ρ(s) := (1 −γ)
+∞
+X
+h=0
+γh Pr
+ρ,π(sh = s),
+L(π, λ) := Jr(π) −λ
+ Jc(π) −d
+
+.
+The marginals of ρ and dπ
+ρ are denoted by ρi and dπ
+ρ,i. Neither
+distribution is assumed to factorize. We identify L(θ, λ) with
+L(πθ, λ).
+Let Πdec be the product of the local policy simplices, includ-
+ing their boundaries. The algorithmic iterates have finite logits
+almost surely because the initial logits are finite and every
+sampled geometric horizon is finite almost surely. Therefore,
+every finite iterate assigns positive probability to every action.
+For each subscript k, J⋄,k, V⋄,k, Q⋄,k, and A⋄,k denote the
+corresponding component of agent k. For ⋄∈{r, c}, define
+M(i) := {k : i ∈N(k)},
+mi := |M(i)|,
+Aπ
+⋄,i(si, ai) := 1
+N Edπ
+ρ ,π
+
+X
+k∈M(i)
+Aπ
+⋄,k(s, a)
+
+si, ai
+
+,
+Aπ,λ
+L,i := Aπ
+r,i −λAπ
+c,i.
+The conditional advantages A⋄,i are distinct from the compo-
+nent advantages A⋄,i.
+Assumption 4 (Slater’s condition). Given the initial distribu-
+tion ρ, there exists a strictly feasible product policy ˜π and a
+constant ξ > 0 such that Jc(˜π) ≤d −ξ.
+Assumption 5. Each component cost satisfies ck(s, a) =
+ck(sk, ak).
+Assumption 6. Let W ∈RN×N be nonnegative and doubly
+stochastic, i.e., 1⊤W = 1⊤and W1 = 1. Let J :=
+1
+N 11⊤
+and assume the mixing contraction β := ∥W −J∥2 < 1.
+The network estimates below use a nonnegative doubly
+stochastic matrix W satisfying Assumption 6. The projection
+radius Λ is dependent on the prescribed horizon T.
+Based on the algorithm, we have the notation below
+eλ(t) = Wλb(t),
+θ(t+1)
+i
+= θ(t)
+i
++ ηπB bA(t)
+L,i,
+λ(t+1)
+i
+= Proj[0,Λ]
+
+eλ(t)
+i
++ ηλbg(t)
+i
+
+,
+bg(t)
+i
+:= bJ(t)
+c,i −d.
+(40)
+Lemma 4. For every policy π,
+dπ
+ρ,i(si) ≥(1 −γ)ρi(si).
+For every finite-softmax policy and every retained state si ∈
+Si, dπ
+ρ,i(si) > 0.
+Proof. For every π ∈Πdec,
+dπ
+ρ,i(si)
+(a)
+≥(1 −γ) Pr
+ρ,π(s0
+i = si) = (1 −γ)ρi(si),
+where (a) retains the h = 0 term.
+Fix a retained state si ∈Si. By reachability, there is a
+local path (x0
+i , u0
+i , . . . , um−1
+i
+, xm
+i ) of length m ≥0 such that
+xm
+i
+= si, ρi(x0
+i ) > 0, and Pi(xh+1
+i
+| xh
+i , uh
+i ) > 0 for all
+0 ≤h < m. For any finite θ,
+dπθ
+ρ,i(si)
+(c)
+≥(1 −γ)γm Pr
+ρ,πθ(sm
+i = si)
+(d)
+≥(1 −γ)γmρi(x0
+i )
+×
+m−1
+Y
+h=0
+πθi(uh
+i | xh
+i )Pi(xh+1
+i
+| xh
+i , uh
+i )
+(e)
+> 0.
+Here (c) retains the h = m term, (d) retains the probability
+of the chosen local path, and (e) uses 0 < γ < 1, feasibility
+of the path, and positivity of every action probability under
+πθi.
+Finally, any state visited with positive probability by a
+comparator π ∈Πdec is reachable from the support of ρi and
+hence belongs to Si.
+Lemma 5. For ⋄∈{r, c},
+J⋄(π) = 1
+N
+X
+k
+J⋄,k(π),
+V π
+⋄(s) = 1
+N
+X
+k
+V π
+⋄,k(s),
+Qπ
+⋄(s, a) = 1
+N
+X
+k
+Qπ
+⋄,k(s, a),
+Aπ
+⋄(s, a) = 1
+N
+X
+k
+Aπ
+⋄,k(s, a).
+For the Lagrangian signal, Aπ,λ
+L
+= Aπ
+r −λAπ
+c .
+Proof. By the definition of the global signal and linearity of
+expectation, Qπ
+⋄(s, a) is
+Eπ
+
+X
+h≥0
+γh 1
+N
+X
+k
+⋄k(sh
+N (k), ah
+N (k))
+
+s0 = s, a0 = a
+
+
+= 1
+N
+X
+k
+Qπ
+⋄,k(s, a).
+
+
+12
+Averaging over a ∼π(· | s) gives the decomposition of
+V π
+⋄(s), and then averaging over s ∼ρ gives that of J⋄(π). The
+advantage identity follows from Aπ
+⋄(s, a) = Qπ
+⋄(s, a)−V π
+⋄(s).
+Finally, the constant λd contributes zero advantage, so Aπ,λ
+L
+=
+Aπ
+r −λAπ
+c .
+Lemma 6. For every finite-softmax product policy,
+X
+ai
+πi(ai | si)Aπ
+⋄,i(si, ai) = 0,
+⋄∈{r, c, L}.
+Proof. Fix ⋄∈{r, c}. For each component k,
+Edπ
+ρ ,π
+
+Aπ
+⋄,k(s, a) | s
+
+=
+X
+a
+π(a | s)Qπ
+⋄,k(s, a) −V π
+⋄,k(s) = 0.
+Since ai is sampled by πi(· | si), the definition of Aπ
+⋄,i and
+the tower property give
+X
+ai
+πi(ai | si)Aπ
+⋄,i(si, ai)
+= 1
+N
+X
+k∈M(i)
+Edπ
+ρ ,π
+
+Aπ
+⋄,k(s, a) | si
+
+= 0,
+where the last equality follows by conditioning first on s. For
+fixed λ, the same identity follows from Aπ,λ
+L,i = Aπ
+r,i −λAπ
+c,i.
+Lemma 7. Let q have full support on a finite set, let η >
+0, and define q+(a) = q(a)eηz(a)/ P
+b q(b)eηz(b). For every
+probability vector p,
+⟨p −q, z⟩≤DKL(p∥q) −DKL(p∥q+)
+η
++ η
+2∥z∥2
+∞.
+(41)
+Proof. Writing Z = P
+b q(b)eηz(b), direct substitution gives
+DKL(p∥q) −DKL(p∥q+) = η ⟨p, z⟩−log Z.
+For A ∼q, the range of z(A) has length at most 2∥z∥∞.
+Hoeffding’s lemma therefore yields
+log Z ≤η ⟨q, z⟩+ η2
+2 ∥z∥2
+∞.
+Combining the two inequalities proves the claim.
+APPENDIX B
+LOCAL POLICY GRADIENTS
+Lemma 8. Let ψi(si, ai) := ∇θi log πθi(ai | si). For ⋄∈
+{r, c},
+∇θiJ⋄(πθ) = BEd
+πθ
+ρ,i,πθi
+
+ψiAπθ
+⋄,i
+
+.
+(42)
+Consequently,
+∇θiL(θ, λ) = BEd
+πθ
+ρ,i,πθi
+h
+ψiAπθ,λ
+L,i
+i
+.
+Proof. The subsystem indexed by N(k) evolves independently
+of policy parameters outside that neighborhood. Its initial
+marginal is fixed. Thus ∇θiJ⋄,k = 0 when i
+/∈N(k),
+even when the initial states are correlated. For the remaining
+components, the policy-gradient identity gives
+∇θiJ⋄,k = BEd
+πθ
+ρ ,πθ[ψi(si, ai)Aπθ
+⋄,k(s, a)].
+Summing these identities and conditioning on (si, ai) yields
+∇θiJ⋄= B
+N E
+
+ψi
+X
+k∈M(i)
+Aπθ
+⋄,k
+
+
+= BE
+
+ψi E
+
+1
+N
+X
+k∈M(i)
+Aπθ
+⋄,k
+
+si, ai
+
+
+
+.
+Subtracting λ times the cost identity from the reward identity
+proves the final assertion.
+Lemma 9. Every solution of Fi(θ)wi = ∇θiL(θ, λ) satisfies
+wi(si, ·) = BAπθ,λ
+L,i (si, ·) + bi(si)1,
+(43)
+where bi(si) is arbitrary. All such solutions induce the same
+softmax policy update.
+Proof. Fix a retained state si and write
+p := πθi(· | si),
+u := Aπθ,λ
+L,i (si, ·),
+di := dπθ
+ρ,i(si).
+Let eai denote the unit vector corresponding to action ai.
+Differentiating the log-softmax gives, for each b ∈Ai,
+∂log πθi(ai | si)
+∂θi(si, b)
+= 1{b=ai} −p(b).
+Thus the si-block of the score ψi(si, ai) is eai −p. All other
+state blocks are zero because πθi(ai | si) depends only on
+θi(si, ·). Hence Fi(θ) = E[ψiψ⊤
+i ] is block diagonal across
+local states, with si-block
+Fi(si) = di
+X
+ai
+p(ai)(eai −p)(eai −p)⊤
+= di
+ X
+ai
+p(ai)eaie⊤
+ai −pp⊤
+!
+= di
+ diag(p) −pp⊤
+,
+where the second equality uses P
+ai p(ai)eai = p.
+Let gi(si) denote the corresponding block of ∇θiL(θ, λ).
+By Lemma 8,
+gi(si) = Bdi
+X
+ai
+p(ai)(eai −p)u(ai)
+= Bdi
+ 
+diag(p)u −p
+X
+ai
+p(ai)u(ai)
+!
+= Bdi
+ diag(p) −pp⊤
+u = BFi(si)u.
+Therefore wi(si, ·) solves the statewise system exactly when
+x := wi(si, ·) −Bu satisfies Fi(si)x = 0.
+To identify these x, take the coordinate corresponding to
+b ∈Ai:
+[Fi(si)x](b) = dip(b)
+ x(b) −p⊤x
+
+.
+Lemma 4 gives di > 0, and finite logits give p(b) > 0 for every
+b. Thus Fi(si)x = 0 if and only if x(b) = p⊤x for every
+b. Since p⊤1 = 1, these are precisely the constant vectors
+x = bi(si)1. This proves (43) for every retained state.
+
+
+13
+Finally, let θ+
+i = θi + ηπwi. Substituting wi(si, ·) = Bu +
+bi(si)1 into the softmax update yields
+πθ+
+i (ai | si) = p(ai) exp
+ ηπ[Bu(ai) + bi(si)]
+
+P
+b p(b) exp
+ ηπ[Bu(b) + bi(si)]
+
+= p(ai) exp
+ ηπBu(ai)
+
+P
+b p(b) exp
+ ηπBu(b)
+.
+The factor exp(ηπbi(si)) cancels, so every solution induces
+the same updated policy.
+APPENDIX C
+CONDITIONAL ROLLOUT ESTIMATES
+Let Ft contain the iterates and broadcast decisions before
+the fresh samples of round t. For a local pair (si, ai), the
+action-value sampler first draws (s−i, a−i) from the condi-
+tional law induced by s ∼dπ(t)
+ρ
+and a ∼π(t)(· | s), given
+(si, ai). It then continues with π(t) from this state–action pair
+for an independent geometric horizon. Reward and cost are
+recorded on the same trajectory. Each table entry averages K
+conditionally independent copies.
+Write
+Qπ
+⋄,i(si, ai) := 1
+N E
+
+X
+k∈M(i)
+Qπ
+⋄,k(s, a)
+
+si, ai
+
+,
+Vπ
+⋄,i(si) :=
+X
+ai
+πi(ai | si)Qπ
+⋄,i(si, ai).
+The product action law implies that the conditional distribution
+of s−i given (si, ai) does not depend on ai. It follows that
+Qπ
+⋄,i −Vπ
+⋄,i = Aπ
+⋄,i.
+The component cost estimator bJ(t)
+c,i uses K fresh geometric-
+horizon trajectories initialized from ρ. Set
+uK := 1 + 1 + γ
+K
+,
+κSA :=
+X
+i
+|Si||Ai|
+mi
+N
+2
+,
+κA :=
+X
+i
+|Ai|
+mi
+N
+2
+.
+Lemma 10. Suppose |Xh| ≤b and the geometric horizon H
+is independent of the trajectory conditional on the fixed policy
+and initial condition, with Pr(H > h) = γh. Then
+E
+"H−1
+X
+h=0
+Xh
+#
+= E
+" ∞
+X
+h=0
+γhXh
+#
+,
+E
+
+
+ H−1
+X
+h=0
+Xh
+!2
+≤b2(1 + γ)B2.
+Proof. Since P
+h≥0 E[b1{H > h}] = bB, Fubini’s theorem
+and independence give
+E
+"H−1
+X
+h=0
+Xh
+#
+=
+X
+h≥0
+E[Xh1{H > h}] =
+X
+h≥0
+γhE[Xh].
+Also | PH−1
+h=0 Xh| ≤bH. The geometric law on {1, 2, . . .} has
+E[H] = B and Var(H) = γB2, so E[H2] = (1 + γ)B2.
+Lemma 11. The estimators satisfy
+E[ bA(t)
+L,i | Ft] = Aπ(t)
+r,i −eλ(t)
+i Aπ(t)
+c,i ,
+E[ bJ(t)
+c,i | Ft] = Jc,i(π(t)).
+(44)
+For the vector of all advantage-table entries and the vector of
+local cost gaps,
+E[∥bA(t)
+L ∥2
+2 | Ft] ≤4(1 + Λ)2B2uKκSA,
+1
+N E[∥bg(t)∥2
+2 | Ft] ≤B2uK.
+(45)
+Moreover, for any Ft-measurable probability distributions qi
+on Si,
+E
+"X
+i
+Esi∼qi∥bA(t)
+L,i(si, ·)∥2
+∞
+ Ft
+#
+≤4(1 + Λ)2B2uKκA.
+(46)
+Proof. Fix i, t, si, ai. The one-stage signal in the sampled
+Lagrangian return is
+ℓ(t)
+i (s, a) = 1
+N
+X
+k∈M(i)
+ rk(s, a) −eλ(t)
+i ck(s, a)
+
+.
+Because the mixed multiplier lies in [0, Λ], |ℓ(t)
+i | ≤bi :=
+(1+Λ)mi/N. For one return Y , Lemma 10 gives the required
+conditional action value, |E[Y | Ft]| ≤biB, and E[Y 2 | Ft] ≤
+b2
+i (1 + γ)B2. Thus
+E[| bQ(t)
+L,i(si, ai)|2 | Ft] = (E[Y | Ft])2 + Var(Y | Ft)
+K
+≤b2
+i B2uK.
+The policy-averaged baseline is unbiased and has the same
+second-moment bound by Jensen’s inequality. Therefore
+E[| bA(t)
+L,i(si, ai)|2 | Ft] ≤2E[| bQ(t)
+L,i(si, ai)|2 | Ft]
++ 2E[|bV (t)
+L,i(si)|2 | Ft]
+≤4b2
+i B2uK.
+Summing over the tables gives the first bound in (45). Since
+the baseline is a convex combination of action-value entries,
+∥bA(t)
+L,i(si, ·)∥2
+∞≤4
+X
+ai
+| bQ(t)
+L,i(si, ai)|2.
+Taking conditional expectation, averaging over qi, and sum-
+ming over i proves (46).
+For the cost estimate, Lemma 10 gives unbiasedness and
+variance at most (1 + γ)B2/K. Since Jc,i and d both lie in
+[0, B],
+E[( bJ(t)
+c,i −d)2 | Ft] = Var( bJ(t)
+c,i | Ft) + (Jc,i(π(t)) −d)2
+≤B2uK.
+Averaging over i gives the remaining bound.
+
+
+14
+APPENDIX D
+LAGRANGIAN SMOOTHNESS
+Set smax := maxi |Si| and as := 4smax −2.
+Lemma 12. For finite logits θ, θ′ and D := ∥θ′ −θ∥∞, every
+retained local state satisfies
+dπθ′
+ρ,i (si)
+dπθ
+ρ,i(si) ≤e4D(|Si|−1),
+dπθ′
+ρ,i (si)πθ′
+i(ai | si)
+dπθ
+ρ,i(si)πθi(ai | si) ≤easD.
+(47)
+Moreover, v⊤F(θ′)v ≤easDv⊤F(θ)v for every v.
+Proof. Fix i and write ni := |Si|, p := πθi, p′ := πθ′
+i, di :=
+dπθ
+ρ,i, and d′
+i := dπθ′
+ρ,i . Let δi(si, ai) := θ′
+i(si, ai) −θi(si, ai).
+By the softmax formula,
+p′(ai | si)
+p(ai | si) =
+exp(δi(si, ai))
+P
+b p(b | si) exp(δi(si, b)).
+Since |δi(si, b)| ≤D,
+e−2Dp(ai | si) ≤p′(ai | si) ≤e2Dp(ai | si).
+The local transition matrix under p has entries
+P p
+i (x, y) =
+X
+ai
+p(ai | x)Pi(y | x, ai).
+Multiplying the policy bounds by Pi(y | x, ai) and summing
+over ai gives e−2DP p
+i (x, y) ≤P p′
+i (x, y) ≤e2DP p
+i (x, y).
+Define the reset matrices
+K := γP p
+i + (1 −γ)1ρ⊤
+i ,
+K′ := γP p′
+i
++ (1 −γ)1ρ⊤
+i .
+The reset term is the same for both matrices, so
+e−2DK(x, y) ≤K′(x, y) ≤e2DK(x, y).
+The discounted occupancy recursion gives
+d⊤
+i = (1 −γ)ρ⊤
+i + γd⊤
+i P p
+i = d⊤
+i K,
+and likewise (d′
+i)⊤= (d′
+i)⊤K′.
+For x ∈Si, let Tx be the set of directed spanning trees
+oriented toward x in the common support of K and K′. By
+the Markov chain tree theorem,
+τK(x) :=
+X
+T ∈Tx
+Y
+(y,z)∈T
+K(y, z),
+di(x) =
+τK(x)
+P
+y τK(y),
+with the same formula for K′ and d′
+i. Each tree has ni −1
+edges. Multiplying the entrywise bounds along each tree and
+summing over Tx yields
+e−2D(ni−1)τK(x) ≤τK′(x) ≤e2D(ni−1)τK(x).
+Applying the upper bound at x and the lower bound to the
+normalizing sum gives
+d′
+i(x)
+di(x) = τK′(x)
+τK(x)
+P
+y τK(y)
+P
+y τK′(y) ≤e4D(ni−1).
+Combining this with the softmax ratio gives the state–action
+bound
+d′
+i(si)p′(ai | si)
+di(si)p(ai | si) ≤e[4(ni−1)+2]D ≤easD.
+Finally,
+the
+statewise
+softmax
+Fisher
+block
+is
+di(si)(diag(ps) −psp⊤
+s ), where ps := p(· | si). Its quadratic
+form is di(si) Varps(vi(si, ·)). Write p′
+s := p′(· | si) and
+¯vi(si) := P
+ai ps(ai)vi(si, ai). Since the mean minimizes the
+expected squared deviation,
+d′
+i(si) Varp′s(vi(si, ·))
+≤
+X
+ai
+d′
+i(si)p′
+s(ai)
+ vi(si, ai) −¯vi(si)
+2
+≤easD X
+ai
+di(si)ps(ai)
+ vi(si, ai) −¯vi(si)
+2
+= easDdi(si) Varps(vi(si, ·)).
+Summing over local states and agents gives v⊤F(θ′)v ≤
+easDv⊤F(θ)v.
+Lemma 13. Under Assumption 5, there is a finite CH,
+independent of θ, λ, T, such that for finite θ, θ′, λ ≥0, and
+every direction v,
+|v⊤∇2
+θL(θ′, λ)v|
+≤CHeas∥θ′−θ∥∞/2 1 +
+p
+S(θ, λ)
+
+∥v∥2
+∞.
+(48)
+Proof. Fix π = πθ, π′ = πθ′, and u = r −λAπ
+c . Apply the
+performance-difference identity to c. For every policy eπ,
+Ju(eπ) = Jr(eπ) −λ
+ Jc(eπ) −Jc(π)
+
+= L(eπ, λ) + λ(Jc(π) −d).
+(49)
+Set Ai = Aπ,λ
+L,i and R0 = 1+B ¯m. Use Aπ
+c = P
+i Aπ
+c,i from
+Lemma 18 to write
+u = r −
+X
+i
+Aπ
+r,i +
+X
+i
+Ai,
+r −
+X
+i
+Aπ
+r,i
+
+∞≤1 +
+X
+i
+Bmi
+N
+= R0.
+Apply (P
+i Ai)2 ≤N P
+i A2
+i and the local occupancy bound
+(47), with D = ∥θ′−θ∥∞and νπ
+i (si, ai) = dπ
+ρ,i(si)πi(ai | si):
+Edπ′
+ρ ,π′u2 ≤2R2
+0 + 2N
+X
+i
+Eνπ′
+i A2
+i
+≤2R2
+0 + 2NeasD X
+i
+Eνπ
+i A2
+i
+= 2R2
+0 + 2NeasDS(θ, λ).
+(50)
+Let πz = πθ′+zv. For fixed si, put pz = πz,i(· | si) and
+w = vi(si, ·). Differentiate the log softmax:
+∂z log pz(ai) = w(ai)−Epzw,
+−∂2
+z log pz(ai) = Varpz(w).
+For a trajectory τh = (s0, a0, . . . , sh, ah) of positive probabil-
+ity Pz(τh), set
+Mh(z) = ∂z log Pz(τh),
+Qh(z) = −∂2
+z log Pz(τh).
+Sum the local derivatives over the N(h + 1) decisions:
+|Mh(z)| ≤2N(h + 1)∥v∥∞,
+0 ≤Qh(z) ≤N(h + 1)∥v∥2
+∞,
+∂2
+zPz(τh) = Pz(τh)
+ Mh(z)2 −Qh(z)
+
+,
+|Mh(z)2 −Qh(z)| ≤5N 2(h + 1)2∥v∥2
+∞.
+
+
+15
+Write uh = u(sh, ah). Use ∥u∥∞< ∞and P
+h≥0 γh(h +
+1)2 < ∞to differentiate the discounted sum twice. Set Mh =
+Mh(0), Qh = Qh(0), and C4,γ = P
+h≥0 γh(h + 1)4. By (49)
+and Cauchy–Schwarz,
+|v⊤∇2
+θL(θ′, λ)v|
+=
+
+X
+h≥0
+γhEρ,π′[uh(M 2
+h −Qh)]
+
+≤5N 2∥v∥2
+∞
+X
+h≥0
+γh(h + 1)2Eρ,π′|uh|
+≤5N 2∥v∥2
+∞
+s
+C4,γ
+X
+h≥0
+γhEρ,π′u2
+h
+= 5N 2p
+BC4,γ ∥v∥2
+∞
+q
+Edπ′
+ρ ,π′u2.
+(51)
+Take square roots in (50) and use easD/2 ≥1:
+q
+Edπ′
+ρ ,π′u2 ≤
+√
+2
+ R0 +
+√
+N easD/2p
+S(θ, λ)
+
+≤
+√
+2(R0 +
+√
+N)easD/2 1 +
+p
+S(θ, λ)
+
+.
+Substitute into (51) to obtain (48) with
+CH = 5N 2p
+2BC4,γ (R0 +
+√
+N).
+At iteration t, write
+¯λt := 1
+N 1⊤λ(t),
+δ(t) := eλ(t) −¯λt1,
+Set
+D2
+T := 1
+T
+T −1
+X
+t=0
+E∥δ(t)∥2
+2,
+VT :=
+T −1
+X
+t=0
+E|¯λt+1 −¯λt|.
+APPENDIX E
+NETWORK DISAGREEMENT AND MULTIPLIER VARIATION
+Define
+e(t) := λb(t) −λ(t),
+∆t :=
+
+E∥(I −J)λ(t)∥2
+2
+1/2
+,
+¯σT := 1
+T
+T −1
+X
+t=0
+σt.
+The broadcast rule gives ∥e(t)∥∞≤σt and ∥e(t)∥2 ≤
+√
+Nσt.
+Lemma 14. For componentwise projection onto a common
+interval,
+∥(I −J) Proj[0,Λ](x)∥2 ≤∥(I −J)x∥2,
+x ∈RN.
+Proof. For every y ∈RN,
+∥(I −J)y∥2
+2 =
+1
+2N
+X
+i,j
+(yi −yj)2.
+| Proj(xi) −Proj(xj)| ≤|xi −xj| to each pair proves the
+claim.
+Lemma 15. For all t ≥0,
+∆t+1 ≤β∆t + β
+√
+Nσt + ηλ
+√
+NB√uK.
+Consequently,
+∆t ≤βt∆0 + ηλ
+√
+NB√uK
+1 −β
++ β
+√
+N
+t−1
+X
+k=0
+βt−1−kσk,
+(52)
+and
+1
+T
+T −1
+X
+t=0
+∆t ≤
+∆0
+T(1 −β) + ηλ
+√
+NB√uK
+1 −β
++ β
+√
+N
+1 −β ¯σT .
+(53)
+Proof. Apply Lemma 14 to the vector Wλb(t) +ηλbg(t). Since
+JW = WJ = J,
+(I −J)Wλb(t) = (W −J)(I −J)λ(t) + (W −J)e(t).
+Thus
+∥(I −J)λ(t+1)∥2 ≤β∥(I −J)λ(t)∥2 + β
+√
+Nσt
++ ηλ∥(I −J)bg(t)∥2.
+Taking the L2 norm over the algorithmic randomness, using
+Minkowski’s inequality and (45), proves the recursion. Itera-
+tion gives (52). Finally,
+1
+T
+T −1
+X
+t=0
+t−1
+X
+k=0
+βt−1−kσk = 1
+T
+T −2
+X
+k=0
+σk
+T −2−k
+X
+j=0
+βj ≤
+¯σT
+1 −β .
+Averaging (52) and bounding the initial geometric sum gives
+(53).
+Lemma 16. The mismatch satisfies
+
+E∥δ(t)∥2
+2
+1/2
+≤β∆t +
+√
+Nσt.
+(54)
+The average multiplier variation satisfies
+VT
+T ≤
+(1 + β)∆0
+√
+N T(1 −β)
++ 2ηλB√uK
+1 −β
++ 1 + β2
+1 −β ¯σT .
+(55)
+Proof. Nonnegative double stochasticity implies ∥W∥2 = 1.
+Using δ(t) = (W −J)λ(t) + We(t) and then taking the L2
+norm proves (54).
+For the variation, projection nonexpansiveness and λ(t) ∈
+[0, Λ]N give
+∥λ(t+1) −λ(t)∥2
+≤∥(W −I)λ(t) + We(t) + ηλbg(t)∥2
+≤(1 + β)∥(I −J)λ(t)∥2 +
+√
+Nσt + ηλ∥bg(t)∥2.
+Here we used (W −I)λ = (W −J)(I −J)λ −(I −J)λ.
+Since |¯λt+1 −¯λt| ≤N −1/2∥λ(t+1) −λ(t)∥2,
+E|¯λt+1 −¯λt| ≤1 + β
+√
+N
+∆t + σt + ηλB√uK.
+Average and apply (53). The two resulting coefficients simplify
+as
+1 + 1 + β
+1 −β =
+2
+1 −β ,
+1 + β(1 + β)
+1 −β
+= 1 + β2
+1 −β ,
+which gives (55).
+
+
+16
+The mean of the mixed multipliers is generally not ¯λt. For
+the comparison analysis, we use
+mt := 1
+N 1⊤λb(t) = 1
+N 1⊤eλ(t),
+e∆t :=
+
+E∥(I −J)eλ(t)∥2
+2
+1/2
+,
+e∆T := 1
+T
+T −1
+X
+t=0
+e∆t.
+Lemma 17. The mixed-multiplier disagreement obeys
+e∆T ≤
+β∆0
+T(1 −β) + βηλ
+√
+NB√uK
+1 −β
++ β
+√
+N
+1 −β ¯σT .
+(56)
+Proof. The identity
+(I −J)eλ(t) = (W −J)(I −J)λ(t) + (W −J)e(t)
+implies e∆t ≤β∆t +β
+√
+Nσt. Average this inequality and use
+(53); the trigger coefficient is β2/(1−β)+β = β/(1−β).
+APPENDIX F
+LAGRANGIAN GAP
+Let
+Cr := B(1 + 1
+N
+X
+i
+mi),
+κM :=
+ X
+i
+mi
+N
+2
+!1/2
+.
+Lemma 18. Under Assumption 5, for every iteration t, we
+have
+Tc(π; π(t)) = 0,
+|Tr(π; π(t))| ≤Cr.
+(57)
+Hence, for every λ ≥0, |Tr −λTc| ≤Cr.
+Proof. Under Assumption 5, the stage cost of agent k depends
+only on (sk, ak). Since both the transition kernel and π(t)
+factorize, the law of the subsequent local trajectory depends
+on (s, a) only through (sk, ak). Hence we may write
+Aπ(t)
+c,k (s, a) = h(t)
+c,k(sk, ak).
+By the definition of the advantage,
+X
+b∈Ak
+π(t)
+k (b | sk)h(t)
+c,k(sk, b) = 0.
+For k̸ = i, the product policy gives Pr(ak = b | s, ai) =
+π(t)
+k (b | sk). Conditioning first on (s, ai) therefore yields
+E
+h
+h(t)
+c,k(sk, ak) | si, ai
+i
+= E
+" X
+b∈Ak
+π(t)
+k (b | sk)h(t)
+c,k(sk, b)
+ si, ai
+#
+= 0.
+For k = i, the term h(t)
+c,i(si, ai) is determined by (si, ai). Since
+i ∈M(i), it follows that
+Aπ(t)
+c,i (si, ai) = 1
+N
+X
+k∈M(i)
+E
+h
+h(t)
+c,k(sk, ak) | si, ai
+i
+= 1
+N h(t)
+c,i(si, ai).
+Summing over i and applying Lemma 5 gives
+X
+i
+Aπ(t)
+c,i (si, ai) = 1
+N
+X
+i
+Aπ(t)
+c,i (s, a) = Aπ(t)
+c
+(s, a).
+Under the comparator law (dπ
+ρ, π), the marginal law of (si, ai)
+is (dπ
+ρ,i, πi). Thus we have
+Tc(π; π(t)) = Edπ
+ρ ,π
+"
+Aπ(t)
+c
+(s, a) −
+X
+i
+Aπ(t)
+c,i (si, ai)
+#
+= 0.
+0 ≤rk ≤1 implies that Q and V lie in [0, B]. Hence
+∥Aπ(t)
+r,k ∥∞≤B and ∥Aπ(t)
+r
+∥∞≤B. By the definition of the
+local conditional advantage,
+∥Aπ(t)
+r,i ∥∞≤1
+N
+X
+k∈M(i)
+∥Aπ(t)
+r,k ∥∞≤Bmi
+N .
+Applying the triangle inequality, we obtain
+|Tr(π; π(t))| ≤∥Aπ(t)
+r
+∥∞+
+X
+i
+∥Aπ(t)
+r,i ∥∞
+≤B + B
+N
+X
+i
+mi = B(1 + ¯m) = Cr.
+Since Tc(π; π(t)) = 0, the same bound holds for |Tr −λTc|
+for every λ ≥0.
+Lemma 19. For every fixed initial distribution µ,
+1
+T
+T −1
+X
+t=0
+E[L(µ, mt) −L(π(t), mt)]
+≤DΠ
+ηπT + 2ηπ(1 + Λ)2B4uKκA + BCr + B2κM e∆T .
+(58)
+where DΠ := P
+i log |Ai|.
+Proof. Apply (41) at each local state with q = π(t)
+i , q+ =
+π(t+1)
+i
+, p = πi, η = ηπB, and z =
+bA(t)
+L,i. The sampled
+baseline gives P
+ai π(t)
+i (ai | si) bA(t)
+L,i(si, ai) = 0 for every
+realized table. Define
+Kt(π) :=
+X
+i
+Esi∼dπ
+ρ,iDKL
+ πi(· | si)∥π(t)
+i (· | si)
+
+.
+After weighting by dπ
+ρ,i, summing over agents and states, and
+taking conditional expectation, (44) gives
+X
+i
+Edπ
+ρ,i,πi
+
+Aπ(t)
+r,i −eλ(t)
+i Aπ(t)
+c,i
+
+≤Kt(π) −E[Kt+1(π) | Ft]
+ηπB
++ ηπB
+2 E
+"X
+i
+Esi∼dπ
+ρ,i∥bA(t)
+L,i(si, ·)∥2
+∞
+ Ft
+#
+.
+Take total expectation and sum over t. KT ≥0 by telescoping
+KL terms, and uniform initialization gives K0 ≤DΠ. Using
+(46), we obtain
+B
+T
+T −1
+X
+t=0
+E
+"X
+i
+Edπ
+ρ,i,πi
+
+Aπ(t)
+r,i −eλ(t)
+i Aπ(t)
+c,i
+
+#
+≤DΠ
+ηπT + 2ηπ(1 + Λ)2B4uKκA.
+(59)
+
+
+17
+By Performance Difference Lemma, we obtain
+J⋄(π) −J⋄(π(t)) =
+X
+h≥0
+γhEρ,π[A(sh, ah)] = B Edπ
+ρ ,π[Aπ(t)
+⋄
+].
+For brevity, write u⋄,i := Edπ
+ρ,i,πi[Aπ(t)
+⋄,i ]. Subtracting mt
+times the cost identity from the reward identity gives
+L(π, mt) −L(π(t), mt)
+= B
+X
+i
+(ur,i −mtuc,i) + B
+ Tr(π; π(t)) −mtTc(π; π(t))
+
+≤B
+X
+i
+(ur,i −mtuc,i) + BCr,
+where the inequality follows from (57).
+To apply (59), write
+X
+i
+(ur,i −mtuc,i) =
+X
+i
+(ur,i −eλ(t)
+i uc,i) +
+X
+i
+(eλ(t)
+i
+−mt)uc,i.
+Since Jeλ(t) = mt1 and ∥Aπ
+c,i∥∞≤Bmi
+N , Cauchy–Schwarz
+gives
+
+X
+i
+(eλ(t)
+i
+−mt)uc,i
+ ≤∥(I −J)eλ(t)∥2
+ X
+i
+u2
+c,i
+!1/2
+≤BκM∥(I −J)eλ(t)∥2.
+Multiplying this bound by B, taking total expectation, and
+averaging over t, we obtain from (59) and E∥(I −J)eλ(t)∥2 ≤
+e∆t that
+1
+T
+T −1
+X
+t=0
+E[L(π, mt) −L(π(t), mt)]
+≤DΠ
+ηπT + 2ηπ(1 + Λ)2B4uKκA + BCr + B2κM e∆T .
+Lemma 20. For every fixed λ ∈[0, Λ],
+1
+T
+T −1
+X
+t=0
+E[L(π(t), mt) −L(π(t), λ)]
+≤
+Λ2
+2ηλT + ηλB2uK
+2
++ B√uK
+√
+N
+e∆T
++
+Λ
+ηλT
+T −1
+X
+t=0
+σt +
+1
+2ηλT
+T −1
+X
+t=0
+σ2
+t .
+(60)
+Proof. Fix λ ∈[0, Λ] and write Dt
+:= ∥λ(t) −λ1∥2
+2.
+Since Proj[0,Λ](λ) = λ, applying nonexpansiveness to each
+coordinate and summing over i gives
+Dt+1 ≤∥eλ(t) −λ1 + ηλbg(t)∥2
+2
+= ∥eλ(t) −λ1∥2
+2 + η2
+λ∥bg(t)∥2
+2
++ 2ηλ
+D
+eλ(t) −λ1, bg(t)E
+.
+Let ¯bg
+(t) := N −11⊤bg(t). Using Jeλ(t) = mt1 and Jbg(t) =
+¯bg
+(t)1, the orthogonality of the ranges of J and I −J gives
+D
+eλ(t) −λ1, bg(t)E
+= N(mt −λ)¯bg
+(t)
++
+D
+(I −J)eλ(t), (I −J)bg(t)E
+.
+Substituting this decomposition and moving the mean term to
+the left gives
+(λ −mt)¯bg
+(t) ≤∥eλ(t) −λ1∥2
+2 −Dt+1
+2ηλN
++ ηλ
+2N ∥bg(t)∥2
+2
++ 1
+N
+D
+(I −J)eλ(t), (I −J)bg(t)E
+.
+Since mt is Ft-measurable, the unbiased estimate identifies
+the conditional expectation of the left-hand side:
+E[(λ −mt)¯bg
+(t) | Ft] = (λ −mt)(Jc(π(t)) −d)
+= L(π(t), mt) −L(π(t), λ).
+To bound the distance term, recall that e(t) = λb(t) −λ(t)
+and eλ(t) = Wλb(t). Since W1 = 1, ∥W∥2 = 1, and ∥e(t)∥2 ≤
+√
+Nσt,
+∥eλ(t) −λ1∥2 = ∥W(λ(t) −λ1 + e(t))∥2 ≤
+p
+Dt +
+√
+Nσt.
+Both λ(t)
+i
+and λ lie in [0, Λ], so √Dt ≤
+√
+NΛ. Squaring the
+preceding bound yields
+∥eλ(t) −λ1∥2
+2 ≤Dt + 2NΛσt + Nσ2
+t .
+For the remaining terms, (45) gives E∥bg(t)∥2
+2 ≤NB2uK.
+Since I−J is an orthogonal projection, Cauchy–Schwarz gives
+E
+hD
+(I −J)eλ(t), (I −J)bg(t)Ei
+≤
+ E∥(I −J)eλ(t)∥2
+2
+1/2 E∥(I −J)bg(t)∥2
+2
+1/2
+≤e∆t
+√
+NB√uK.
+Taking total expectation in the one-step inequality and substi-
+tuting these bounds, we obtain
+E[L(π(t), mt) −L(π(t), λ)]
+≤EDt −EDt+1
+2ηλN
++ ηλB2uK
+2
++ B√uK
+√
+N
+e∆t
++ Λσt
+ηλ
++ σ2
+t
+2ηλ
+.
+Finally, the distance terms telescope:
+1
+T
+T −1
+X
+t=0
+EDt −EDt+1
+2ηλN
+= ED0 −EDT
+2ηλNT
+≤
+Λ2
+2ηλT ,
+where D0 ≤NΛ2 and DT ≥0. Averaging the remaining
+terms and using T −1 PT −1
+t=0 e∆t = e∆T proves (60).
+APPENDIX G
+THEORETICAL GUARANTEE
+We now present the analysis of Algorithm 1.
+Lemma 21. Use mt, e∆t, and e∆T from Appendix E, and define
+MT := 1
+T
+PT −1
+t=0 Emt. Then
+ξMT ≤B + ΓT .
+(61)
+Moreover,
+CT ≤B + ΓT
+Λ
++
+Λ
+2ηλT .
+(62)
+
+
+18
+where
+ΓT := BCr + DΠ
+ηπT + 2ηπ(1 + Λ)2B4uKκA
++
+
+B2κM + B√uK
+√
+N
+
+e∆T
++ ηλB2uK
+2
++
+Λ
+ηλT
+T −1
+X
+t=0
+σt +
+1
+2ηλT
+T −1
+X
+t=0
+σ2
+t .
+(63)
+Proof. Fix ℓ∈[0, Λ]. In the dual comparison (60), retain the
+initial distance to ℓ1 and use λ(0) = 0:
+∥λ(0) −ℓ1∥2
+2 −E∥λ(T ) −ℓ1∥2
+2
+2ηλNT
+≤
+Nℓ2
+2ηλNT =
+ℓ2
+2ηλT .
+Apply the primal comparison (58) to the Slater policy πf.
+Add the dual comparison and cancel L(π(t), mt) to obtain
+1
+T
+T −1
+X
+t=0
+E
+
+L(πf, mt) −L(π(t), ℓ)
+
+≤ΓT +
+ℓ2
+2ηλT .
+(64)
+Expand L and use Jc(πf) ≤d−ξ, MT ≥0, and 0 ≤Jr ≤
+B:
+1
+T
+T −1
+X
+t=0
+E
+
+L(πf, mt) −L(π(t), ℓ)
+
+= Jr(πf) −Jr(µT ) + (d −Jc(πf))MT + ℓ
+ Jc(µT ) −d
+
+≥−B + ξMT + ℓ
+ Jc(µT ) −d
+
+.
+Combining this bound with (64) gives
+ξMT + ℓ
+ Jc(µT ) −d
+
+≤B + ΓT +
+ℓ2
+2ηλT .
+Set ℓ= 0 to obtain
+ξMT ≤B + ΓT .
+Set ℓ= Λ and use ξMT ≥0 to obtain
+Λ
+ Jc(µT ) −d
+
+≤B + ΓT +
+Λ2
+2ηλT .
+Divide by Λ and take the positive part:
+CT = [Jc(µT ) −d]+ ≤B + ΓT
+Λ
++
+Λ
+2ηλT .
+Define
+S(θ, λ) :=
+X
+i
+Ed
+πθ
+ρ,i,πθi
+h
+(Aπθ,λ
+L,i )2i
+.
+(65)
+Lemma 22. For every finite-softmax policy,
+∇θL(θ, λ)⊤F(θ)†∇θL(θ, λ) = B2S(θ, λ).
+(66)
+In particular, S(θ, λ) = 0 if and only if ∇θL(θ, λ) = 0.
+Proof. For a fixed local state, use p, a, di from the proof of
+Lemma 9. The centering identity gives p⊤a = 0, so
+gi(si) = Bdi diag(p)a.
+A logit-gradient block sums to zero. Hence every natural-
+gradient representative in (43) satisfies
+∇θiL⊤wi = B
+X
+si
+gi(si)⊤a(si)
+= B2 X
+si
+di
+X
+ai
+p(ai)a(si, ai)2.
+Taking wi = F †
+i ∇θiL and summing over i proves (66). If
+S = 0, every local advantage vanishes because the occupancy
+and action weights are positive, and therefore every gradient
+block vanishes. The reverse implication follows directly from
+(66).
+Let Qtab := P
+i |Si||Ai| and τ0 := (1 −γ)/2. For the
+geometric horizon in Appendix C,
+Cgeom := E[eτ0HH2] = (1 −γ)eτ0(1 + γeτ0)
+(1 −γeτ0)3
+< ∞.
+(67)
+Lemma 23. Suppose
+asBηπ(1 + Λ) ≤τ0.
+(68)
+For It := L(θ(t+1), ¯λt) −L(θ(t), ¯λt),
+E[It | Ft] ≥ηπB2
+4
+St −ηπB4
+2
+∥δ(t)∥2
+2
+−C0η2
+πL2
+t −C2
+0
+B2 η3
+πL4
+t.
+(69)
+where Lt := 1 + maxi eλ(t)
+i
+and C0 := 2CHB2QtabCgeom.
+Proof. Hold ¯λt fixed and write Lt(θ) = L(θ, ¯λt). Set w =
+θ(t+1) −θ(t) = ηπB bA(t)
+L . Apply Taylor’s formula along θ(t) +
+sw:
+It = ∇θLt(θ(t))⊤w + Rt,
+Rt =
+Z 1
+0
+(1 −s) w⊤∇2
+θLt(θ(t) + sw)w ds.
+For the linear term, set Ai = Aπ(t),¯λt
+L,i
+and Ci = Aπ(t)
+c,i .
+Write Ei,t for expectation under dπ(t)
+ρ,i π(t)
+i . Substituting δ(t)
+i
+=
+eλ(t)
+i
+−¯λt into (44) gives
+E[ bA(t)
+L,i | Ft] = Ai −δ(t)
+i Ci.
+Apply the policy-gradient identity, then use 2x(x−y) ≥x2 −
+y2 and |Ci| ≤B:
+E[∇θLt(θ(t))⊤w | Ft]
+= ηπB2 X
+i
+Ei,t
+
+Ai(Ai −δ(t)
+i Ci)
+
+≥ηπB2
+2
+X
+i
+
+Ei,t[A2
+i ] −(δ(t)
+i )2Ei,t[C2
+i ]
+
+≥ηπB2
+2
+St −ηπB4
+2
+∥δ(t)∥2
+2.
+For the remainder, apply Lemma 13 at θ(t) + sw with
+reference θ(t):
+|Rt| ≤CH(1 +
+p
+St)∥w∥2
+∞
+Z 1
+0
+(1 −s)eass∥w∥∞/2 ds
+≤CH
+2 (1 +
+p
+St)eas∥w∥∞/2∥w∥2
+∞.
+
+
+19
+Let Hjk be the horizon of rollout k for table entry j. Set
+Zj = K−1 PK
+k=1 Hjk, Z = maxj Zj, and f(z) = eτ0zz2. Use
+monotonicity of f for the maximum and Jensen’s inequality
+for each batch:
+E[f(Z) | Ft] ≤
+Qtab
+X
+j=1
+E[f(Zj) | Ft]
+≤1
+K
+Qtab
+X
+j=1
+K
+X
+k=1
+E[f(Hjk) | Ft]
+= QtabCgeom.
+(70)
+Use the sampled-baseline bound ∥bA(t)
+L ∥∞≤2LtZ, Lt ≤1 +
+Λ, and (68) to obtain
+∥w∥∞≤2ηπBLtZ,
+as
+2 ∥w∥∞≤asηπBLtZ ≤τ0Z.
+Substitute into the remainder bound and take conditional
+expectations:
+E[|Rt| | Ft] ≤2CHB2η2
+πL2
+t(1 +
+p
+St)E[eτ0ZZ2 | Ft]
+≤C0η2
+πL2
+t(1 +
+p
+St).
+Subtract the remainder bound from the linear lower bound.
+Apply Young’s inequality to the mixed term:
+C0η2
+πL2
+t
+p
+St ≤ηπB2
+4
+St + C2
+0
+B2 η3
+πL4
+t.
+Collecting terms gives (69).
+Lemma 24. Suppose
+(4 max
+i
+|Si| −2)Bηπ(1 + Λ) ≤τ0.
+(71)
+Then
+ST ≤4(1 + 2Λ)
+ηπBT
++ 2B2D2
+T + 4VT
+ηπBT
++ 4C0ηπ
+B2T
+T −1
+X
+t=0
+EL2
+t
++ 4C2
+0η2
+π
+B4T
+T −1
+X
+t=0
+EL4
+t.
+(72)
+For j = 2, 4, the multiplier moments satisfy
+1
+T
+T −1
+X
+t=0
+ELj
+t ≤(1 + Λ)j−1(1 + NMT ).
+(73)
+Proof. Set Φt = L(θ(t), ¯λt). Add and subtract Φt+1 in It:
+It = Φt+1 −Φt + L(θ(t+1), ¯λt) −L(θ(t+1), ¯λt+1)
+= Φt+1 −Φt + (¯λt+1 −¯λt)
+ Jc(π(t+1)) −d
+
+.
+Sum over t and use |Jc(π(t+1)) −d| ≤B and −ΛB ≤Φt ≤
+(1 + Λ)B:
+T −1
+X
+t=0
+EIt ≤E[ΦT −Φ0] + B
+T −1
+X
+t=0
+E|¯λt+1 −¯λt|
+≤(1 + 2Λ)B + BVT .
+Take expectations in (69), sum over t, and rearrange:
+ηπB2T
+4
+ST ≤(1 + 2Λ)B + BVT + ηπB4T
+2
+D2
+T
++ C0η2
+π
+T −1
+X
+t=0
+EL2
+t + C2
+0
+B2 η3
+π
+T −1
+X
+t=0
+EL4
+t.
+Divide by ηπB2T/4 to obtain (72).
+For j = 2, 4, use 0 ≤eλ(t)
+i
+≤Λ to bound
+Lj
+t ≤(1 + Λ)j−1
+1 + max
+i
+eλ(t)
+i
+
+≤(1 + Λ)j−1
+1 +
+X
+i
+eλ(t)
+i
+
+= (1 + Λ)j−1(1 + Nmt).
+Average over t and use MT = T −1 PT −1
+t=0 Emt to obtain
+(73).
+For a polynomial trigger σt = ηλc0(t + 1)−α with α ≥0,
+define
+HT,a :=
+T −1
+X
+t=0
+(t + 1)−a,
+C∆:=
+√
+N(B√uK + βc0)
+1 −β
+.
+Zero initialization and (52) imply ∆t ≤ηλC∆. Equations (54)
+and (55) consequently give
+D2
+T ≤η2
+λ(βC∆+
+√
+Nc0)2,
+VT
+T ≤ηλ
+1 + β
+√
+N
+C∆+ c0 + B√uK
+
+.
+(74)
+These estimates are independent of Λ. Likewise, (56) gives
+e∆T ≤βηλ
+√
+NB√uK
+1 −β
++ β
+√
+N
+1 −β ¯σT .
+Substitution into (61) yields
+MT = O
+
+1 +
+1
+ηπT + ηπ(1 + Λ)2 + ηλ
++ ΛHT,α
+T
++ ηλHT,2α
+T
+
+.
+(75)
+Theorem 4. For the recursion (40), retain the conditional
+sampling model, initialization, network assumptions, self-local
+costs, and strict product Slater condition above. Fix K ≥1.
+For a prescribed horizon T, choose
+Λ = Λ0T 1/5,
+ηπ = cπT −2/5,
+ηλ = cλT −3/5,
+σt = ηλc0(t + 1)−α,
+(76)
+where α ≥1/5, cλ > 0, c0 ≥0, Λ0 ≥max{1, 2B/ξ}, and
+the fixed cπ > 0 obeys
+asBcπ(1 + Λ0) ≤τ0.
+(77)
+Then
+ST = O(T −1/5),
+CT = O(T −1/5).
+(78)
+For fixed tables and discount, the total conditional-rollout
+count is
+M = TK(Qtab + N) = Θ(T).
+(79)
+
+
+20
+Hence both quantities in (78) are O(M −1/5). Equivalently,
+both are at most ϵ after O(ϵ−5) conditional rollouts, with
+problem-dependent constants.
+Proof. Substitute (76) into the left-hand side of (71). For T ≥
+1,
+asBηπ(1 + Λ) = asBcπ
+ T −2/5 + Λ0T −1/5
+≤asBcπ(1 + Λ0) ≤τ0.
+Set HT,a = PT
+j=1 j−a. For α ≥1/5, use
+HT,α ≤1 +
+Z T
+1
+x−1/5 dx ≤5
+4T 4/5,
+HT,2α ≤T.
+Substitute σt = ηλc0(t+1)−α into the two threshold terms of
+(63):
+Λ
+ηλT
+T −1
+X
+t=0
+σt +
+1
+2ηλT
+T −1
+X
+t=0
+σ2
+t
+= Λc0
+T HT,α + ηλc2
+0
+2T HT,2α
+≤5
+4Λ0c0 + 1
+2ηλc2
+0 = O(1).
+Use e∆T = O(ηλ) from (74) to bound the remaining terms:
+ΓT = O
+
+1 +
+1
+ηπT + ηπ(1 + Λ)2 + ηλ
+
+= O(1).
+Apply (61) and (62):
+MT ≤B + ΓT
+ξ
+= O(1),
+CT ≤B + ΓT
+Λ
++
+Λ
+2ηλT = O(T −1/5).
+Use MT = O(1) in (73) and σt ≤c0ηλ in (74):
+1
+T
+T −1
+X
+t=0
+ELj
+t = O(Λj−1),
+j = 2, 4,
+D2
+T = O(η2
+λ),
+VT
+T = O(ηλ).
+Substitute these bounds into (72), then apply (76):
+ST = O
+ Λ
+ηπT + ηπΛ + η2
+πΛ3 + η2
+λ + ηλ
+ηπ
+
+= O
+
+T −2/5 + T −1/5 + T −1/5 + T −6/5 + T −1/5
+= O(T −1/5).
+(80)
+Count K shared reward–cost rollouts per action-value entry
+and K rollouts per component-cost estimate:
+M = T(KQtab + KN) = TK(Qtab + N).
+For fixed K, Qtab, and N, substitute T = Θ(M) into (78) to
+obtain
+max{ST , CT } = O(M −1/5).
+Taking T = ⌈(C/ϵ)5⌉for a common rate constant C gives
+max{ST , CT } ≤ϵ with O(ϵ−5) rollouts.

@@ -1,0 +1,2460 @@
+Beyond Uniform Rewards: Shaping Margins at Decision Boundaries for
+Group Relative Policy Optimization
+Wenhao Dong1,2∗, Jiexiang Wang1, Lirong Gao1,
+Jinglei Chen1, Sheng Guo1†, Xiao-Ping Zhang2†
+1MYBank, Ant Group
+2SIGS, Tsinghua University
+Correspondence: guosheng.guosheng@mybank.cn, xiaoping.zhang@sz.tsinghua.edu.cn
+dongwh24@mails.tsinghua.edu.cn
+§ https://github.com/win521424/MARPO
+Abstract
+Reinforcement Learning with Verifiable Rewards (RLVR) has
+emerged as an effective paradigm for eliciting reasoning capa-
+bilities in large language models (LLMs), yet its application to
+classification tasks with limited label spaces remains challeng-
+ing. Existing RLVR methods either rely on binary correctness
+rewards, which provide insufficient discrimination among tra-
+jectories, or leverage likelihood-based rewards that optimize
+absolute confidence while ignoring the competition among
+candidate labels. To address this issue, we propose MARPO, a
+Margin-Aware Relative Policy Optimization framework that
+aligns reward optimization with the inherent decision pro-
+cess of classification tasks by explicitly modeling the relative
+advantage between the gold label and its top incorrect la-
+bel. Specifically, MARPO introduces a margin-aware reward
+based on length-normalized token-level likelihood differences
+and further employs a margin-aware curriculum learning strat-
+egy that dynamically prioritizes challenging samples near
+the decision boundary for optimization. Extensive experi-
+ments across diverse classification benchmarks demonstrate
+that MARPO consistently outperforms existing RLVR ap-
+proaches, achieving substantial improvements over standard
+GRPO and strong baselines, and validating the effectiveness of
+decision-aligned reward design for improving LLM reasoning
+on classification tasks.
+1
+Introduction
+The Reinforcement Learning with Verifiable Rewards
+(RLVR) has been proven effective in eliciting CoT reason-
+ing capabilities in LLMs, achieving remarkable performance
+on complex reasoning tasks such as mathematics and code
+generation (DeepSeek-AI 2025; Kimi Team 2025; Hu et al.
+2025). As a commonly used RLVR optimization algorithm,
+the standard Group Relative Policy Optimization (GRPO)
+algorithm reinforces high-quality reasoning trajectories by
+assigning binary rewards and estimating group-relative ad-
+vantages (Shao et al. 2024), which works well for tasks with
+large and diverse solution spaces. However, for classifica-
+tion tasks with limited label spaces, different reasoning tra-
+jectories often produce the same predicted label, frequently
+resulting in all-correct or all-incorrect groups. As shown in
+∗This work was done during an internship at MYBank, Ant
+Group.
+†Corresponding author.
+All Correct Group
+All Incorrect Group
+Mixed Group
+Standard
+GRPO
+Ours
+Traj. 1
+Traj. 2
+Traj. G
+...
+...
+1
+1
+1
++1.35
++0.28
++2.17
+Traj. 1
+Traj. 2
+Traj. G
+...
+...
+0
+0
+0
+-0.92
+-2.31
+-0.37
+Traj. 1
+Traj. 2
+Traj. G
+...
+...
+1
+1
+0
+0
++0.61
++0.08
+-0.15
+-1.24
+A
+B
+D
+C
+Gold Label
+Top Incorrect Label
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+B
+D
+C
+A
+A
+A
+Other Incorrect Labels
+Traj. G-1
+B
+D
+C
+A
+A
+C
+D
+Distribution
+Rollout
+Trajectories
+...
+...
+...
+...
+...
+...
+...
+...
+...
+...
+...
+...
+GRPO vs. Our Method
+Figure 1: Reward comparison between standard GRPO and
+our method. Binary rewards yield zero advantages in all-
+correct or all-incorrect groups, whereas our margin-aware
+rewards can still distinguish trajectories within such groups.
+Figure 1, in such cases, binary rewards fail to distinguish
+trajectories of varying quality, limiting the model’s ability to
+learn fine-grained reasoning differences and severely hinder-
+ing efficient policy optimization.
+Recent RLVR studies have improved standard GRPO
+along two lines. The first line introduces consistency-based
+verifiable signals: ACRE (Huang et al. 2025) designs an
+option-permutation consistency reward to enforce answer
+invariance under label reordering, while Self-Consistency
+Sampling (SCS) (Wang et al. 2025) derives consistency
+scores by aggregating perturbed and resampled outputs, pro-
+viding more stable training signals than binary rewards. The
+second line exploits model-intrinsic verifier-free signals:
+VeriFree (Zhou et al. 2026b) optimizes the conditional prob-
+ability of the gold label, JEPO (Tang et al. 2025) optimizes
+its expected log-likelihood, RLPR (Yu et al. 2025b) aver-
+ages reference token probabilities with debiasing and re-
+ward stabilization, NOVER (Liu et al. 2025) ranks trajecto-
+ries by reference answer perplexity, and likelihood-based re-
+ward (Kwiatkowski et al. 2026) designs directly utilize token-
+level log-probabilities. Although these methods improve re-
+ward density, none of them explicitly models the competition
+among candidate labels. Specifically, consistency-based ob-
+jectives only evaluate whether a trajectory robustly supports
+its final answer, while likelihood-based rewards merely mea-
+arXiv:2612.20757v1  [cs.LG]  13 Dec 2026
+
+
+sure the model’s absolute support for the gold label.
+From the perspective of classification decision-making,
+policy optimization should focus on the relative advantage
+of the gold label over competing labels rather than merely
+maximizing its absolute likelihood. Specifically, since clas-
+sification predictions are typically determined by the relative
+probabilities or scores among candidate labels, the key factor
+is whether the gold label achieves a sufficient decision margin
+over its top incorrect label. Simply increasing the gold label
+probability without improving its relative ranking or enlarg-
+ing the margin may not change the final prediction (Holtzman
+et al. 2021; Wiegreffe et al. 2023). Therefore, reward designs
+in existing RLVR methods that fail to explicitly model the
+relative advantage among candidate labels are misaligned
+with classification decision rules, thereby limiting their ef-
+fectiveness on classification tasks. Table 1 summarizes the
+differences among these RLVR methods.
+To address this challenge, we propose Margin-Aware
+Relative Policy Optimization (MARPO) framework for
+classification tasks with limited label spaces. Unlike previous
+RLVR methods, MARPO explicitly models the relative ad-
+vantage among labels through margin-based rewards and dy-
+namically selects samples near the candidate decision bound-
+ary for optimization. Specifically, MARPO consists of two
+stages. First, in the Margin-Aware Reward Modeling stage,
+it scores candidate outputs using length-normalized token-
+level log-likelihood and defines the trajectory reward as the
+score difference between the gold label and its top incorrect
+label. Compared with binary correctness rewards or gold-
+only likelihood-based rewards, this comparative reward pro-
+vides denser supervision signals that are better aligned with
+the classification decision process. Second, in the Margin-
+Aware Curriculum Learning stage, MARPO estimates the
+model’s learning progress on different samples based on the
+margin rewards obtained during rollouts and dynamically
+focuses on challenging samples near the decision bound-
+ary for further optimization. Through the joint optimization
+of reward modeling and curriculum learning, MARPO ef-
+fectively improves decision-making ability on classification
+tasks. Extensive experiments demonstrate that MARPO out-
+performs standard GRPO (+4.25 percentage points) and
+VeriFree, the strongest evaluated RLVR baseline in terms of
+average accuracy (+2.09 percentage points), across eight
+classification benchmarks.
+In summary, our contributions are as follows:
+• We reveal that existing RLVR rewards are insufficient
+for classification tasks: binary rewards lack discrimina-
+tion, while gold-only likelihood rewards ignore candidate
+competition.
+• We propose MARPO, a margin-aware RLVR framework
+that leverages top incorrect label likelihood margins as
+comparative rewards and adopts margin-aware curricu-
+lum learning for adaptive optimization.
+• Extensive experiments on various classification bench-
+marks demonstrate the effectiveness of MARPO, achiev-
+ing 87.98% average accuracy and consistently outper-
+forming existing RLVR methods.
+Method
+Core Reward Signal
+Comp.
+Type
+VeriFree
+pθ(y⋆| x, z)
+No
+Absolute
+JEPO
+Ez[log pθ(y⋆| x, z)]
+No
+Absolute
+RLPR
+1
+T
+∑︁T
+t=1 p⋆
+t
+No
+Absolute
+NOVER
+Rank[−PPL(y⋆| x, z)]
+No
+Absolute
+Likelihood
+1
+T
+∑︁T
+t=1 log p⋆
+t
+No
+Absolute
+MARPO
+sy −maxc̸=y sc
+Yes
+Comparative
+Table 1: Comparison of reward design on different RLVR
+methods. “Comp.” indicates whether the reward explicitly
+compares the gold candidate with competing candidates.
+2
+Related Work
+Reinforcement Learning with Verifiable Rewards.
+Early
+RLVR work used unit-test feedback for code generation (Le
+et al. 2022), while DeepSeekMath introduced Group Rel-
+ative Policy Optimization (GRPO), which estimates rela-
+tive advantages from grouped responses without a learned
+critic (Shao et al. 2024). Building on automatically check-
+able signals such as exact-answer matching, symbolic equiv-
+alence, and executable tests, subsequent systems, including
+DeepSeek-R1, Kimi k1.5, Open-Reasoner-Zero, SimpleRL-
+Zoo, and DAPO, scaled rule-based reinforcement learning
+to mathematical and general reasoning (DeepSeek-AI 2025;
+Kimi Team 2025; Hu et al. 2025; Zeng et al. 2025b; Yu et al.
+2025a). RLVR has also been extended to retrieval-augmented
+question answering, multi-step search, and synthetic logi-
+cal reasoning (Jin et al. 2025; Chen et al. 2025b,a; Wong
+et al. 2025). Meanwhile, recent studies analyze GRPO’s ef-
+fective objective, policy-gradient structure, and within-group
+advantage collapse (Mroueh 2025; Zhou et al. 2026a; He
+et al. 2026). Despite this progress, most RLVR pipelines still
+rely on coarse outcome-level rewards that distinguish success
+from failure but provide little information among trajectories
+sharing the same outcome. This limitation is especially pro-
+nounced in finite-candidate tasks, where distinct reasoning
+trajectories often map to the same label and receive homo-
+geneous group rewards.
+Reinforcement Learning with Verifier-Free Rewards.
+Verifier-free reinforcement learning extends RL-style train-
+ing beyond tasks with explicit verifiers. VeriFree uses the
+conditional probability of the reference answer, whereas
+JEPO jointly optimizes policy learning and reference-answer
+likelihood through a latent-variable formulation (Zhou et al.
+2026b; Tang et al. 2025). RLPR combines average reference-
+token probabilities with debiasing and reward-variance-
+based filtering (Yu et al. 2025b); NOVER derives rewards
+from reference-answer perplexity, while related work stud-
+ies probability- and log-probability-based transformations of
+likelihood signals (Liu et al. 2025; Kwiatkowski et al. 2026).
+Despite differing parameterizations and stabilization strate-
+gies, these methods score the reference continuation largely
+in isolation. This is limiting in finite-candidate tasks such
+as classification, where prediction requires selecting one la-
+bel from a predefined set: increasing the gold-label like-
+lihood alone does not guarantee that it outranks plausible
+
+
+alternatives or improves the decision margin. Reinforcement
+learning has also been applied to text classification through
+staged training, task-specific rewards, and curriculum strate-
+gies (Zeng et al. 2025a; Zhao, Shen, and Pan 2025; Feng
+et al. 2025). However, trajectory-level rewards that explic-
+itly model likelihood competition among task-defined can-
+didates remain underexplored. MARPO instead computes
+the log-likelihood margin between the gold label and the
+highest-scoring incorrect candidate, directly supervising the
+decision boundary.
+3
+Preliminaries
+Problem Setup.
+We study reinforcement learning with ver-
+ifiable rewards (RLVR) for classification. Let (x, y) ∼D
+denote a classification instance, where x is the input and y is
+the gold label. Each instance is associated with a predefined
+label set
+Y(x) = {c1, . . . , cKx},
+y ∈Y(x),
+(1)
+Where Kx denotes the number of possible labels. The input
+and its label set are converted into a prompt p = p(x, Y(x)).
+For each prompt, the behavior policy samples a group of
+G responses:
+oi = (zi, ai) ∼πθold(· | p),
+i = 1, . . . , G,
+(2)
+where zi denotes the reasoning trajectory and ai denotes
+the final answer. A task-specific parser extracts the predicted
+label from the final answer:
+ˆyi = Parse(ai).
+(3)
+We adopt GRPO to optimize the policy. GRPO estimates
+the advantage of each response by normalizing its reward
+relative to other responses sampled for the same prompt:
+Ai = ri −¯r
+sr + ε,
+¯r = 1
+G
+G
+∑︂
+j=1
+rj,
+(4)
+where sr is the within-group reward standard deviation, ri
+denotes the scalar reward and ε is a small constant for nu-
+merical stability. This group-relative estimation removes the
+need for a separately learned value model.
+For the t-th token of response oi, the importance ratio
+between the current policy and the behavior policy is
+ρi,t(θ) =
+πθ(oi,t | p, oi,<t)
+πθold(oi,t | p, oi,<t).
+(5)
+The policy is optimized using the clipped surrogate objective
+Jclip(θ) = Ei,t[min(ρi,t(θ)Ai,
+clip(ρi,t(θ), 1 −ϵ, 1 + ϵ)Ai)],
+(6)
+together with KL regularization toward a reference policy:
+JGRPO(θ) = Jclip(θ) −βDKL (πθ∥πref) ,
+(7)
+where ϵ is the clipping coefficient and β controls the strength
+of KL regularization.
+4
+Methodology
+In this section, we introduce Margin-Aware Relative Policy
+Optimization (MARPO) framework for classification tasks.
+4.1
+Overview
+Unlike existing RLVR methods that optimize classifica-
+tion through binary correctness signals, MARPO explic-
+itly models the relative advantage of the gold label over in-
+correct labels, providing supervision that is directly aligned
+with classification decision rules. As illustrated in Figure 2,
+MARPO consists of two main stages: (i) Margin-Aware
+Reward Modeling, which explicitly models the relative ad-
+vantage of the gold label over its top incorrect label to pro-
+vide dense, decision-aligned supervision signals; and (ii)
+Margin-Aware Curriculum Learning, which dynamically
+prioritizes challenging samples near the decision boundary
+based on their rollout margins, enabling more focused and
+adaptive optimization.
+4.2
+Margin-Aware Reward Modeling
+In this stage, we bridge token-level probabilities and label-
+level evaluation with length-normalized label scores, define
+the MA reward as the margin between the gold label and top
+incorrect label, and use it for relative advantage estimation
+to enable fine-grained, dense policy optimization.
+Length-Normalized Label Score
+For each candidate la-
+bel c ∈Y, its corresponding verbalizer is denoted as
+vc = (vc,1, . . . , vc,Tc). Since LLMs perform predictions at
+the token level, and a classification label may consist of mul-
+tiple tokens, token-level probabilities cannot be directly used
+as label-level evaluation signals. Therefore, we aggregate the
+probabilities of all tokens belonging to the same label to
+obtain a label-level score. Specifically, given input x and
+reasoning prefix zi, we compute the length-normalized label
+score as:
+sc(x, zi) = 1
+Tc
+Tc
+∑︂
+t=1
+log πθold (vc,t | x, zi, vc,<t) .
+(8)
+This score aggregates the token-level log-likelihoods of all
+tokens in the verbalizer corresponding to candidate label c
+into a unified label-level representation, serving as a measure
+of the model’s generation tendency toward that label given
+input x and reasoning prefix zi.
+Margin-Aware (MA) Reward
+The length-normalized la-
+bel score measures the generation likelihood of each candi-
+date label given a reasoning trajectory. However, optimizing
+solely the absolute likelihood of the gold label does not di-
+rectly encourage the model to distinguish the correct label
+from competing ones. To this end, we define the MA reward
+as the score difference between the gold label and its top
+incorrect label:
+rMA
+i
+= sy(x, zi) −
+max
+c∈Y\{y} sc(x, zi).
+(9)
+where the max operation selects the most competitive incor-
+rect label under the current reasoning trajectory. This design
+concentrates the supervision signal on the strongest incorrect
+label, ensuring that the optimization objective directly corre-
+sponds to improving the discriminative advantage of the gold
+label. Compared to alternative strategies such as averaging
+over all negative labels, the effectiveness of this design is
+empirically validated in Table 4.
+
+
+(a)  Input
+(b) Margin-Aware Reward Modeling
+(c) Margin-Aware Curriculum Learning
+Instruction
+System: You are a <task> 
+reasoning assistant. You must 
+choose the best answer from the 
+candidate set {A, B, C, D}...
+•  Reason step by step.
+•  At the end, output exactly:
+Classification result: <candidate>
+User: <question / task description>
+Candidates: {A, B, C, D}
+Candidate Label Set
+A
+B
+C
+D
+LLM
+Policy
+Original 
+Rollouts
+T₁
+T₂
+T₃
+Tₙ
+⋮
+Example CoT Trajectory  
+Question:  …
+Reasoning: First, …   Next, …   Therefore, …
+Classification result: B
+Model considers many next-token
+logits; we select among valid
+candidate tokens {A, B, C, D}.
+Next-Token Logits at the Final Step
+…
+or
+中
+0
+E
+no
+D
+C
+B
+A
+Token
+…
+-6.8
+−16
+−8.3
+−1.1
+−0.8
+0.1
+1.7
+2.2
+1.3
+Score
+Candidate tokens
+Non-candidate tokens
+1) Length-Normalized Label 
+Score
+1.3
+A
+2.2
+★
+B (Gold Label)
+1.7
+0.1
+D
+𝑆(𝑐|𝑥, 𝑧!) = 1
+𝑀"
+, 𝑙𝑜𝑔𝑃(token#
+(")|𝑧&#, 𝑥, 𝑐)
+'!
+#()
+𝑟! = 𝑆(𝑦|𝑥, 𝑧!) −𝑚𝑎𝑥"#$𝑆(𝑐|𝑥, 𝑧!)
+2) Margin-Aware (MA) Reward
+ 𝑟)
+𝑟*
+ 𝑟+
+ 𝑟!
+…
+−0.8
+0.5
+1.1
+−1.2
+Dense
+Signed
+Boundary-
+aware
+1) Sample Difficulty Estimation
+σ
+μ
+𝑟!,#
+…
+𝑟!,$
+𝑟!,%
+Samples
+𝜎%
+𝜇%
+𝑟%,#
+…
+𝑟%,$
+𝑟%,%
+𝑥%
+𝜎$
+𝜇$
+𝑟$,#
+…
+𝑟$,$
+𝑟$,%
+𝑥$
+⋮
+⋮
+⋮
+⋱
+⋮
+⋮
+⋮
+𝜎&
+𝜇&
+𝑟&,#
+…
+𝑟&,$
+𝑟&,%
+𝑥&
+𝜇! = 1
+𝐺2 𝑟!,&
+'
+&()
+𝜎! =
+1
+𝐺2(𝑟!,& −𝜇!)*
+'
+&()
+𝑤! = 𝑑!(1 + 𝜆+𝜎!)
+2) Frontier Sample Selection
+Small 𝝁
+Large 𝜇
+…
+…
+Too hard / noisy
+(low priority)
+Learnable frontier
+(high priority)
+Already mastered
+(low priority)
+Rank &Weight
+Samples
+𝑥)𝑤)
+𝑥*𝑤*
+⋮
+𝑥,𝑤,
+Frontier Set (Top-K)
+𝑥)
+,
+𝑥*
+, 
+…
+𝑥-
+, 
+Random Normal Set
+𝑥)
+.
+𝑥*
+.
+…
+𝑥/
+.
+Selected Batch
+𝑥!
+- … 𝑥&
+. …
+Policy Update
+🔥
+Merge & Shuffle
+𝜇 near zero with higher 𝜎
+C (Top Incorrect
+Label)
+𝑇!
+Figure 2: Overview of MARPO. Given an input and its candidate set, Margin-Aware Reward Modeling assigns each rollout a
+signed gold-versus-top-incorrect-label margin, while Margin-Aware Curriculum Learning uses aggregated rollout statistics to
+prioritize near-boundary samples for subsequent policy updates.
+Interpretation of rMA
+i
+from a Probability Perspective
+Furthermore, let ¯pc(x, zi) = exp(sc(x, zi)) denote the geo-
+metric mean of the token-level probabilities in the verbalizer
+of candidate label c. The above reward then admits the fol-
+lowing equivalent form:
+rMA
+i
+= log
+¯py(x, zi)
+maxc̸=y ¯pc(x, zi)
+(10)
+This reveals that MARPO optimizes the relative likelihood
+advantage of the gold label over its top incorrect label, rather
+than simply maximizing the absolute likelihood of the gold
+label, thereby ensuring that the reward signal directly reflects
+the contribution of the current reasoning trajectory to the
+classification decision boundary.
+Relative Advantage Estimation
+Based on the MA reward,
+we adopt the REINFORCE Leave-One-Out (RLOO) estima-
+tor (Ahmadian et al. 2024) to compute the relative advantage
+of each trajectory:
+AMA
+i
+= rMA
+i
+−
+1
+G −1
+∑︂
+j̸=i
+rMA
+j
+.
+(11)
+This estimator uses the average reward of the remaining tra-
+jectories within the same group as a baseline, measuring
+the marginal contribution of the current trajectory relative to
+other trajectories in the group, thereby enabling fine-grained
+intra-group credit assignment.
+Notably, the MA reward uses a continuous decision-
+boundary margin to measure the separability between the
+gold label and top incorrect label. Thus, even when all tra-
+jectories produce the same final prediction, MA can still dis-
+tinguish them by their margins, providing denser and more
+informative signals for policy optimization.
+4.3
+Margin-Aware Curriculum Learning
+The MA reward captures the decision margin of an individ-
+ual rollout, but a single trajectory cannot reliably reflect the
+model’s learning state on a sample. As policy optimization
+progresses, training should focus on samples near the de-
+cision boundary while reducing emphasis on well-learned
+samples. Therefore, the Margin-Aware Curriculum Learn-
+ing (MACL) stage aggregates MA rewards across multiple
+rollouts to estimate sample-level learning states and guide
+adaptive curriculum scheduling.
+Sample Difficulty Estimation
+To stably estimate sample-
+level learning state, we model sample difficulty by leveraging
+the statistics (mean µ(u)
+n
+and standard deviation σ(u)
+n ) of MA
+rewards across multiple rollouts of the same sample:
+µ(u)
+n
+= 1
+G
+G
+∑︂
+i=1
+rMA
+n,i ,
+σ(u)
+n
+=
+⌜⃓⃓
+⎷1
+G
+G
+∑︂
+i=1
+(︂
+rMA
+n,i −µ(u)
+n
+)︂2
+,
+(12)
+where µ(u)
+n
+captures the model’s overall decision boundary
+for a given sample and σ(u)
+n
+measures prediction consistency
+across different reasoning trajectories. Building on these two
+statistics, we further design Margin-Aware Boundary Score
+to jointly represent the overall decision boundary and pre-
+diction consistency.
+• Margin-Aware Boundary Score. Since the MA rewards
+may vary substantially across different curriculum rounds,
+directly estimating sample difficulty using the raw µ(u)
+n
+and
+σ(u)
+n
+can be unstable during training. Therefore, we adopt
+the following strategy: (1) normalize the absolute mean mar-
+gin |µ(u)
+n | using the median absolute mean margin across
+
+
+Text Classification
+Mathematical MCQA
+Domain-Specific MCQA
+Model / Method
+MASSIVE
+-en
+MASSIVE
+-ch
+THUC
+Contract
+NLI
+AQuA
+MathQA
+CMExam
+CaseHOLD
+Avg.
+Instruction-Tuned Base Models
+Qwen3-4B-Instruct
+70.44
+70.61
+67.61
+66.85
+74.80
+77.45
+72.07
+49.74
+68.70
+Qwen3-8B
+77.30
+74.48
+75.10
+72.52
+75.20
+76.42
+76.85
+55.47
+72.92
+Llama-3.1-8B-Instruct
+67.32
+54.90
+69.60
+47.13
+57.48
+69.08
+54.64
+64.19
+60.54
+DeepSeek-R1-Distill-Qwen-7B
+63.98
+61.97
+65.62
+51.89
+79.13
+81.23
+34.78
+52.60
+61.40
+Qwen3-14B
+73.84
+69.67
+77.35
+77.73
+79.92
+80.54
+80.70
+71.37
+76.39
+Qwen3-1.7B
+69.23
+42.57
+40.07
+61.80
+74.40
+76.11
+57.21
+59.46
+60.11
+Post-Training on Qwen3-4B-Instruct
+GRPO
+89.40
+88.60
+91.50
+82.90
+83.07
+84.59
+75.92
+73.86
+83.73
+RLOO
+90.11
+89.21
+92.30
+80.97
+84.25
+80.90
+75.08
+74.99
+83.48
+VeriFree
+89.98
+89.64
+91.27
+80.98
+86.87
+89.76
+79.50
+79.10
+85.89
+RLPR
+89.27
+86.89
+86.33
+76.52
+88.58
+86.70
+77.83
+73.57
+83.21
+MARPO w/o MACL
+91.50
+90.70
+94.86
+85.10
+88.58
+89.70
+78.56
+79.71
+87.34
+MARPO
+91.76
+90.98
+95.13
+85.87
+89.34
+90.31
+79.81
+80.60
+87.98
+Table 2: Main results on eight finite-answer-space benchmarks. All values are test accuracy (%). Post-training methods use
+Qwen3-4B-Instruct as the common backbone. Bold values indicate the best result within each block. MARPO w/o MACL uses
+the MA reward alone, while MARPO additionally applies the Margin-Aware Curriculum Learning (MACL).
+samples:
+a(u)
+µ
+= medianm∈Su⃓⃓⃓µ(u)
+m⃓⃓⃓
+,
+d(u)
+n
+= exp
+⎛
+⎝−⃓⃓⃓
+µ(u)
+n⃓⃓⃓
+τµa(u)
+µ
++ ε
+⎞
+⎠,
+(13)
+where Su is the set of samples with cached rollout statistics at
+round u, a(u)
+µ
+is their median margin magnitude, τµ controls
+the boundary bandwidth, and ε ensures numerical stability;
+(2) transform the rollout dispersion σ(u)
+n
+into a bounded score
+using the median rollout dispersion across samples:
+a(u)
+σ
+= medianm∈Suσ(u)
+m ,
+g(u)
+n
+=
+σ(u)
+n
+σ(u)
+n
++ τσa(u)
+σ
++ ε
+,
+(14)
+where a(u)
+σ
+is the median rollout dispersion and τσ controls
+its saturation rate. The Margin-Aware Boundary Score w(u)
+n
+is then computed as:
+w(u)
+n
+= d(u)
+n
+(︂
+1 + λσg(u)
+n
+)︂
+,
+(15)
+where λσ controls the contribution of rollout dispersion.
+Frontier Sample Selection.
+To preserve the label distribu-
+tion, examples are ranked by curriculum score within each
+gold class, and the top-ranked samples are selected for further
+training. Unfilled class quotas are completed by random sam-
+pling from the same class. Sampling priorities are refreshed
+every 100 training steps based on cached rollout statistics.
+At each training step, examples are also uniformly sampled
+from the full training set, allowing previously unselected ex-
+amples to re-enter training and update their margin statistics
+through fresh rollouts. Notably, σ(u)
+n
+affects only sample se-
+lection and is not used to normalize the MAR reward or
+group-relative advantage.
+4.4
+MARPO Training
+MARPO alternates between policy optimization and curricu-
+lum scheduling. At each training step, a batch B is sampled
+from the full training set and incorporates frontier examples
+selected by MACL when enabled. The behavior policy gen-
+erates G trajectories for each example following Equation 2.
+Their MA rewards and relative advantages are computed
+using Equations 9 and 11, respectively. The policy is then
+updated by
+θ(u+1) ←arg max
+θ
+[︁
+Jclip
+(︁
+θ; AMA)︁
+−βDKL (πθ∥πref)
+]︁
+.
+(16)
+The cached rollout statistics are used to update the curriculum
+scores according to Equation 15. The ranked portion of the
+frontier subset is constructed by class-wise selection:
+F(u+1)
+rank
+=
+⋃︂
+c∈Y
+TopK
+(︂
+E(u)
+c
+, K(u+1)
+c
+; w(u))︂
+,
+(17)
+where E(u)
+c
+contains eligible examples with cached statistics
+and gold label c. Unfilled class quotas are completed by
+random sampling from the same class.
+5
+Experiments
+5.1
+Experimental Setup
+Models.
+We conduct post-training experiments on Qwen3-
+4B-Instruct (Yang et al. 2025) and Llama-3.1-8B-Instruct
+(Grattafiori et al. 2024). Qwen3-4B-Instruct is the pri-
+mary backbone, while Llama-3.1-8B-Instruct evaluates
+cross-family generalization. We also evaluate Qwen3-1.7B,
+
+
+Method
+MASSIVE-ch
+CaseHOLD
+RLOO
+85.33
+81.15
+VeriFree
+82.88
+80.81
+MARPO w/o MACL
+89.34
+83.40
+MARPO
+89.52
+83.76
+Table 3: Cross-model results with Llama-3.1-8B-Instruct.
+All values are test accuracy (%). Bold values indicate the
+best evaluated result on each dataset.
+Qwen3-8B, Qwen3-14B (Yang et al. 2025), and DeepSeek-
+R1-Distill-Qwen-7B (DeepSeek-AI 2025) without task-
+specific post-training as base-model references.
+Datasets.
+We conduct experiments on four text classifica-
+tion datasets and four multiple-choice question answering
+(MCQA) datasets. The text classification datasets include
+THUCNews (Guo et al. 2016), MASSIVE-en, MASSIVE-
+ch (FitzGerald et al. 2022), and ContractNLI (Koreeda and
+Manning 2021). The MCQA datasets include AQuA (Ling
+et al. 2017), MathQA (Amini et al. 2019), CMExam (Liu
+et al. 2023), and CaseHOLD (Zheng et al. 2021). All datasets
+use disjoint training, validation, and test splits.
+Baselines.
+We compare with the Base Model, GRPO
+(Shao et al. 2024), RLOO (Ahmadian et al. 2024), VeriFree
+(Zhou et al. 2026b), and RLPR (Yu et al. 2025b). We fur-
+ther evaluate MARPO w/o MACL, using only the proposed
+margin-aware reward, and MARPO w/ MACL, additionally
+incorporating Margin-Aware Curriculum Learning.
+5.2
+Main Results
+The main experimental results are reported in Table 2, from
+which we observe that: (1) MARPO effectively improves
+performance on general text understanding tasks, achieving
+an average accuracy of 87.98% across four text classification
+and four multiple-choice question answering benchmarks
+with Qwen3-4B-Instruct as the backbone. (2) MARPO con-
+sistently surpasses existing reinforcement-learning baselines,
+outperforming GRPO and VeriFree by 4.25 and 2.09 aver-
+age points, respectively. (3) MACL further strengthens the
+boundary-aware optimization process. Although MARPO
+without MACL already achieves an average accuracy of
+87.34%, introducing the Margin-Aware Curriculum Learn-
+ing (MACL) further improves it by 0.64 points to 87.98%.
+These results demonstrate that both the MA reward and
+MACL contribute to the strong overall performance of
+MARPO.
+The results on Llama-3.1-8B-Instruct are reported in Ta-
+ble 3, from which we observe that MARPO consistently
+improves performance over RLOO. Specifically, MARPO
+outperforms RLOO by 4.19 and 2.61 percentage points on
+MASSIVE-ch and CaseHOLD, respectively. Furthermore,
+incorporating MACL provides additional improvements of
+0.18 and 0.36 percentage points, respectively. These results
+demonstrate that the proposed reward and curriculum remain
+effective beyond the Qwen model family.
+5.3
+Analysis
+Reward Design
+Acc.
+∆
+Binary reward (Shao et al. 2024)
+91.50
+–
+Reference-likelihood rewards
+VeriFree (reward only) (Zhou et al. 2026b)
+89.07
+−2.43
+NOVER (Liu et al. 2025)
+80.76
+−10.74
+Likelihood (Kwiatkowski et al. 2026)
+85.29
+−6.21
+Candidate-aware margin rewards
+Mean-incorrect margin
+94.10
++2.60
+Top-3-incorrect margin
+92.67
++1.17
+Top-incorrect margin
+94.86
++3.36
+Table 4: Comparison of different reward designs on THUC-
+News. ∆denotes the accuracy gain in percentage points over
+the binary reward. VeriFree here uses only its reward formu-
+lation, without the additional reward-weighted supervision
+used in Table 2.
+Impact of Reward Designs
+To investigate the impact of
+different reward mechanisms on classification performance,
+we conduct comparative experiments between the original
+GRPO binary reward and two types of reward mechanisms:
+(1) reference-likelihood rewards used in existing methods;
+and (2) different margin rewards based on MARPO frame-
+work. As shown in Table 4, reference-likelihood rewards
+underperform the binary outcome reward. These objectives
+measure support for the gold answer without explicitly con-
+trasting it against competing candidates. In contrast, all
+candidate-aware margin variants outperform the binary re-
+ward, suggesting that explicitly modeling candidate compe-
+tition provides a more effective training signal. Among the
+margin variants, the top-incorrect margin achieves the high-
+est accuracy of 94.86%, improving over the binary reward
+by 3.36 percentage points. MARPO provides a more effec-
+tive reward design by capturing candidate competition and
+yielding stronger classification performance.
+Impact of Advantage Estimation.
+To isolate the contribu-
+tion of the MA reward from advantage estimation, we com-
+pare binary and margin rewards under standard GRPO and
+RLOO with MACL disabled. As shown in Table 5, the MA re-
+ward consistently outperforms the binary reward under both
+advantage settings across all three evaluated datasets, demon-
+strating the effectiveness of margin-aware reward modeling
+under different optimization configurations. Further com-
+parisons with candidate-normalized rewards are provided in
+Appendix B.5.
+Impact of Reward Scaling Methods
+We further analyze
+the effect of different reward scaling methods. As shown in
+Table 6, raw margin-aware rewards achieve the best accuracy
+of 94.86%. Sigmoid and tanh transformations degrade per-
+formance, suggesting that compressing within-group reward
+differences may weaken the effectiveness of margin-aware re-
+wards. Standard deviation normalization reduces accuracy to
+91.90%, while clipping rewards at ±20 lowers it to 92.60%,
+suggesting that preserving the raw reward scale and margin
+
+
+Reward Adv.
+Std
+MASSIVE
+-en
+MathQA CaseHOLD
+Binary
+GRPO
+On
+89.40
+84.59
+73.86
+Margin
+GRPO
+On
+90.92
+85.93
+74.80
+Binary
+RLOO Off
+90.11
+80.90
+74.99
+Margin
+RLOO Off
+91.50
+89.70
+79.71
+Table 5: Comparison of binary and margin rewards under dif-
+ferent advantage estimation settings on Qwen3-4B-Instruct
+with MACL disabled. Std denotes within-group standard-
+deviation normalization. Bold values indicate the better re-
+ward within each advantage setting.
+Setting
+Acc.
+∆
+Binary GRPO
+91.50
+–
+Reward transformation
+MARPO, raw margin
+94.86
++3.36
+MARPO, sigmoid
+86.79
+-4.71
+MARPO, tanh
+84.26
+-7.24
+RLOO advantage normalization
+Without std normalization
+94.86
++3.36
+With std normalization
+91.90
++0.40
+Margin-reward clipping
+Without clipping
+94.86
++3.36
+Clipping at ±20
+92.60
++1.10
+Table 6: Comparison of different reward scaling methods.
+variation is beneficial. Therefore, we use raw margin rewards
+without normalization or clipping as the default configura-
+tion.
+Effectiveness of Margin-Aware Curriculum Learning.
+As shown in Table 7, MACL consistently outperforms self-
+paced learning (SPL) (Kumar, Packer, and Koller 2010) and
+training without curriculum learning across all three evalu-
+ated datasets, supporting the effectiveness of boundary-aware
+sample selection.
+Boundary Alignment During Training.
+To examine
+whether MARPO improves finite-candidate prediction by
+enlarging the margin between the gold label and its top in-
+correct label, we track validation accuracy and mean Margin-
+Aware Reward during training. Figure 3 reports these dynam-
+ics on MASSIVE-en and MASSIVE-ch. MARPO achieves
+higher validation accuracy and better final performance on
+both datasets. Meanwhile, its gold-versus-top-incorrect mar-
+gin rises rapidly early in training and then fluctuates around
+a stable positive level. Accuracy and boundary margin show
+similar dynamics, improving rapidly before stabilizing. This
+qualitative alignment suggests that MARPO enhances finite-
+candidate prediction by increasing candidate separation. Fur-
+thermore, the highest-scoring candidate agrees with the
+Curriculum
+MASSIVE
+-en
+MathQA
+CMExam
+SPL
+89.20
+87.40
+77.80
+Without MACL
+91.50
+89.70
+78.56
+MACL
+91.76
+90.31
+79.81
+Table 7: Comparison of different curriculum learning strate-
+gies. All values are test accuracy (%).
+0
+200
+400
+600
+800
+1000
+Training steps
+0.70
+0.75
+0.80
+0.85
+0.90
+Accuracy
+Test accuracy
+0
+200
+400
+600
+800
+1000
+Training steps
+6
+8
+10
+12
+14
+16
+Boundary margin
+Boundary margin
+0
+200
+400
+600
+800
+1000
+Training steps
+0.70
+0.75
+0.80
+0.85
+0.90
+Accuracy
+0
+200
+400
+600
+800
+1000
+Training steps
+4
+6
+8
+10
+12
+14
+Boundary margin
+(a) MASSIVE-en
+(b) MASSIVE-ch
+GRPO
+Ours
+Figure 3: Validation accuracy and held-out boundary-margin
+dynamics. MARPO consistently outperforms GRPO, while
+its boundary margin increases and stabilizes during training.
+parsed greedy prediction in at least 99.9% of examples on
+each of the eight test sets, supporting the empirical align-
+ment between margin-aware rewards and generated predic-
+tions (see Appendix B.7).
+Reasoning Stability Analysis
+To investigate whether re-
+ward design affects reasoning stability, we analyze genera-
+tion behavior under different RLVR objectives by reasoning
+preservation and repetition percentage in reasoning paths.
+We evaluate reasoning preservation using the number of to-
+kens before the first Classification result: marker
+and measure post-answer degeneration with bigram repeti-
+tion rate (Holtzman et al. 2020). As shown in Figure 4, binary
+rewards often shorten reasoning traces, while VeriFree pro-
+duces longer but unstable generations with severe repetition.
+In contrast, MARPO maintains stable reasoning lengths and
+near-zero post-answer repetition on the evaluated datasets,
+indicating more stable generation behavior.
+Analysis of Advantage Collapse.
+We measure the zero-
+advantage group ratio, i.e., the fraction of rollout groups in
+which all trajectories receive zero RLOO advantages. This
+metric directly reflects collapse in group-relative optimiza-
+tion. As shown in Figure 5, binary rewards lead to substantial
+advantage collapse, reaching about 22.6% on MASSIVE-en,
+
+
+0
+300
+600
+900
+1200
+1500
+Training steps
+0
+100
+200
+300
+400
+500
+Reasoning tokens
+Avg. explicit reasoning length
+0
+300
+600
+900
+1200
+1500
+Training steps
+0
+20
+40
+60
+80
+100
+Repetition (%)
+Post-answer repetition
+0
+150
+300
+450
+600
+750
+Training steps
+0
+200
+400
+600
+Reasoning tokens
+0
+150
+300
+450
+600
+750
+Training steps
+0
+20
+40
+60
+80
+100
+Repetition (%)
+0
+150
+300
+450
+600
+750
+Training steps
+0
+200
+400
+600
+Reasoning tokens
+0
+150
+300
+450
+600
+750
+Training steps
+0
+20
+40
+60
+80
+100
+Repetition (%)
+(a) MASSIVE-en
+(b) MathQA
+(c) CaseHOLD
+GRPO-RLOO (outcome)
+Verifree (likelihood)
+Ours (margin)
+Figure 4: Reasoning stability analysis. The left panels report
+the number of tokens before the first answer marker, and the
+right panels report post-answer bigram repetition.
+MASSIVE-en
+MathQA/AQuA
+CaseHOLD
+0
+10
+20
+30
+40
+50
+60
+Zero-Advantage Group Ratio (%)
+≈22.6
+≈56.7
+≈18.6
+0
+≤2.6
+≤1.6
+≈0
+≤2.1
+≤0.23
+Advantage collapse in the first 100 training steps
+Binary Reward
+VeriFree
+MARPO
+Figure 5: Zero-advantage group ratio during the first 100
+training steps. Bars show the mean fraction of rollout groups
+whose group-relative advantages are exactly zero for all tra-
+jectories.
+56.7% on MathQA/AQuA, and 18.6% on CaseHOLD in the
+first 100 training steps. In contrast, VeriFree reduces the ratio
+to 0%, ≤2.6%, and ≤1.6%, while MARPO further reduces
+it to approximately 0%, ≤2.1%, and ≤0.23%, respec-
+tively. These results show that continuous candidate-based
+rewards largely mitigate early-stage advantage collapse, and
+that the margin-aware reward in MARPO preserves infor-
+mative within-group variation more effectively than binary
+rewards.
+Computational Efficiency.
+On AQuA, the margin reward
+increases training time per step by only 6.1% over binary
+RLOO and 0.16% over gold-only scoring. Batched candi-
+date scoring keeps the additional computational cost modest.
+Detailed timing results are provided in Appendix B.8.
+6
+Conclusion
+In this work, we identify the limitation of existing RLVR
+reward designs for classification tasks, where binary rewards
+lack discrimination and likelihood-based rewards fail to cap-
+ture competition among candidate labels. To address this
+issue, we propose MARPO framework to explicitly model
+the relative advantage among labels through margin-based
+rewards and dynamically select samples near the candidate
+decision boundary for optimization. Extensive experiments
+demonstrate that MARPO consistently outperforms existing
+RLVR approaches across various classification benchmarks,
+highlighting the importance of decision-aligned reward de-
+sign for reinforcement learning in classification tasks.
+References
+Ahmadian, A.; Cremer, C.; Gallé, M.; Fadaee, M.; Kreutzer,
+J.; Pietquin, O.; Üstün, A.; and Hooker, S. 2024. Back to Ba-
+sics: Revisiting REINFORCE-Style Optimization for Learn-
+ing from Human Feedback in LLMs.
+In Proceedings of
+the 62nd Annual Meeting of the Association for Computa-
+tional Linguistics (Volume 1: Long Papers), 12248–12267.
+Bangkok, Thailand: Association for Computational Linguis-
+tics.
+Amini, A.; Gabriel, S.; Lin, S.; Koncel-Kedziorski, R.; Choi,
+Y.; and Hajishirzi, H. 2019. MathQA: Towards Interpretable
+Math Word Problem Solving with Operation-Based For-
+malisms. In Proceedings of the 2019 Conference of the North
+American Chapter of the Association for Computational Lin-
+guistics: Human Language Technologies, Volume 1, 2357–
+2367. Minneapolis, Minnesota: Association for Computa-
+tional Linguistics.
+Chen, J.; He, Q.; Yuan, S.; Chen, A.; Cai, Z.; Dai, W.; Yu,
+H.; Yu, Q.; Li, X.; Chen, J.; Zhou, H.; and Wang, M. 2025a.
+Enigmata: Scaling Logical Reasoning in Large Language
+Models with Synthetic Verifiable Puzzles. In Advances in
+Neural Information Processing Systems.
+Chen, M.; Li, T.; Sun, H.; Zhou, Y.; Zhu, C.; Yang, F.; Zhou,
+Z.; Chen, W.; Wang, H.; Pan, J. Z.; Zhang, W.; and Chen, H.
+2025b. ReSearch: Learning to Reason with Search for LLMs
+via Reinforcement Learning. arXiv:2503.19470.
+DeepSeek-AI. 2025.
+DeepSeek-R1: Incentivizing Rea-
+soning Capability in LLMs via Reinforcement Learning.
+arXiv:2501.12948.
+Feng, Z.; Wang, X.; Bai, Z.; Su, D.; Wu, B.; Yu, Q.; and
+Wang, B. 2025.
+Improving Generalization in Intent De-
+tection: GRPO with Reward-Based Curriculum Sampling.
+arXiv:2504.13592.
+FitzGerald, J.; Hench, C.; Peris, C.; Mackie, S.; Rottmann,
+K.; Sanchez, A.; Nash, A.; Urbach, L.; Kakarala, V.; Singh,
+R.; Ranganath, S.; Crist, L.; Britan, M.; Leeuwis, W.; Tur,
+G.; and Natarajan, P. 2022.
+MASSIVE: A 1M-Example
+Multilingual Natural Language Understanding Dataset with
+51 Typologically-Diverse Languages. arXiv:2204.08582.
+Grattafiori, A.; Dubey, A.; Jauhri, A.; Pandey, A.; Kadian,
+A.; Al-Dahle, A.; Letman, A.; Mathur, A.; Schelten, A.;
+
+
+Vaughan, A.; et al. 2024. The Llama 3 Herd of Models.
+arXiv:2407.21783.
+Guo, Z.; Zhao, Y.; Zheng, Y.; Si, X.; Liu, Z.; and Sun, M.
+2016. THUCTC: An Efficient Chinese Text Classifier. Ts-
+inghua University Natural Language Processing Laboratory.
+He, X.; Sun, Q.; Cheng, A.; Li, X.; Ji, X.; Lu, H.; Huang,
+R.; and Hu, Q. 2026.
+Advantage Collapse in Group
+Relative Policy Optimization: Diagnosis and Mitigation.
+arXiv:2605.21125.
+Holtzman, A.; Buys, J.; Du, L.; Forbes, M.; and Choi, Y.
+2020. The Curious Case of Neural Text Degeneration. In
+International Conference on Learning Representations.
+Holtzman, A.; West, P.; Shwartz, V.; Choi, Y.; and Zettle-
+moyer, L. 2021. Surface Form Competition: Why the Highest
+Probability Answer Isn’t Always Right. In Proceedings of the
+2021 Conference on Empirical Methods in Natural Language
+Processing, 7038–7051. Online and Punta Cana, Dominican
+Republic: Association for Computational Linguistics.
+Hu, J.; Zhang, Y.; Han, Q.; Jiang, D.; Zhang, X.; and Shum,
+H.-Y. 2025.
+Open-Reasoner-Zero: An Open Source Ap-
+proach to Scaling Up Reinforcement Learning on the Base
+Model. arXiv:2503.24290.
+Huang, M.; Huang, R.; Zheng, C.; Li, J.; Chen, G.; Shi, H.;
+and Cheng, H. 2025. Answer-Consistent Chain-of-Thought
+Reinforcement Learning for Multi-Modal Large Language
+Models. arXiv:2510.10104.
+Jin, B.; Zeng, H.; Yue, Z.; Wang, D.; Zamani, H.; and
+Han, J. 2025. Search-R1: Training LLMs to Reason and
+Leverage Search Engines with Reinforcement Learning.
+arXiv:2503.09516.
+Kimi Team. 2025. Kimi k1.5: Scaling Reinforcement Learn-
+ing with LLMs. arXiv:2501.12599.
+Koreeda, Y.; and Manning, C. 2021. ContractNLI: A Dataset
+for Document-Level Natural Language Inference for Con-
+tracts. In Findings of the Association for Computational Lin-
+guistics: EMNLP 2021, 1907–1919. Punta Cana, Dominican
+Republic: Association for Computational Linguistics.
+Kumar, M. P.; Packer, B.; and Koller, D. 2010. Self-Paced
+Learning for Latent Variable Models. In Advances in Neural
+Information Processing Systems, volume 23.
+Kwiatkowski, A.; Butt, N.; Labiad, I.; Kempe, J.; and Ol-
+livier, Y. 2026. Likelihood-Based Reward Designs for Gen-
+eral LLM Reasoning. arXiv:2602.03979.
+Le, H.; Wang, Y.; Gotmare, A. D.; Savarese, S.; and Hoi, S.
+C. H. 2022. CodeRL: Mastering Code Generation through
+Pretrained Models and Deep Reinforcement Learning. In
+Advances in Neural Information Processing Systems, vol-
+ume 35.
+Ling, W.; Yogatama, D.; Dyer, C.; and Blunsom, P. 2017. Pro-
+gram Induction by Rationale Generation: Learning to Solve
+and Explain Algebraic Word Problems. In Proceedings of the
+55th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), 158–167. Vancouver,
+Canada: Association for Computational Linguistics.
+Liu, J.; Zhou, P.; Hua, Y.; Chong, D.; Tian, Z.; Liu, A.; Wang,
+H.; You, C.; Guo, Z.; Zhu, L.; and Li, M. L. 2023. Bench-
+marking Large Language Models on CMExam: A Compre-
+hensive Chinese Medical Exam Dataset.
+In Advances in
+Neural Information Processing Systems, volume 36, 52430–
+52452. Curran Associates, Inc.
+Liu, W.; Qi, S.; Wang, X.; Qian, C.; Du, Y.; and He, Y.
+2025. NOVER: Incentive Training for Language Models via
+Verifier-Free Reinforcement Learning.
+In Proceedings of
+the 2025 Conference on Empirical Methods in Natural Lan-
+guage Processing, 7439–7458. Suzhou, China: Association
+for Computational Linguistics.
+Mroueh, Y. 2025. Reinforcement Learning with Verifiable
+Rewards: GRPO’s Effective Loss, Dynamics, and Success
+Amplification. arXiv:2503.06639.
+Shao, Z.; Wang, P.; Zhu, Q.; Xu, R.; Song, J.; Bi, X.;
+Zhang, H.; Zhang, M.; Li, Y. K.; Wu, Y.; and Guo, D. 2024.
+DeepSeekMath: Pushing the Limits of Mathematical Rea-
+soning in Open Language Models. arXiv:2402.03300.
+Tang, Y.; Wang, S.; Madaan, L.; and Munos, R. 2025. Beyond
+Verifiable Rewards: Scaling Reinforcement Learning for
+Language Models to Unverifiable Data. arXiv:2503.19618.
+Wang, J.; Xu, W.; Yang, A.; Zhou, W.; Lu, L.; Li, H.; Wang,
+X.; and Zhu, J. 2025. Enhancing the Outcome Reward-Based
+RL Training of MLLMs with Self-Consistency Sampling.
+arXiv:2511.10648.
+Wiegreffe, S.; Finlayson, M.; Tafjord, O.; Clark, P.; and Sab-
+harwal, A. 2023. Increasing Probability Mass on Answer
+Choices Does Not Always Improve Accuracy. In Proceed-
+ings of the 2023 Conference on Empirical Methods in Natural
+Language Processing, 8392–8417. Singapore: Association
+for Computational Linguistics.
+Wong, Z. H.; Deng, J.; He, R.; Chen, Z.; You, Q.; Dong,
+H.; Liang, H.; Shen, C.; Cui, B.; and Zhang, W. 2025. Log-
+icPuzzleRL: Cultivating Robust Mathematical Reasoning in
+LLMs via Reinforcement Learning. arXiv:2506.04821.
+Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.;
+Yu, B.; Gao, C.; Huang, C.; Lv, C.; Zheng, C.; Liu, D.;
+Zhou, F.; Huang, F.; et al. 2025. Qwen3 Technical Report.
+arXiv:2505.09388.
+Yu, Q.; Zhang, Z.; Zhu, R.; Yuan, Y.; Zuo, X.; Yue, Y.; Dai,
+W.; Fan, T.; Liu, G.; et al. 2025a. DAPO: An Open-Source
+LLM Reinforcement Learning System at Scale. In Advances
+in Neural Information Processing Systems, volume 38.
+Yu, T.; Ji, B.; Wang, S.; Yao, S.; Wang, Z.; Cui, G.; Yuan, L.;
+Ding, N.; Yao, Y.; Liu, Z.; Sun, M.; and Chua, T.-S. 2025b.
+RLPR: Extrapolating RLVR to General Domains without
+Verifiers. arXiv:2506.18254.
+Zeng, M.; Sun, J.; Luo, X.; Zhang, S.; Xie, L.; Liu, C.;
+and Chen, X. 2025a. GTA: Supervised-Guided Reinforce-
+ment Learning for Text Classification with Large Language
+Models. In Findings of the Association for Computational
+Linguistics: EMNLP 2025, 1050–1060. Suzhou, China: As-
+sociation for Computational Linguistics.
+Zeng, W.; Huang, Y.; Liu, Q.; Liu, W.; He, K.; Ma, Z.; and
+He, J. 2025b. SimpleRL-Zoo: Investigating and Taming Zero
+
+
+Reinforcement Learning for Open Base Models in the Wild.
+arXiv:2503.18892.
+Zhao, Y.; Shen, X.; and Pan, L. 2025. Trustworthiness-as-
+Reward: Improving LLM Performance on Text Classifica-
+tion through Reinforcement Learning.
+In Proceedings of
+TRUST-AI 2025: The European Workshop on Trustworthy
+AI, volume 4132 of CEUR Workshop Proceedings, 73–80.
+CEUR-WS.org.
+Zheng, L.; Guha, N.; Anderson, B. R.; Henderson, P.; and Ho,
+D. E. 2021. When Does Pretraining Help? Assessing Self-
+Supervised Learning for Law and the CaseHOLD Dataset of
+53,000+ Legal Holdings. In Proceedings of the Eighteenth
+International Conference on Artificial Intelligence and Law,
+159–168. New York, NY, USA: Association for Computing
+Machinery.
+Zhou, H.; Ye, K.; Xu, E.; Zhu, J.; Gong, S.; and Shi, C.
+2026a. Demystifying Group Relative Policy Optimization:
+Its Policy Gradient is a U-Statistic. arXiv:2603.01162.
+Zhou, X.; Liu, Z.; Sims, A.; Wang, H.; Pang, T.; Li, C.;
+Wang, L.; Lin, M.; and Du, C. 2026b. Reinforcing General
+Reasoning without Verifiers. In International Conference on
+Learning Representations.
+
+
+A
+Additional Details of Margin-Aware
+Curriculum Learning
+This appendix supplements the formulation of Margin-Aware
+Curriculum Learning (MACL) in Section 4.3. Rather than re-
+peating the definitions in Equations 12–15, we clarify their
+statistical interpretation, parameter effects, and implementa-
+tion semantics. MACL operates only at the sample-selection
+level and does not introduce an additional reward or modify
+the policy objective.
+Interpretation of Rollout Statistics.
+In Equation 12, n in-
+dexes a training example, u indexes the curriculum round,
+i indexes one of the G rollouts, and rMA
+n,i is the MA reward
+produced by rollout i for example n. The mean µ(u)
+n
+is there-
+fore the sample’s average signed gold-versus-top-incorrect
+margin.
+The sign of µ(u)
+n
+identifies the average side of the current
+decision boundary. A positive value indicates that the gold
+label outranks its strongest competitor on average, a nega-
+tive value indicates the opposite, and a value close to zero
+indicates weak candidate separation. MACL uses |µ(u)
+n | be-
+cause both weakly correct and weakly incorrect examples
+may remain informative near the zero-margin boundary.
+The standard deviation σ(u)
+n
+measures disagreement
+among rollout margins. A small value indicates that different
+reasoning trajectories induce similar candidate separation,
+whereas a large value indicates that the separation is sen-
+sitive to the sampled trajectory. Thus, σ(u)
+n
+is a dispersion
+measure: larger values correspond to lower rollout consis-
+tency. It complements µ(u)
+n
+because a mean close to zero
+may result either from consistently small margins or from
+positive and negative margins canceling across rollouts.
+Robust Round-Level Scaling.
+The quantities a(u)
+µ
+and
+a(u)
+σ
+in Equations 13 and 14 are robust round-level scales.
+Here, Su denotes the set of examples with available roll-
+out statistics at round u, and m is a dummy index over this
+set. Importantly, these median statistics do not replace the
+sample-specific values µ(u)
+n
+and σ(u)
+n . They normalize their
+scales so that curriculum scores remain comparable as the
+reward distribution changes during training. We use medi-
+ans rather than means to reduce sensitivity to examples with
+unusually large margins or rollout dispersion.
+The boundary-proximity score d(u)
+n
+defined in Equation 13
+satisfies
+0 < d(u)
+n
+≤1.
+It reaches its maximum when µ(u)
+n
+= 0 and decreases as
+|µ(u)
+n | increases. The parameter τµ > 0 controls the effective
+boundary bandwidth. A smaller τµ concentrates the curricu-
+lum more narrowly around the zero-margin boundary, while
+a larger value retains more moderately separated examples.
+The constant ε > 0 prevents division by zero when the
+round-level median is close to zero.
+The bounded dispersion score g(u)
+n
+in Equation 14 satisfies
+0 ≤g(u)
+n
+< 1.
+Symbol
+Meaning
+n
+Index of a training example
+u
+Index of a curriculum round
+i
+Rollout index within a group
+G
+Number of rollouts generated per example
+Su
+Examples with available statistics at round u
+a(u)
+µ
+Median absolute mean margin at round u
+a(u)
+σ
+Median rollout dispersion at round u
+τµ
+Bandwidth of the boundary-proximity score
+τσ
+Saturation control of the dispersion score
+λσ
+Maximum strength of the dispersion contri-
+bution
+ε
+Numerical-stability constant
+Table 8: Symbols and control parameters used by MACL.
+It is zero when all rollout margins are identical and increases
+with σ(u)
+n . The parameter τσ > 0 controls its saturation:
+a smaller value makes the score more sensitive to moderate
+rollout disagreement, while a larger value causes it to increase
+more slowly. Bounding this term prevents extreme rollout
+variance from creating an unbounded curriculum priority.
+Multiplicative Curriculum Score.
+Equation 15 combines
+the two signals as
+w(u)
+n
+= d(u)
+n
+(︂
+1 + λσg(u)
+n
+)︂
+,
+where λσ ≥0 controls the auxiliary contribution of rollout
+dispersion. Since d(u)
+n
+∈(0, 1] and g(u)
+n
+∈[0, 1), the resulting
+score satisfies
+0 < w(u)
+n
+≤1 + λσ.
+The multiplicative form preserves boundary proximity as
+the primary selection criterion. The factor d(u)
+n
+determines
+the overall priority, while 1+λσg(u)
+n
+provides only a bounded
+preference for examples whose margins vary across rea-
+soning trajectories. Consequently, an example far from the
+boundary cannot receive a high priority solely because of
+large rollout dispersion.
+The score w(u)
+n
+is used only for ranking examples. It is not
+a probability, need not sum to one over the training set, and
+may exceed one when λσ > 0.
+Class-Wise Selection and Score Refresh.
+As described
+in Section 4.3, eligible examples with cached statistics are
+ranked by w(u)
+n
+within each gold-label class. Up to K(u+1)
+c
+examples are selected from class c, with unfilled quotas com-
+pleted by random sampling from the same class. This pro-
+cedure prevents classes with systematically different margin
+scales from dominating the selected subset.
+Sampling priorities are refreshed every 100 training steps
+using cached rollout statistics. Uniform sampling from the
+full training set allows previously excluded examples to re-
+enter training. Their statistics are updated upon revisiting
+using fresh rollouts; otherwise, the cached statistics persist.
+Finally, MACL modifies only example sampling. Its statis-
+tics are not used to normalize, transform, or clip the training
+reward or group-relative advantages.
+
+
+B
+Experimental and Reproducibility Details
+This appendix provides the dataset, prompt, implementation,
+and training details required to reproduce our experiments.
+B.1
+Datasets, Splits, and Preprocessing
+Table 9 summarizes the eight benchmarks. We use the pre-
+defined splits for all datasets except THUCNews, which is
+stratified into training, validation, and test sets with a 9:1:1
+ratio and random seed 42, after retaining at most 5,000 doc-
+uments per class.
+Classification and NLI tasks use natural-language label
+names as candidate verbalizers. MCQA prompts contain
+complete option texts but require an option letter as the final
+answer. Candidate order is fixed and no candidate permuta-
+tion or label-noise injection is applied. Prompts longer than
+the configured maximum length are filtered during loading.
+The default limit is 1,024 tokens, except for the MathQA
+curriculum run, which uses 4,096 tokens.
+B.2
+Prompt, Candidate Verbalizers, and Output
+Parsing
+Each dataset instantiates the unified finite-candidate prompt
+shown in Table 10. The task description, candidate set, and
+answer marker are adapted to the language and task. The gold
+label is stored separately and is not included in the prompt.
+English verbalizers are lowercased and tokenized with a
+leading space, whereas Chinese verbalizers are used without
+one. For each rollout, the scoring context retains the gener-
+ated reasoning up to and including the final answer marker,
+but removes the generated label and subsequent text. All can-
+didates are scored under this shared context using the rollout
+policy and mean token-level log-probability. Candidate scor-
+ing is detached from policy optimization.
+The
+parser
+uses
+the
+final
+occurrence
+of
+Classification result:
+or
+分类结果：.
+It
+normalizes case, whitespace, quotation marks, terminal
+punctuation, and angle brackets, and accepts only labels
+belonging to the candidate set. Validation and test accuracy
+are computed by exact match after normalization. In the
+audited raw-margin implementation, valid outputs receive
+1.1rMA
+n,i , while missing, empty, or out-of-set outputs receive
+a fixed reward of −50.
+B.3
+Training Procedure
+Algorithm 1 summarizes the MARPO training procedure.
+For each sampled response, we retain the reasoning pre-
+fix before the final answer label and score all candidate
+verbalizers under the same context. The resulting MA re-
+wards are converted into leave-one-out advantages without
+standard-deviation normalization. The optional MACL mod-
+ule changes only example sampling and does not modify the
+reward or policy objective.
+B.4
+Hyperparameters and Evaluation
+The main training runs use a single node equipped with eight
+NVIDIA A100 GPUs. We implement MARPO with verl,
+using an FSDP actor and vLLM for rollout generation. The
+policy is fully fine-tuned with gradient checkpointing. We use
+Algorithm 1: MARPO Training
+Require: Training set D, candidate set Y, policy πθ, group
+size G
+Ensure: Updated policy parameters θ
+1: Initialize optional MACL statistics M ←∅
+2: for each training iteration do
+3:
+Uniformly sample batch B from D
+4:
+if MACL is enabled then
+5:
+Inject margin-aware frontier examples into B
+6:
+end if
+7:
+Set rollout policy πold ←πθ
+8:
+for each (xn, yn) ∈B do
+9:
+Sample G responses from πold(· | xn)
+10:
+for each rollout i = 1, . . . , G do
+11:
+Truncate the response before its final answer la-
+bel to obtain reasoning prefix zn,i
+12:
+Score every c ∈Y using Equation 8
+13:
+Compute rMA
+n,i using Equation 9
+14:
+if output parsing and format validation succeed
+then
+15:
+Set ˜rn,i ←1.1rMA
+n,i
+16:
+else
+17:
+Set ˜rn,i ←−50
+18:
+end if
+19:
+end for
+20:
+Compute RLOO advantages from ˜rn,i using Equa-
+tion 11
+21:
+if MACL is enabled then
+22:
+Update cached statistics in M for example n
+23:
+end if
+24:
+end for
+25:
+Update θ with the clipped policy objective
+26:
+if MACL is enabled and the 100-step refresh interval
+is reached then
+27:
+Refresh class-wise sampling priorities from cached
+statistics M
+28:
+end if
+29: end for
+30: return θ
+group size G = 8, training batch size 32, PPO mini-batch
+size 32, PPO micro-batch size 4 per GPU, and AdamW with
+a learning rate of 1 × 10−6.
+Training rollouts use temperature 1.0, top-p = 1.0, and
+top-k = −1. Checkpoints are selected by validation accu-
+racy, and the corresponding test accuracy is reported. RLOO
+advantages are computed without standard-deviation nor-
+malization, advantage clipping, or reward clipping. The KL-
+loss and entropy coefficients are 0.02 and 0.01, respectively.
+The main MARPO configuration uses mean token log-
+probability, the maximum-scoring incorrect candidate, and
+the raw signed margin. MACL uses τµ = 1.0, λσ = 0.5, an
+eligibility threshold of dmin = 0.1, and refreshes sampling
+priorities every 100 training steps.
+
+
+Dataset
+Task
+Lang.
+K
+Train
+Valid
+Test
+Candidate Representation
+MASSIVE-en
+Intent classification
+EN
+18
+11,514
+2,033
+2,974
+English label name
+MASSIVE-ch
+Intent classification
+ZH
+18
+11,514
+2,033
+2,974
+Chinese label name
+THUCNews
+Topic classification
+ZH
+14
+56,097
+6,227
+6,254
+Chinese label name
+ContractNLI
+Contract NLI
+EN
+3
+7,191
+1,037
+2,091
+NLI label name
+AQuA
+Mathematical MCQA
+EN
+5
+97,467
+254
+254
+Option letter
+MathQA
+Mathematical MCQA
+EN
+5
+29,837
+4,475
+2,985
+Option letter
+CMExam
+Medical MCQA
+ZH
+5
+51,326
+6,403
+6,405
+Option letter
+CaseHOLD
+Legal MCQA
+EN
+5
+42,509
+5,314
+5,314
+Option letter
+Table 9: Dataset statistics before runtime length filtering. K denotes the candidate-space size. Classification tasks use label
+names as verbalizers, whereas MCQA tasks use option letters.
+System:
+You are a <task> reasoning assistant. Select the correct
+answer from the following candidates:
+<candidate_1, ..., candidate_K>
+After reasoning, output:
+Classification result: <candidate>
+The answer must belong to the candidate set.
+User:
+<input instance>
+First analyze the problem step by step, and then provide the
+final result.
+Table 10: Unified English prompt template. Chinese tasks
+use the corresponding Chinese instructions and the marker
+分类结果：.
+B.5
+Comparison with Candidate-Normalized
+Rewards
+To further investigate the effectiveness of the proposed MA
+reward, we compare it with two alternative reward formu-
+lations that explicitly consider competition among candi-
+date labels. Specifically, we define the candidate-normalized
+gold-label score and its logarithm as:
+qy =
+exp(sy)
+∑︁
+c∈Y exp(sc),
+log qy = sy −log
+∑︂
+c∈Y
+exp(sc),
+(18)
+where sc denotes the length-normalized label score defined
+in Equation 8. For multi-token verbalizers, qy represents a
+distribution induced by the length-normalized scores rather
+than normalized full-sequence probabilities.
+All three reward formulations are evaluated using RLOO
+without standard-deviation normalization and with MACL
+disabled. As shown in Table 11, the proposed MA reward
+outperforms both candidate-normalized alternatives across
+Reward Design
+MASSIVE
+-en
+MathQA
+CMExam
+Candidate Softmax (qy)
+87.00
+80.30
+74.40
+Log Candidate Softmax (log qy)
+88.00
+88.10
+76.30
+MA Reward
+91.50
+89.70
+78.56
+Table 11: Comparison with candidate-normalized reward
+formulations on Qwen3-4B-Instruct using RLOO without
+standard-deviation normalization and with MACL disabled.
+All values are test accuracy (%).
+Label Mapping
+MASSIVE-en
+ContractNLI
+Original labels
+91.50
+85.10
+Fixed letter mapping
+91.56
+84.86
+Random letter mapping
+91.53
+86.84
+Table 12: Impact of label verbalization on MARPO without
+MACL. All values are test accuracy (%).
+all three evaluated datasets. These results further support the
+effectiveness of explicitly modeling the relative advantage of
+the gold label over its strongest incorrect competitor.
+B.6
+Impact of Label Verbalization
+All MCQA answer verbalizers are single tokens under the
+Qwen3 tokenizer, whereas 86.8% (46 out of 53) of the text-
+classification verbalizers are single tokens. To investigate the
+impact of label verbalization, we retrain MARPO without
+MACL on two text classification datasets by mapping the
+original class labels to letters. The mapping is either fixed
+across examples or randomly assigned for each example and
+specified in the prompt.
+As shown in Table 12, replacing the original class labels
+with letters does not systematically reduce classification ac-
+curacy, suggesting that label length alone is insufficient to
+
+
+Dataset
+Gold-only
+MA Reward
+CMExam
+0.8711
+0.9966
+THUCNews
+0.9497
+0.9665
+AQuA
+0.9848
+0.9773
+CaseHOLD
+0.9787
+0.9713
+Table 13: Within-prompt macro-AUC of gold-only likeli-
+hood and margin-aware rewards on four datasets with avail-
+able numerical comparisons. Higher values indicate better
+reward ranking.
+explain the performance differences across task types. Since
+this comparison also changes the verbalizers and prompts
+without retraining the binary-reward baseline, it does not iso-
+late the effect of label length on relative performance gains.
+B.7
+Reward–Decision Alignment Analysis
+Decision Agreement.
+While the MA reward is computed
+from candidate scores conditioned on reasoning prefixes,
+classification accuracy is evaluated using parsed answers
+from greedy-generated responses. To examine their empirical
+consistency, we recompute candidate scores under the gen-
+erated reasoning prefixes and compare the highest-scoring
+candidate with the parsed prediction.
+Across the eight test sets, the agreement rate is at least
+99.9% on each dataset. These results indicate strong em-
+pirical consistency between candidate-based decisions and
+generated predictions. However, since both decisions share
+the same answer position and reasoning context, their agree-
+ment does not establish formal equivalence between the two
+decision rules.
+Reward Ranking Ability.
+We further investigate whether
+the MA reward effectively distinguishes correct reasoning
+trajectories from incorrect ones. For each prompt, we sample
+five responses at temperature 1.0 and compute within-prompt
+reward-ranking AUC over groups containing both correct and
+incorrect responses.
+As shown in Table 13, the MA reward achieves higher
+AUC on CMExam and THUCNews, while gold-only like-
+lihood performs slightly better on AQuA and CaseHOLD.
+These results suggest that the benefit of margin-aware re-
+ward ranking is task dependent.
+B.8
+Computational Efficiency
+We profile three reward designs on AQuA using Qwen3-
+4B-Instruct with five candidates, a batch size of 32, and
+eight rollouts per prompt. All runs use the same hardware
+and training configuration, with validation and checkpointing
+disabled. We report average timings over steps 3–12 of the
+12-step runs.
+As shown in Table 14, the margin reward introduces
+only 6.1% additional per-step cost over binary RLOO and
+0.16% over gold-only scoring. Candidate scores are com-
+puted through batched, detached policy forward passes with-
+out a separate reward model. This comparison measures
+Stage (s/step)
+RLOO
+Gold-only
+Margin
+Rollout generation
+28.98
+28.68
+28.97
+Reward computation
+0.08
+4.16
+4.13
+Old log-probability
+4.44
+4.03
+4.13
+Reference (KL)
+3.88
+3.76
+3.73
+Actor update
+16.74
+16.69
+16.46
+Total step time
+54.16
+57.38
+57.47
+Table 14: Training time per step on AQuA. Gold-only de-
+notes the VeriFree-style likelihood reward rather than its full
+training objective. Total times are directly recorded by the
+profiler.
+reward-scoring overhead rather than the additional cost of
+MACL.
+C
+Case Study and Limitations
+C.1
+Case Study
+To complement the reasoning-stability analysis in Sec-
+tion 5.3, we compare representative generations from GRPO-
+RLOO, VeriFree, and MARPO on the same MathQA exam-
+ple. The outputs are collected from checkpoints at similar
+training stages.
+Table 16 presents the complete input prompt and the cor-
+responding generations. The gold answer is option a.
+Dataset
+GRPO
+MARPO
+∆
+Semantically overlapping labels
+EMOTION
+89.50
+88.60
+−0.90
+SST-5
+56.65
+52.65
+−4.00
+Large candidate space
+iFlytek
+59.80
+52.00
+−7.80
+Limited accuracy headroom
+ARC-Challenge
+94.25
+94.25
+0.00
+SecBench
+94.14
+93.65
+−0.49
+Table 15: Representative boundary conditions of MARPO.
+The improvement ∆is measured in percentage points relative
+to GRPO.
+In this example, the outcome-based reward fails to preserve
+the requested reasoning process and yields an answer-only
+response. The likelihood-based reward retains an explicit
+chain of thought, but an early calculation error develops into
+repeated self-confirmation. In contrast, MARPO produces a
+concise derivation whose intermediate calculations directly
+support the correct answer. This behavior is consistent with
+the aggregate analysis in Section 5.3: MARPO better pre-
+serves explicit reasoning than GRPO-RLOO while avoiding
+the repetitive degeneration observed with VeriFree.
+
+
+Input Prompt
+System:
+You are a math reasoning assistant. Given a word problem and five candidate answer options, your task is to determine which option is
+correct.
+Candidate options: a, b, c, d, e
+After thinking, output your answer in the following format:
+Classification result: <option letter>
+Note: You must choose from the given candidate options; do not invent new answers or option letters.
+User:
+Please solve the following word problem and select the correct option from the five candidates.
+Problem:
+A shopkeeper sold an article after offering a discount of 5% and earned a profit of 31.1%. What would have been the percentage profit
+if no discount had been offered?
+Options:
+a) 38
+b) 27.675
+c) 30
+d) data inadequate
+e) none of these
+First reason step by step about the problem, and then give the classification result as the option letter.
+Method
+Generated Reasoning
+Answer
+Observation
+GRPO-RLOO
+No explicit reasoning is generated. The model directly outputs
+Classification result: b.
+b
+Incorrect. The requested
+chain of thought collapses
+into an answer-only re-
+sponse.
+VeriFree
+The model incorrectly computes 100 × 1.311 × 0.95 = 124.545
+and derives a profit of 24.545%. It then chooses the closest option,
+b. After reaching this answer, the generation repeatedly confirms
+that b is a valid candidate and reproduces Classification
+result: b many times.
+b
+Incorrect.
+The
+solution
+applies
+the
+discount
+in
+the
+wrong
+direction
+and
+subsequently
+de-
+generates
+into
+repetitive
+self-confirmation.
+MARPO
+Let the cost price be 100. A profit of 31.1% after discount gives
+a discounted selling price of 131.1. Since this equals 95% of the
+marked price, the marked price is 131.1/0.95 = 138. Without the
+discount, the profit is therefore 138 −100 = 38%.
+a
+Correct.
+The
+reasoning
+is complete, concise, and
+consistent with the final an-
+swer.
+Table 16: MathQA input and representative generations from three reward designs. The gold answer is option a. GRPO-RLOO
+produces an answer-only response, while VeriFree generates an incorrect and highly repetitive trajectory. MARPO preserves a
+coherent reasoning chain and predicts the correct option.
+C.2
+Limitations
+Table 15 summarizes representative settings in which
+MARPO provides limited gains or underperforms the
+outcome-based baseline.
+First, semantically overlapping or ordinal labels, such as
+those in EMOTION and SST-5, may not form clear decision
+boundaries, causing the strongest negative to overemphasize
+small differences between neighboring labels. Second, in
+large candidate spaces such as iFlytek, several incorrect can-
+didates may receivesimilarscores, makingthestrongestcom-
+petitor unstable and increasing scoring cost. Third, MACL
+offers limited benefit when the baseline is already near satu-
+ration, as on ARC-Challenge and SecBench.
+More broadly, MARPO requires an explicitly enumerable
+candidate space, and its cost grows with the number and
+length of candidate verbalizers. It is therefore less suitable
+for open-ended generation or very large label spaces. Fu-
+ture work may explore more robust negative aggregation and
+scalable candidate selection.

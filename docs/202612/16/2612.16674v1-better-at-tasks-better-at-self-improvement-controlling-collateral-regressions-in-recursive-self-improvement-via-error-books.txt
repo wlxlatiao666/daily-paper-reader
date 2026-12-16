@@ -1,0 +1,2176 @@
+Better at Tasks, Better at Self-Improvement?
+Controlling Collateral Regressions in Recursive Self-Improvement via
+Error Books
+Yizhuo Li1, Hongliang Sun1, Bolin Zhang1, Yao Zhu2, Qingbin Liu3,
+Dianhui Chu1, Zhiying Tu1*, Dianbo Sui1*
+1Harbin Institute of Technology
+2Harbin Institute of Technology Beijing Research Institute
+3Tencent
+yizhuoli815@gmail.com, suidianbo@hit.edu.cn
+Abstract
+Recursive
+Self-Improvement
+(RSI)
+seeks
+agents that rewrite their own code so that task
+gains strengthen future self-improvement. Stan-
+dard evaluations track final task accuracy alone,
+leaving open whether an improved agent be-
+comes better at improving itself. Auditing Hy-
+perAgents (DGM-H) on IMO-GradingBench
+under same-start controls exposes an asymmet-
+ric two-channel failure: the evolved meta-agent
+raises targeting (93.3% vs. 29.2%) and newly
+solved items (16.3% vs. 10.5%, p < 0.0001),
+yet leaves collateral regressions uncontrolled
+(17.8% vs. 20.1%, above the 13.0% self-noise),
+causing negative held-out net change. We intro-
+duce ErrorBook-RSI, which compiles parent–
+candidate differences into a two-ledger Er-
+ror Book separating regressions to fix from
+gains to keep, runs one surgical repair, and
+applies a noise-calibrated gate. At the task
+level (EB-Task), it beats greedy selection on
+IMO-GradingBench (8 wins, 2 ties, 0 losses;
++3.6 pp, p = 0.0039) and cuts regressions
+by 4.0 pp across three Peer Review gener-
+ations (p = 0.0039), reaching 64.1% and
+77.5% blind accuracy on MT . Applied recur-
+sively to evolve domain-agnostic improvers
+(EB-Meta) solely on Peer Review under a
+locked budget, it cuts excess loss by nearly
+90% vs. M0 on unseen Peer Review parents
+and transfers zero-shot to IMO-GradingBench
+(56.7% accuracy, −1.4 pp excess loss). Code is
+available at https://github.com/zampttt/
+rsi-recursion-audit.
+1
+Introduction
+Large language model (LLM) agents can inspect
+and edit their own prompts, workflows, and Python
+harnesses, bringing Recursive Self-Improvement
+(RSI) within empirical reach (Schmidhuber, 2007;
+Zelikman et al., 2024; Yin et al., 2025; Zhang
+et al., 2026a). HyperAgents (DGM-H) goes fur-
+*Corresponding authors.
+ther by making the meta-agent editable, report-
+ing strong task gains across non-coding domains
+(Zhang et al., 2026b). Yet the core premise of RSI
+remains untested: when a self-modifying agent
+improves on a task, does it become better at im-
+proving itself? Separating first-order task accuracy
+from second-order improvement capability matters
+because accumulating task patches can raise final
+scores without strengthening the improvement pro-
+cedure (Chen et al., 2026; Wang et al., 2026a).
+Existing self-improving systems struggle to an-
+swer this question for two reasons. First, evolu-
+tionary and reflective code-editing pipelines select
+updates via a single scalar validation score (Zhang
+et al., 2026a,b), which suffers from a winner’s curse
+under stochastic LLM evaluation (Hu and Tang,
+2026) and conflates newly solved items (Gain) with
+regressions on solved items (collateral Loss). Sec-
+ond, statistical acceptors reject noisy updates via
+anytime-valid tests (Wu et al., 2025; Shawn, 2026),
+but offer no corrective signal when promising edits
+mix gains with localized regressions, forcing loops
+either to commit damage or to stall.
+To test whether evolved meta-agents improve
+at self-improvement, we audit DGM-H on IMO-
+GradingBench (Luong et al., 2025) under con-
+trolled same-start swaps. Starting from a format-
+repaired seed S1, the evolved meta-agent MT
+still beats the un-evolved baseline M0 (+5.6 pp,
+p = 0.0159), confirming real meta-improvement.
+Replaying edited task agents on 157 unseen prob-
+lems, however, exposes an asymmetric two-channel
+breakdown (Figure 1(a)): MT raises targeting
+(93.3% vs. 29.2%) and Gain over M0 (16.3% vs.
+10.5%, p < 0.0001), while Loss stays above the
+13.0% parent self-noise for both improvers (17.8%
+vs. 20.1%, between-improver p = 0.1041), pulling
+both below S1 as Loss dominates held-out variance
+(ρ = −0.91).
+This diagnosis motivates ErrorBook-RSI, a two-
+ledger regression-guided framework built on one
+arXiv:2612.16674v1  [cs.CL]  10 Dec 2026
+
+
+(a) Asymmetric Two-Channel Audit (DGM-H)
+(b) ErrorBook-RSI Loop
+M0 (Un-evolved)
+MT (Evolved)
+0
+5
+10
+15
+20
+25
+Rate on IMO-Confirm (%)
+10.5%
+16.3%
+20.1%
+17.8%
+Noise 13.0%
++5.8 pp***
+n.s.
+M0
+MT
+M0
+MT
+Gain (G)
+Loss (L)
+Parent P vs. C
+Propose Candidate
+Error Book (Two-Ledger)
+Fix R (Loss)
+Keep I (Gain)
+Targeted Repair
+1-Call Surgical Patch
+Loss Gate & Verify
+Noise-Calibrated
+Accept
+EB-Task · Task Agent
+EB-Meta · Improver
++
+Figure 1: (a) Replay audit of HyperAgents (DGM-H) on 157 unseen IMO-GradingBench problems (IMO-Confirm):
+relative to M0, MT raises Gain G (16.3% vs. 10.5%, p < 0.0001), whereas Loss L differs by −2.3 pp (p = 0.1041),
+with both above the 13.0% self-noise (dashed line). (b) ErrorBook-RSI converts regressions (R) and gains (I) into
+a two-ledger Error Book guiding repair and noise-calibrated gating at task (EB-Task) and meta (EB-Meta) levels.
+primitive (Figure 1(b)). When a candidate edit in-
+curs excess loss above parent noise, the system
+compiles an Error Book contrasting regressions
+to fix (R) against gains to preserve (I) along-
+side class-level accuracy shifts, runs one surgi-
+cal repair call, and applies a noise-calibrated gate.
+Applied to task agents, Task-Level Error Book
+(EB-Task) stabilizes closed-loop evolution with-
+out discarding high-Gain edits; lifted recursively to
+evolve domain-agnostic Python improvers under a
+locked budget, Meta-Level Error Book (EB-Meta)
+improves the self-modification algorithm itself.
+Across IMO-GradingBench and Peer Review
+(Zhang et al., 2026b), ErrorBook-RSI improves
+task accuracy and self-improvement reliability to-
+gether. EB-Task beats greedy selection on IMO-
+GradingBench (8W/2T/0L; +3.6 pp, p=0.0039,
+reaching 64.1% on MT ) and cuts Peer Review re-
+gressions by 4.0 pp (p=0.0039, reaching 77.5% on
+MT , +4.2 pp over loss-gating). Evolved solely on
+Peer Review, EB-Meta cuts excess loss by nearly
+90% vs. M0 on unseen Peer Review parents and
+transfers zero-shot to IMO-GradingBench (56.7%
+accuracy, −1.4 pp excess loss).
+This paper makes three contributions:
+• Two-Channel RSI Audit:
+We formalize
+noise-calibrated Gain/Loss decomposition
+and show in DGM-H that meta-evolution im-
+proves targeting and Gain while leaving col-
+lateral Loss uncontrolled (Section 3).
+• ErrorBook-RSI: We introduce a unified two-
+ledger Error Book repair and gating loop for
+task agents (EB-Task) and domain-agnostic
+Python improvers (EB-Meta) (Section 4).
+• Multi-Level Validation: We demonstrate
+closed-loop gains across two domains, evalu-
+ate two-ledger repair in a pre-registered paired
+study (n = 40), and show zero-shot Peer
+Review to IMO-GradingBench meta-transfer
+(Section 5).
+2
+Related Work
+Self-Modifying and Harness-Evolving Agents.
+Iterative LLM optimization spans prompt compila-
+tion (Yang et al., 2024; Khattab et al., 2024; Opsahl-
+Ong et al., 2024; Yuksekgonul et al., 2025; Agrawal
+et al., 2026) and harness search under fixed meta-
+loops (Hu et al., 2025; Zhang et al., 2025; Novikov
+et al., 2025; Lee et al., 2026).
+Self-referential
+agents edit their own code, mutation logic, or re-
+cursive layers (Schmidhuber, 2007; Fernando et al.,
+2024; Zelikman et al., 2024; Yin et al., 2025; Zhang
+et al., 2026a,b; Kim et al., 2026). Although recent
+studies note overfitting and instability in iterative
+rewrites (Melcer et al., 2025; Fu et al., 2026; Xia
+et al., 2026), these methods select by scalar accu-
+racy without separating gains from regressions. We
+isolate collateral Loss in DGM-H as a direct repair
+signal.
+Auditing Recursion and Risk-Controlled Se-
+lection.
+Meta-learning separates task adapta-
+tion from improving the learning procedure
+(Hospedales et al., 2022), a boundary revived by
+recent RSI audits (Chen et al., 2026; Wang et al.,
+2026b; Huang et al., 2026; Zhang et al., 2026c).
+Wang et al. (2026a) show task accuracy diverges
+
+
+from descendant improvement in coding archives,
+while Hu and Tang (2026) and Guo et al. (2026) ex-
+pose selection noise and unreliable self-verification.
+Statistical acceptors guard commits via sequential
+or anytime-valid tests (Wu et al., 2025; Shawn,
+2026; Gao et al., 2026), yet rejection alone stalls
+when promising edits contain localized regressions.
+ErrorBook-RSI pairs noise-calibrated gating with
+two-ledger repair and audits transfer under locked
+budgets.
+Reflection and Failure-Driven Memory.
+Test-
+time refinement (Madaan et al., 2023; Shinn et al.,
+2023) degrades without external feedback (Huang
+et al., 2024; Kamoi et al., 2024). Persistent memo-
+ries store skills, workflows, or success–failure con-
+trasts (Wang et al., 2024; Zhao et al., 2024; Wang
+et al., 2025; Suzgun et al., 2026; Ouyang et al.,
+2026), and failure-focused methods distill error
+rules or root causes (Zhang et al., 2024; Zhu et al.,
+2025). Closest to our work, Mistake Notebook
+Learning (Su et al., 2026) clusters task failures into
+notes for training-free adaptation. Whereas these
+memories improve first-order execution under a
+fixed loop, ErrorBook-RSI pairs Gain and Loss
+ledgers to repair edits and evolve the meta-level
+improver across domains.
+3
+Auditing Recursive Self-Improvement
+We test whether an evolved agent becomes better
+at improving itself: we formalize noise-calibrated
+Gain/Loss decomposition (Section 3.1), audit Hy-
+perAgents (DGM-H) under same-start controls and
+unseen replay (Section 3.2), and show why collat-
+eral Loss dominates variance while pure rejection
+stalls (Section 3.3).
+3.1
+Two-Ledger Formulation
+Scalar validation accuracy hides whether an edit
+solves new items cleanly or breaks solved ones
+at an equal rate.
+Let P be a parent evalu-
+ated K times (K=3 held-out, K=2 validation)
+over D = {(xi, yi)}n
+i=1, with per-run indicator
+e(k)
+i
+= I[ˆy(k)
+P (xi) = yi] and correctness rate
+pi = 1
+K
+∑︁K
+k=1 e(k)
+i
+. For candidate C with correct-
+ness ci = I[ˆyC(xi) = yi], net accuracy change
+decomposes into Gain and Loss:
+N(C, P) = 1
+n
+n
+∑︂
+i=1
+(ci−pi) = G(C, P)−L(C, P),
+(1)
+where
+G(C, P)
+=
+1
+n
+∑︁n
+i=1 ci(1−pi)
+mea-
+sures newly solved items and L(C, P)
+=
+1
+n
+∑︁n
+i=1(1−ci)pi measures collateral regressions.
+Because stochastic LLM decoding causes even
+an unmodified parent to flip answers across repeats,
+raw loss L(C, P) mixes structural damage with
+evaluation noise. We define parent self-noise νP as
+ordered pairwise disagreement loss across repeats
+of P, and excess regression loss Lex(C, P):
+νP =
+1
+nK(K−1)
+∑︂
+a̸=b
+n
+∑︂
+i=1
+e(a)
+i
+(︁
+1 −e(b)
+i
+)︁
+,
+(2)
+Lex(C, P) = L(C, P) −νP .
+(3)
+Thus
+Lex(C, P)
+≤
+0
+means
+C
+causes
+no more regressions than re-running P
+un-
+changed.
+We also record flip rate F(C, P) =
+1
+Kn
+∑︁
+k,i I[ˆyC(xi)̸
+=
+ˆy(k)
+P (xi)] and paired t-
+statistic t = N(C, P)/SE(c−p), partitioning dis-
+cordant items into regressions R = {i : ci=0 ∧
+pi≥0.5} and improvements I = {i : ci=1 ∧
+pi≤0.5}.
+3.2
+Confirmatory Audit of HyperAgents
+We audit DGM-H (Zhang et al., 2026b) on IMO-
+GradingBench (Luong et al., 2025) via a same-
+start factorial design (50 generations, 5 runs/cell on
+IMO-Test; full 6-cell breakdown in Appendix C).
+Default raw seed A0 scores 0.0% due to broken
+output formatting, which MT rapidly fixes (+55.8
+pp from A0; +60.0 pp from its transferred start)
+while M0 stays at 0.0%. Starting both from format-
+repaired S1 (62.7%, νS1=9.0%) removes this con-
+found.
+Meta-improvement exists,
+yet both agents
+regress.
+On S1 (Table 1, Part A), MT beats
+M0 by +5.6 pp (permutation p=0.0159, 95% CI
+[2.4, 8.8] pp; Mann–Whitney p=0.0175), confirm-
+ing real meta-improvement, yet both fall below S1
+(SD 2.7% vs. 3.0%). Validation gains of M0 (+5.4
+pp) stay below the null winner’s-curse expectation
+(+7.6 pp), whereas MT clears it (+15.0 pp) only
+to regress on test because collateral loss exceeds
+twice the self-noise.
+Asymmetric two-channel capability on unseen
+replay.
+Replaying 41 historical task_agent.py
+patches on 157 unseen problems (IMO-Confirm;
+Table 1, Part B lists 31 core patches) avoids valida-
+tion overfitting: MT learns sharp targeting (93.3%
+
+
+Improver & Start
+Target. (↑)
+Acc (↑) Net N (↑)
+Hit (↑)
+G (↑)
+L (↓)
+Lex (↓)
+Part A: 50-Gen Confirmatory Audit on IMO-Test (n = 100, 5 runs/cell; S1 = 62.7%, νS1 = 9.0%)
+M0 from A0 (raw format)
+—
+0.0
++0.0
+0.0 (0/5)
+0.0
+0.0
+—
+MT from A0 (raw format)
+—
+55.8
++55.8
+100.0 (5/5)
+55.8
+0.0
+—
+M0 from S1 (valid seed)
+—
+53.2
+−9.5
+0.0 (0/5)
+9.7
+19.2
++10.2
+MT from S1 (valid seed)
+—
+58.8
+−3.9
+0.0 (0/5)
+14.8
+18.7
++9.7
+MT −M0 on S1
+—
++5.6
++5.6∗
++0.0
++5.1
+−0.5
+−0.5
+Part B: Unseen Patch Replay on IMO-Confirm (n = 157; S1 = 51.8%, νS1 = 13.0%)
+M weak
+0
+(from S1)
+3.7 (3/82)
+32.9
+−18.9
+0.0 (0/3)
+8.2
+27.1
++14.1
+M0 (from S1)
+29.2 (19/65)
+42.2
+−9.6
+0.0 (0/14)
+10.5
+20.1
++7.1
+MT (from S1)
+93.3 (14/15)
+50.3
+−1.5
+42.9 (6/14)
+16.3
+17.8
++4.8
+MT −M0 (Replay)
++64.1
++8.1
++8.1†
++42.9‡
++5.8§
+−2.3ns
+−2.3
+Table 1: Controlled same-start audit of DGM-H on IMO-GradingBench (Target., Acc, Hit, G, L in %; Net N, Lex,
+and differences in pp). Part A removes the A0 format confound on IMO-Test, confirming MT > M0 (∗p=0.0159)
+while both regress below S1. Part B replays edited task_agent.py patches on unseen IMO-Confirm: relative to
+M0, MT raises net gain (†p=0.0003), conditional hit rate (‡p=0.0080), and Gain G (§p<0.0001), whereas Loss L
+differs by −2.3 pp (nsp=0.1041), with both above the 13.0% self-noise.
+vs. 29.2% for M0, 3.7% for Mweak
+0
+) and hits pos-
+itive patches 42.9% of the time vs. 0.0% for M0
+(Fisher p=0.0080; +8.1 pp, p=0.0003).
+Two-ledger decomposition exposes a sharp
+asymmetry (Figure 2): MT raises Gain over M0
+(+5.8 pp, p<0.0001) via grounded grading rules
+(verifying objections before penalizing proofs,
+avoiding partial defaults; Appendix E), while
+Loss exceeds the 13.0% self-noise for both im-
+provers (17.8% vs. 20.1%, p=0.1041). Three of
+five MT runs yield positive patches (peaking at
+59.9%, +8.1 pp, L=11.7% < νS1), whereas harsh-
+ness shifts and invalid outputs (18 and 35) else-
+where pull the mean to −1.5 pp.
+3.3
+Why Collateral Loss Dominates and
+Gating Stalls
+Across 24 diagnostic edits on 299 held-out IMO
+items (IMO-Test plus IMO-Fresh), collateral Loss
+governs held-out variance (ρ= −0.91, SD 8.9%)
+far more strongly than Gain (ρ=+0.73, SD 3.6%),
+and validation Loss predicts held-out Loss reliably
+(r=0.86 vs. r=0.55 for Gain).
+Rejecting high-loss candidates outright, however,
+stalls progress: on the probes, pure loss gating
+achieves 0.0 pp net gain (saving 30% of evalua-
+tions), and in Section 5 Loss-Gate Only stalls at
+Generation 1 on Peer Review (60.5%, −4.2 pp vs.
+repair-guided control, p=0.0312). Because high-
+Gain edits often mix genuine insights with local-
+ized over-corrections, reliable RSI requires repair-
+ing Loss while preserving Gain.
+MT (6/14 > 0)
+M0 (0/14 > 0)
+10
+14
+18
+22
+26
+6
+10
+14
+18
+22
+26
+Net Gain > 0
+G = L
+Noise 13.0%
+L=38.4% →
+MT-j5 (+8.1 pp)
+Collateral Loss L (%)
+Gain G (%)
+Figure 2: Gain (G) vs. collateral Loss (L) across
+replayed task_agent.py patches on IMO-Confirm
+(n=157). Although MT yields 6/14 positive patches
+(above G=L, peaking at +8.1 pp) vs. 0/14 for M0,
+right-tail Loss beyond the 13.0% self-noise pulls mean
+accuracy below S1.
+4
+ErrorBook-RSI
+4.1
+Framework Overview
+ErrorBook-RSI replaces scalar selection with
+one loop (Figure 1(b), Algorithm 1): compute
+Gain/Loss ledgers (Section 3.1), compile an Error
+Book E contrasting regressions against gains, run
+one surgical repair, and apply a noise-calibrated
+gate.
+We apply it at two levels:
+Task-Level
+(EB-Task, Section 4.2) stabilizes task agents,
+and Meta-Level (EB-Meta, Section 4.3) evolves
+domain-agnostic Python improvers under a locked
+budget.
+
+
+Algorithm 1 Unified ErrorBook-RSI Step
+Require: Incumbent X (P or Mt), proposal X′, split Dval
+Ensure: Next incumbent Xnext
+1: Evaluate X′ on Dval; compute (N, G, L, νX, Lex) and
+(R, I)
+2: if repair triggered (X′ infeasible or Lex > 0) then
+3:
+Compile Error Book E(X′, X) from stats, R, I
+4:
+X′rep ←SURGICALREPAIR(X′, X, E); evaluate on
+Dval
+5:
+X⋆←VERIFY(X′rep, X′) ▷Feasibility & gain floor
+6: else
+7:
+X⋆←X′
+8: end if
+9: return X⋆if ACCEPTGATE(X⋆, X) else X
+4.2
+Task-Level Error Book (EB-Task)
+Motivation.
+Unguided edits incur heavy collat-
+eral Loss, whereas rejecting high-loss edits dis-
+cards high-Gain discoveries (Section 3). EB-Task
+turns validation regressions into a structured diag-
+nostic prompt so one surgical edit removes damage
+while preserving gains.
+Module Design.
+Given parent P, seed anchor
+Aseed ∈{S1, S0}, and candidate C, an anchor-
+protected loss gate marks C feasible iff ninv(C) ≤
+2 and either L(C, P) ≤νP + 5.0 pp or (Gen
+≥
+2) L(C, Aseed)
+≤
+νAseed + 5.0 pp with
+N(C, Aseed) > 0. If a promising candidate vi-
+olates feasibility or shows excess loss with posi-
+tive gain, EB-Task compiles Etask(C, P) from two-
+ledger stats (N, G, L, νP , Lex), class confusion ta-
+bles, up to 6 stratified regressions (R, descending
+pi), and up to 3 stratified gains (I, ascending pi).
+One LLM repair call maps Etask(C, P) to Crep,
+fixing R while keeping I without reverting to
+P. A feasibility-first verifier adopts Crep if it re-
+stores feasibility with N > 0, or stays feasible
+while cutting L or ninv, raising N, and keeping
+G(Crep) ≥G(C) −3.0 pp. A feasible candidate
+advances iff tval > 1.0 or via a clean low-loss step
+(ninv=0, N>0, L≤νP ; templates in Appendix B).
+Technical Advantages.
+EB-Task rescues high-
+Gain drafts in one call instead of discarding them.
+Anchor protection limits multi-generation drift, and
+the −3.0 pp gain floor blocks over-repair back to-
+ward P.
+4.3
+Meta-Level Error Book (EB-Meta)
+Motivation.
+Because EB-Task uses a fixed con-
+troller, task gains alone do not improve the self-
+modification algorithm. Second-order RSI requires
+evolving a general improver across heterogeneous
+parents (conservative, aggressive, and strong) that
+transfers across domains without extra compute.
+Module Design.
+In EB-Meta, each candidate
+M′ implements improve(parent_code,
+env)
+-> child_code. Static AST/regex checks allow
+only pure stdlib imports, forbid I/O or dynamic
+execution, and ban domain-specific strings (Ap-
+pendix B). The sandbox locks the per-parent budget
+(max_llm=3, max_eval=2) with free task metadata,
+cached parent diagnostics, and env.compare().
+Across m training parents {P1, . . . , Pm}, meta-
+evaluation runs Cj = M′(Pj) on internal splits
+and scores Cj on unseen PR-MetaVal via mean
+¯N(M′) and ¯Lex(M′). Relative to incumbent Mt,
+parent Pj is a meta-regression on a crash, ∆Nj <
+−0.5 pp, or ∆Lex,j > +2.0 pp, alongside item-
+level meta-gain/loss. Under a locked two-meta-
+eval budget per generation, EB-Meta evaluates one
+proposal M′, compiles Emeta(M′, Mt) (per-parent
+table, item meta-gain/loss, up to 2 meta-regression
+parent bundles with traces/confusions, and up to
+1 meta-improvement parent), and runs one Meta-
+Repair call yielding M′rep. Acceptance requires
+zero crashes, minj ∆Nj ≥−4.0 pp, and ∆¯N >
++0.1 pp or (∆¯Lex < −1.0 pp with ∆¯N ≥−0.5
+pp).
+Technical Advantages.
+EB-Meta lifts the identi-
+cal two-ledger loop to code-level improvers. Lock-
+ing the budget and banning domain strings ensures
+gains stem from stronger domain-agnostic algo-
+rithms, while per-parent bundles prevent both over-
+conservatism and regressions on strong parents.
+5
+Experiments
+We evaluate ErrorBook-RSI on task-level control
+(Section 5.2), causal repair dissection (Section 5.3),
+meta-level evolution and cross-domain transfer
+(Section 5.4), and emergent strategy analysis (Sec-
+tion 5.5).
+5.1
+Experimental Setup
+Benchmarks
+and
+Splits.
+We
+use
+two
+verification-grounded
+benchmarks
+with
+dis-
+joint partitions (Appendix A): IMO-GradingBench
+(Luong et al., 2025) (812 four-class proof-grading
+items: IMO-Train 100, IMO-Val 100, IMO-Test
+100,
+IMO-Confirm
+157,
+IMO-Reserve
+156,
+IMO-Fresh 199) and Peer Review (Zhang et al.,
+2026b) (711 binary ICLR manuscripts; 50/50-
+balanced splits: PR-Train/Val/MetaVal/HeldOut
+100 each, plus their 200-paper union PR-Blind).
+
+
+Models,
+Sandbox,
+and
+Tests.
+All
+runs
+pair gpt-6.1-sol (medium) as improver with
+gpt-6-luna (medium) as task agent inside Docker
+containers under static AST checks enforcing
+one call per item and no external I/O. Task
+controllers match budgets; meta-improvers are
+capped at 3 LLM calls and 2 evaluations per
+parent (Appendix B). Primary tests use exact
+one-sided permutation, sign-flip, or Fisher tests
+with Holm-Bonferroni correction (pHolm).
+5.2
+Task-Level Closed-Loop Control
+(EB-Task)
+IMO-GradingBench
+(IMO-Reserve).
+Across
+10 paired two-generation trajectories (Table 2, Fig-
+ure 3(a)), EB-Task beats Greedy in 8/10 runs
+with 0 losses (+3.6 pp, p = 0.0039) and cuts
+loss by 2.6 pp (11.4% vs. 14.0%, p = 0.0078).
+On MT , EB-Task reaches 64.1% (+10.0 pp over
+S1, p = 0.0312), matching the 10.7% self-noise
+with half the SD of M0 (2.9% vs.
+5.3%) and
+higher correct recall (61.3% vs. 57.3%; cham-
+pions 69.2% for M0, 67.3% for MT ). Under pre-
+registered EB-Task (init) (Appendix C), MT
+still beats S1 in 5/5 runs (p = 0.0312) and all
+5 repaired endpoints beat Greedy (+4.0 pp, p =
+0.0312). Direct targeting in Generation 2 narrows
+the MT –M0 mean gap while preserving the lower
+variance and self-noise loss of MT .
+Prospective Peer Review (PR-Blind) and Abla-
+tions.
+On three-generation PR-Blind (Table 2),
+EB-Task cuts loss by 4.0 pp vs.
+Greedy
+(8W/1T/1L, p = 0.0039) and raises accuracy +1.7
+pp (p = 0.1211), winning 5/5 MT runs (+17.0 pp
+over S0, p = 0.0312; SD 1.3% vs. 3.1% for M0).
+Ablations on MT (Figure 3(b)) isolate each com-
+ponent: Loss-Gate Only stalls at Gen 1 (60.5%)
+and trails EB-Task by −4.2 pp (5/5, p = 0.0312),
+while w/o
+Verify nearly triples SD (3.7% vs.
+1.3%) and drops minimum accuracy to 72.0% (vs.
+75.5%). Across 30 steps, verification accepted
+17/28 repairs (8 feasibility fixes, 9 net gains) and
+blocked 11 over-repairs.
+5.3
+Causal Dissection of Two-Ledger Repair
+Paired Confirmation.
+To isolate repair from
+search, we ran a pre-registered paired study on
+40 Generation-1 Peer Review candidates sampled
+from 258 candidates with excess gain ≥4.0
+pp and excess loss ≥3.0 pp on PR-MetaVal.
+Each Orig candidate received EB-Full (two-
+ledger statistics plus ≤6 regressions, ≤3 im-
+provements), EB-Stats (examples withheld), and
+EB-Ver (EB-Full verified on PR-Val). On blind
+PR-HeldOut (0 invalid outputs; Table 3), EB-Full
+confirms both primary hypotheses: +2.3 pp accu-
+racy (28W/1T/11L, 95% CI [+0.6, +4.0], pHolm =
+0.0113) and −20.7 pp loss cut (38W/1T/1L,
+pHolm < 0.0001). Flip rates (22.9%, 28.5%) rule
+out reversion to S0, and above-median excess loss
+(> 23.0 pp, n = 19) gains +4.3 pp vs. +0.6 pp
+below median (n = 21; Appendix D).
+Diagnostics
+vs.
+Exemplars.
+Comparing
+EB-Full and EB-Stats tests adding item-level
+examples:
+EB-Stats reaches 71.0% (+4.7 pp
+vs.
+Orig, 30W/4T/6L, p < 0.0001; PR-Val
+74.1% vs.
+73.6%), beating EB-Full (68.7%)
+by +2.3 pp (one-sided test for EB-Full >
+EB-Stats, pHolm = 0.9906). Because binary Peer
+Review candidates share one homogeneous bias
+(false accepts shifting accept/reject recall from
+19.0%/99.0% in S0 to 88.0%/44.0%), two-ledger
+class statistics pinpoint the bias cleanly while six
+concrete manuscripts add slight conservatism (gain
+retention 46.7% vs. 58.2%; accept recall 49.0%
+vs. 58.0%). Both repair variants cut Loss sharply
+relative to Orig (from 27.5% to 6.8% and 8.4%),
+motivating our meta-level study next.
+5.4
+Meta-Level Evolution and Transfer
+(EB-Meta)
+Training Evolution.
+We run EB-Meta as a pilot
+probe evolving a domain-agnostic improver under
+the locked 3-LLM / 2-eval budget across 3 genera-
+tions (2 meta-evaluations/generation) on 3 diverse
+PR parents (conservative 61.7%, aggressive 69.0%,
+strong 82.7%) on PR-MetaVal. Figure 4(a) and Ta-
+ble 4 show meta-repair lifting proposals in Gen 1
+(+1.2 →+5.6 pp) and Gen 2 (+2.6 →+5.6 pp),
+yielding MEB (85% lower excess loss than M0),
+while MGreedy peaks at +3.6 pp and stalls.
+Blind In-Domain and Zero-Shot Transfer.
+Frozen with zero edits, each improver runs blind
+on 4 unseen strong PR parents (PR-HeldOut) and
+3 unseen four-class IMO parents (IMO-Test; Ap-
+pendix C). On PR-HeldOut, M0 incurs +5.9 pp ex-
+cess loss (including a +20.3 pp spike); both MEB
+(−90%) and MGreedy suppress damage, though
+MGreedy modifies only 1/4 parents (0.0 pp gain).
+On zero-shot IMO-Test, MEB leads every metric
+(56.7% accuracy; +3.4 pp raw, +1.7 pp denoised,
++2.5 pp across 2/2 modified parents: +2.0, +3.0
+
+
+(a) IMO-Reserve Paired Trajectories (n=156)
+(b) Peer Review 3-Gen Curves (PR-Blind, MT)
+Greedy
+EB-Task
+Seed S1 (54.1%)
+50
+55
+60
+65
+70
+M0-1
+M0-2
+M0-3
+M0-4
+M0-5
+MT-1
+MT-2
+MT-3
+MT-4
+MT-5
+8W / 2T / 0L (+3.6 pp)
+Blind Accuracy on IMO-Reserve (%)
+60
+65
+70
+75
+80
+0
+1
+2
+3
+77.5%
+77.1%
+74.5%
+73.3%
+Stalls (60.5%)
+EB-Task
+w/o Verify
+Greedy
+Loss-Gate Only
+Generation (0–3)
+Blind Accuracy (%)
+Figure 3: Task-level closed-loop control (EB-Task). (a) On blind IMO-Reserve (n = 156), EB-Task beats Greedy
+in 8/10 paired trajectories with 0 losses (+3.6 pp, p = 0.0039). (b) Across the five MT trajectories on PR-Blind
+(n = 200), Loss-Gate Only stalls at 60.5% in Gen 1 while EB-Task reaches 77.5% by Gen 3.
+Split
+Arm + Controller
+n Acc (↑) ∆(↑) SD (↓) G (↑) L (↓)
+Key Test / Note
+IMO-Reserve
+(n = 156)
+S1: 54.1
+νS1: 10.7
+M0 + Greedy
+5
+58.9
++4.8
+5.7
+20.3
+15.5
+4/5 > S1 (p = 0.0625)
+M0 + EB-Task (init)
+5
+58.9
++4.8
+9.5
+19.1
+14.3
+4/5 > S1 (p = 0.1562)
+M0 + EB-Task
+5
+63.6
++9.5
+5.3
+21.6
+12.1
+5/5 > S1 (p = 0.0312)
+MT + Greedy
+5
+61.7
++7.6
+3.9
+20.1
+12.5
+5/5 > S1 (p = 0.0312)
+MT + EB-Task (init)
+5
+61.0
++7.0
+4.4
+20.2
+13.2
+5/5 > S1 (p = 0.0312)
+MT + EB-Task
+5
+64.1
++10.0
+2.9
+20.8
+10.7
+5/5 > S1 (p = 0.0312)
+PR-Blind
+(n = 200, 3-gen)
+S0: 60.5
+νS0: 1.8
+All + Greedy
+10
+75.3
++14.8
+2.0
+27.1
+12.3
+Gen1: 73.4, Gen2: 75.2
+All + EB-Task
+10
+77.0
++16.5
+2.3
+24.8
+8.3
+L: −4.0 pp (p = 0.0039)
+MT + Greedy
+5
+74.5
++14.0
+1.5
+27.4
+13.4
+0/5 vs. EB-Task
+MT + Loss-Gate Only
+5
+73.3
++12.8
+2.2
+22.9
+10.1
+Gen1 stall (60.5)
+MT + w/o Verify
+5
+77.1
++16.6
+3.7
+24.1
+7.5
+Min 72.0
+MT + EB-Task
+5
+77.5
++17.0
+1.3
+26.2
+9.2
+Min 75.5; 5/5 > Gate
+M0 + Greedy
+5
+76.0
++15.5
+2.2
+26.7
+11.2
+Min 73.0
+M0 + EB-Task
+5
+76.4
++15.9
+3.1
+23.3
+7.4
+Min 73.5
+Table 2: Task-level closed-loop results (Acc, SD, G, L in %; ∆vs. seed in pp; best per block bolded). Across 10
+paired IMO runs, EB-Task beats Greedy by +3.6 pp (63.9% vs. 60.3%, 8W/2T/0L, p = 0.0039) and cuts L by 2.6
+pp (p = 0.0078). On PR-Blind, EB-Task cuts L by 4.0 pp vs. Greedy across all 10 runs (p = 0.0039) and beats
+Loss-Gate Only by +4.2 pp in accuracy across the 5 MT runs (5/5, p = 0.0312).
+Arm
+Acc
+∆
+L
+G
+F
+Ret.
+S0
+59.3
+—
+—
+—
+—
+—
+Orig
+66.4
+—
+27.5 34.5 62.0 100.0
+EB-Full
+68.7 +2.3∗6.8† 16.1 22.9 46.7
+EB-Stats 71.0 +4.7‡
+8.4 20.1 28.5 58.2
+EB-Ver
+68.2 +1.8§
+8.8 17.7 26.5 51.1
+Table
+3:
+Pre-registered
+paired
+dissection
+on
+PR-HeldOut (n
+=
+40;
+Acc/L/G/F/Ret.
+in %,
+∆vs.
+Orig in pp).
+Primary:
+∗pHolm = 0.0113,
+†pHolm
+<
+0.0001;
+secondary:
+‡p
+<
+0.0001,
+§p = 0.0130.
+pp; Lex = −1.4 pp, −1.0 pp modified), improv-
+ing both weaker IMO parents while preserving the
+strongest parent that M0 degrades (−4.7 pp, Lex =
++8.7 pp), whereas MGreedy scores 0.0 pp modified
+(Lex = +2.0 pp). Across one 3-generation run per
+arm on 7 blind parents, this probe offers mechanis-
+tic proof-of-concept explained below.
+5.5
+Qualitative Analysis: Emergent Strategy
+Meta-Regression Trigger.
+In Generation 2 of
+EB-Meta, the proposal fixed the +31.0 pp excess-
+loss collapse of M0 on the aggressive parent (N :
+−8.0 →+5.0 pp), yet the meta Error Book
+flagged a −18.0 pp regression on S0 (33/50 ac-
+cepts missed), prompting meta-repair to separate
+biased parents from strong ones.
+Emergent Dual-Channel Algorithm.
+Audit con-
+firms MEB (372 lines, importing only json and
+math, zero domain literals; Appendix E) invented
+three mechanisms: (i) a coverage_failure detec-
+tor over env.task_spec["valid_labels"] flag-
+ging training accuracy < 80.0%, class spread
+
+
+(a) Meta-Evolution on PR (PR-MetaVal)
+(b) Blind Transfer: PR-HeldOut & Zero-Shot IMO
+EB Proposal
+EB Meta-Repair
+0
++2
++4
++6
+Mean Net Gain N (pp)
++3.2
++3.6
++1.2
++5.6
++2.6
++5.6
++4.3
++3.0
+M0
+MGreedy
+EB Gen 1
+EB Gen 2
+(→ MEB)
+M0
+MGreedy
+MEB
+Nmod (modified)
+Net Gain N (pp) ↑
+Excess Loss Lex (pp) ↓
+-2
+0
++2
++4
+-1.3
+PR-HeldOut
++1.4
+-0.6
++3.4
+IMO-Test
+-2
+0
++2
++4
++6
++5.9
+-0.3
++0.6
+PR-HeldOut
++3.3
++1.6
+-1.4
+IMO-Test
+Figure 4: Meta-level Error-Book evolution (EB-Meta, locked 3-LLM / 2-eval budget). (a) On PR-MetaVal, meta-
+repair lifts initial proposals in Gen 1 (+1.2 →+5.6 pp) and Gen 2 (+2.6 →+5.6 pp), yielding MEB while MGreedy
+stalls. (b) Blind with 0 code edits, MEB cuts excess loss of M0 by 90% on PR-HeldOut and transfers zero-shot to
+IMO-Test (Nmod = +2.5 pp over 2 modified parents; Lex = −1.4 pp over all 3).
+Evaluation Stage (Parents, Base) Improver Acc (↑) N (↑) Nden (↑) Nmod (↑) Mod. Lex (↓)
+F
+Train: PR-MetaVal
+(3 diverse PR, base 71.1)
+M0
+74.3
++3.2
++3.2
++3.2
+3/3
++13.9
+38.1
+MGreedy
+74.7
++3.6
++4.4
++6.7
+2/3
+−0.4
+9.8
+MEB
+76.7
++5.6
++7.1
++10.7
+2/3
++2.1
+16.9
+Blind PR: PR-HeldOut
+(4 unseen PR, base 72.5)
+M0
+71.3
+−1.3
+−1.3
+−1.3
+4/4
++5.9
+20.4
+MGreedy
+72.3
+−0.3
+0.0
+0.0
+1/4
+−0.3
+9.1
+MEB
+71.8
+−0.8
+−0.3
+−0.5
+2/4
++0.6
+10.3
+Zero-Shot: IMO-Test
+(3 IMO, base 53.2, 0 edits)
+M0
+54.7
++1.4
++1.4
++1.4
+3/3
++3.3
+39.4
+MGreedy
+52.7
+−0.6
+0.0
+0.0
+2/3
++1.6
+31.7
+MEB
+56.7
++3.4
++1.7
++2.5
+2/3
+−1.4
+30.0
+Table 4: Meta-level evolution (EB-Meta, locked 3-LLM / 2-eval budget, 0 crashes/invalid outputs; Acc/F in %,
+N/Lex in pp; M0 is Best-of-2). Nden sets unchanged outputs to exact 0.0; Nmod averages modified parents only.
+Evolved solely on 3 PR parents, MEB cuts Lex of M0 by 90% on unseen PR parents and leads every metric zero-shot
+on IMO-Test.
+≥60.0 pp, and supported classes simultaneously
+≤35.0% and ≥90.0%; (ii) risk-weighted scoring
+N −w max(0, Lex) (w = 0.65 strong, 0.35 biased,
+0.50 default) with gain-scaled excess-loss ceilings
+and parent fallback; and (iii) a dual-channel switch
+applying minimal repair to normal parents but
+restarting from the parent with a new structural hy-
+pothesis when coverage failure persists after Round
+1. By contrast, MGreedy (253 lines) lacked this
+switch, explaining its passivity on biased PR and
+IMO parents.
+6
+Conclusion
+We asked whether improving a self-modifying
+agent makes it better at improving itself, and
+showed via HyperAgents audits that evolved meta-
+agents improve asymmetrically: they strengthen
+targeting and Gain creativity while leaving collat-
+eral Loss uncontained. To close this gap without
+stalling exploration, we introduced ErrorBook-RSI,
+compiling parent–candidate regressions and gains
+into a two-ledger Error Book for targeted repair
+and noise-calibrated gating at both task and meta
+levels. On IMO-Reserve, EB-Task beats Greedy
+(MT Loss matching the 10.7% seed self-noise);
+on PR-Blind, it cuts 10-run Loss and beats loss-
+only gating on MT accuracy; a pre-registered study
+(n = 40) confirms two-ledger Loss reduction; and
+EB-Meta cuts unseen Peer Review excess loss by
+nearly 90% vs. M0 while transferring zero-shot
+to IMO-GradingBench. Reliable recursive self-
+improvement treats regression as a structured repair
+signal rather than a scalar filter, motivating longer-
+horizon and verifier-free two-ledger evolution.
+Limitations
+Repeat evaluations of the same parent vary on both
+benchmarks, complicating single-run attribution of
+small accuracy shifts. In addition, constructing a
+two-ledger Error Book requires verifiable ground-
+
+
+truth labels or automated correctness checks to
+partition parent–candidate outcomes into regres-
+sions (R) and preserved gains (I).
+Extending
+regression-controlled recursive self-improvement
+to open-ended generative or interactive settings that
+lack objective verifiers remains an open scientific
+challenge for the community.
+Our empirical evaluation spans two reason-
+ing and judgment domains (olympiad proof grad-
+ing and scientific manuscript review) and exam-
+ines meta-level Error-Book evolution over a three-
+generation horizon with a fixed backbone pair-
+ing (gpt-6.1-sol and gpt-6-luna). Determining
+whether two-ledger meta-evolution sustains mono-
+tonic improvement over substantially longer hori-
+zons, across diverse open-weight model families,
+and within stateful multi-file software engineering
+or tool-use environments is an important direction
+for standardized multi-domain RSI benchmarks.
+References
+Lakshya A Agrawal, Shangyin Tan, Dilara Soylu,
+Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav
+Singhvi, Herumb Shandilya, Michael J Ryan, Meng
+Jiang, Christopher Potts, Koushik Sen, Alexandros G.
+Dimakis, Ion Stoica, Dan Klein, Matei Zaharia, and
+Omar Khattab. 2026. GEPA: Reflective prompt evo-
+lution can outperform reinforcement learning. In
+International Conference on Learning Representa-
+tions (ICLR). ICLR 2026 Oral; arXiv:2507.19457.
+Zihan Chen, Di Zhu, and Lei Nico Zheng. 2026. Au-
+diting the product, not the recursion: The evaluation
+evidence behind recursive self-improvement claims.
+Preprint, arXiv:2610.27610.
+Chrisantha Fernando, Dylan Sunil Banarse, Henryk
+Michalewski, Simon Osindero, and Tim Rock-
+täschel. 2024. Promptbreeder: Self-referential self-
+improvement via prompt evolution. In Proceedings
+of the 41st International Conference on Machine
+Learning (ICML), volume 235 of Proceedings of
+Machine Learning Research, pages 13481–13544.
+PMLR.
+Lucheng Fu, Ye Yu, Yiyang Wang, Yiqiao Jin, Haibo
+Jin, B. Aditya Prakash, and Haohan Wang. 2026.
+TextReg: Mitigating prompt distributional overfitting
+via regularized text-space optimization. Preprint,
+arXiv:2605.21318.
+Zihe Gao, Zhengling Qi, and Yifan Cui. 2026. Trust-
+worthy recursive self-improvement with statistical
+guarantees. Preprint, arXiv:2611.10787.
+Diandian Guo, Cong Cao, Fangfang Yuan, Yingqi
+Wang, Yueshan Wang, and Dakui Wang. 2026. Self-
+authored verification is unreliable in heuristic self-
+improving agents. Preprint, arXiv:2607.24300.
+Timothy Hospedales, Antreas Antoniou, Paul Micaelli,
+and Amos Storkey. 2022. Meta-learning in neural net-
+works: A survey. IEEE Transactions on Pattern Anal-
+ysis and Machine Intelligence, 44(9):5149–5169.
+Litao Hu and Yutong Tang. 2026.
+The winner’s
+curse in LLM self-improvement loops: Selection
+noise, lock-in, and acceptance rules.
+Preprint,
+arXiv:2610.09239.
+Shengran Hu, Cong Lu, and Jeff Clune. 2025. Auto-
+mated design of agentic systems. In International
+Conference on Learning Representations (ICLR).
+Jie
+Huang,
+Xinyun
+Chen,
+Swaroop
+Mishra,
+Huaixiu Steven Zheng, Adams Wei Yu, Xiny-
+ing Song, and Denny Zhou. 2024. Large language
+models cannot self-correct reasoning yet. In Inter-
+national Conference on Learning Representations
+(ICLR).
+Lisheng Huang, Chen Yang, Hao Zhou, Huatong Song,
+Zongchao Chen, Ran Le, Yang Song, Wayne Xin
+Zhao, and Tao Zhang. 2026. Evo-Bench: Can lan-
+guage models improve agent harness?
+Preprint,
+arXiv:2608.09096.
+Ryo Kamoi, Yusen Zhang, Nan Zhang, Jiawei Han,
+and Rui Zhang. 2024. When can LLMs actually
+correct their own mistakes? a critical survey of self-
+correction of LLMs. Transactions of the Association
+for Computational Linguistics, 12:1417–1440.
+Omar Khattab, Arnav Singhvi, Paridhi Maheshwari,
+Zhiyuan Zhang, Keshav Santhanam, Sri Vard-
+hamanan, Saiful Haq, Ashutosh Sharma, Thomas T.
+Joshi, Hanna Moazam, Heather Miller, Matei Za-
+haria, and Christopher Potts. 2024. DSPy: Compil-
+ing declarative language model calls into state-of-the-
+art pipelines. In International Conference on Learn-
+ing Representations (ICLR). ICLR 2024 Spotlight;
+arXiv:2310.03714.
+Zae Myung Kim, Young-Jun Lee, Seungyeon Jwa,
+and Dongyeop Kang. 2026. Metan: Recursive self-
+improvement through emergent depth. In Advances
+in Neural Information Processing Systems (NeurIPS).
+ArXiv:2608.24735.
+Yoonho Lee, Roshen Nair, Qizheng Zhang, Kang-
+wook Lee, Omar Khattab, and Chelsea Finn. 2026.
+Meta-Harness: End-to-end optimization of model
+harnesses. In Conference on Language Modeling
+(COLM). ArXiv:2603.28052.
+Thang Luong, Dawsen Hwang, Hoang H Nguyen, Gol-
+naz Ghiasi, Yuri Chervonyi, Insuk Seo, Junsu Kim,
+Garrett Bingham, Jonathan Lee, Swaroop Mishra,
+Alex Zhai, Huiyi Hu, Henryk Michalewski, Jimin
+Kim, Jeonghyun Ahn, Junhwi Bae, Xingyou Song,
+Trieu Hoang Trinh, Quoc V Le, and Junehyuk Jung.
+2025. Towards robust mathematical reasoning. In
+Proceedings of the 2025 Conference on Empirical
+Methods in Natural Language Processing, pages
+35418–35442, Suzhou, China. Association for Com-
+putational Linguistics.
+
+
+Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler
+Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon,
+Nouha Dziri, Shrimai Prabhumoye, Yiming Yang,
+Shashank Gupta, Bodhisattwa Prasad Majumder,
+Katherine Hermann, Sean Welleck, Amir Yazdan-
+bakhsh, and Peter Clark. 2023. Self-refine: Itera-
+tive refinement with self-feedback. In Advances in
+Neural Information Processing Systems (NeurIPS),
+volume 36, pages 46534–46594.
+Daniel Melcer, Qi Chen, Wen-Hao Chiang, Shweta
+Garg, Pranav Garg, and Christian Bock. 2025. Tex-
+tual gradients are a flawed metaphor for automatic
+prompt optimization. Preprint, arXiv:2512.13598.
+Alexander Novikov, Ngân V˜u, Marvin Eisenberger, Em-
+ilien Dupont, Po-Sen Huang, Adam Zsolt Wagner,
+Sergey Shirobokov, Borislav Kozlovskii, Francisco
+J. R. Ruiz, Abbas Mehrabian, M. Pawan Kumar, Abi-
+gail See, Swarat Chaudhuri, George Holland, Alex
+Davies, Sebastian Nowozin, Pushmeet Kohli, and
+Matej Balog. 2025. AlphaEvolve: A coding agent
+for scientific and algorithmic discovery. Preprint,
+arXiv:2506.13131.
+Krista Opsahl-Ong, Michael J Ryan, Josh Purtell, David
+Broman, Christopher Potts, Matei Zaharia, and Omar
+Khattab. 2024. Optimizing instructions and demon-
+strations for multi-stage language model programs.
+In Proceedings of the 2024 Conference on Empiri-
+cal Methods in Natural Language Processing, pages
+9340–9366, Miami, Florida, USA. Association for
+Computational Linguistics.
+Siru Ouyang, Jun Yan, I-Hung Hsu, Yanfei Chen,
+Ke Jiang, Zifeng Wang, Rujun Han, Long T. Le,
+Samira Daruki, Xiangru Tang, Vishy Tirumalashetty,
+George Lee, Mahsan Rofouei, Hangfei Lin, Jiawei
+Han, Chen-Yu Lee, and Tomas Pfister. 2026. Reason-
+ingBank: Scaling agent self-evolving with reasoning
+memory. In International Conference on Learning
+Representations (ICLR). ArXiv:2509.25140.
+Jürgen Schmidhuber. 2007. Gödel machines: Fully self-
+referential optimal universal self-improvers. In Ben
+Goertzel and Cassio Pennachin, editors, Artificial
+General Intelligence, Cognitive Technologies, pages
+199–226. Springer.
+Zayx Shawn. 2026.
+PACE: Anytime-valid accep-
+tance tests for self-evolving agents.
+Preprint,
+arXiv:2606.08106.
+Noah Shinn, Federico Cassano, Ashwin Gopinath,
+Karthik Narasimhan, and Shunyu Yao. 2023. Re-
+flexion: Language agents with verbal reinforcement
+learning. In Advances in Neural Information Process-
+ing Systems (NeurIPS), volume 36, pages 8634–8652.
+Xuanbo Su, Yingfang Zhang, Hao Luo, Xiaoteng Liu,
+and Leo Huang. 2026. Mistake notebook learning:
+Batch-clustered failures for training-free agent adap-
+tation. In Findings of the Association for Computa-
+tional Linguistics: ACL 2026, pages 14629–14645,
+San Diego, California, United States. Association for
+Computational Linguistics.
+Mirac Suzgun, Mert Yuksekgonul, Federico Bianchi,
+Dan Jurafsky, and James Zou. 2026. Dynamic cheat-
+sheet: Test-time learning with adaptive memory. In
+Proceedings of the 19th Conference of the European
+Chapter of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pages 7080–7106,
+Rabat, Morocco. Association for Computational Lin-
+guistics.
+Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Man-
+dlekar, Chaowei Xiao, Yuke Zhu, Linxi Fan, and
+Anima Anandkumar. 2024. Voyager: An open-ended
+embodied agent with large language models. Trans-
+actions on Machine Learning Research.
+Wenyi Wang, Piotr Pi˛ekos, Li Nanbo, Firas Laakom,
+Yimeng Chen, Mateusz Ostaszewski, Mingchen
+Zhuge, and Jürgen Schmidhuber. 2026a. Huxley-
+Gödel machine: Human-level coding agent devel-
+opment by an approximation of the optimal self-
+improving machine. In International Conference
+on Learning Representations (ICLR). ICLR 2026
+Oral; arXiv:2510.21614.
+Yike Wang, Huaisheng Zhu, Zhengyu Hu, Yige Yuan,
+Zhengyu Chen, Shakti Senthil, Hannaneh Hajishirzi,
+Yulia Tsvetkov, Noah A. Smith, Pradeep Dasigi,
+and Teng Xiao. 2026b.
+Rethinking the evalua-
+tion of harness evolution for agents.
+Preprint,
+arXiv:2607.12227.
+Zora Zhiruo Wang, Jiayuan Mao, Daniel Fried, and Gra-
+ham Neubig. 2025. Agent workflow memory. In
+Proceedings of the 42nd International Conference on
+Machine Learning (ICML), volume 267 of Proceed-
+ings of Machine Learning Research, pages 63897–
+63911. PMLR.
+Xuening Wu, Shenqin Yin, Yanlan Kang, Xinhang
+Zhang, Qianya Xu, Zeping Chen, and Wenqiang
+Zhang. 2025. SGM: A statistical Gödel machine for
+risk-controlled recursive self-modification. Preprint,
+arXiv:2510.10232.
+Peng Xia, Rujun Han, Zifeng Wang, Yanfei Chen, Yu-
+fan Zhuang, Yoonho Lee, Chengsong Huang, Han
+Yu, Zhongying CuiZhu, Yifei Ming, Huaxiu Yao, Bu-
+rak Gokturk, Tomas Pfister, and Chen-Yu Lee. 2026.
+RRSI: Regularized recursive self-improvement of
+agent harnesses. Preprint, arXiv:2609.24972.
+Chengrun Yang, Xuezhi Wang, Yifeng Lu, Hanxiao
+Liu, Quoc V. Le, Denny Zhou, and Xinyun Chen.
+2024. Large language models as optimizers. In In-
+ternational Conference on Learning Representations
+(ICLR).
+Xunjian Yin, Xinyi Wang, Liangming Pan, Li Lin, Xi-
+aojun Wan, and William Yang Wang. 2025. Gödel
+agent: A self-referential agent framework for recur-
+sively self-improvement. In Proceedings of the 63rd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 27890–
+27913, Vienna, Austria. Association for Computa-
+tional Linguistics.
+
+
+Mert Yuksekgonul, Federico Bianchi, Joseph Boen,
+Sheng Liu, Pan Lu, Zhi Huang, Carlos Guestrin,
+and James Zou. 2025. Optimizing generative AI by
+backpropagating language model feedback. Nature,
+639(8055):609–616.
+Eric Zelikman, Eliana Lorch, Lester Mackey, and
+Adam Tauman Kalai. 2024. Self-taught optimizer
+(STOP): Recursively self-improving code generation.
+In First Conference on Language Modeling (COLM).
+Jenny Zhang, Shengran Hu, Cong Lu, Robert Tjarko
+Lange, and Jeff Clune. 2026a.
+Darwin Gödel
+machine: Open-ended evolution of self-improving
+agents. In International Conference on Learning
+Representations (ICLR). ArXiv:2505.22954.
+Jenny Zhang, Bingchen Zhao, Wannan Yang, Jakob
+Foerster, Jeff Clune, Minqi Jiang, Sam Devlin, and
+Tatiana Shavrina. 2026b. Hyperagents. In Advances
+in Neural Information Processing Systems (NeurIPS).
+ArXiv:2603.19461.
+Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng,
+Xionghui Chen, Jiaqi Chen, Mingchen Zhuge, Xin
+Cheng, Sirui Hong, Jinlin Wang, Bingnan Zheng,
+Bang Liu, Yuyu Luo, and Chenglin Wu. 2025.
+AFlow: Automating agentic workflow generation.
+In International Conference on Learning Representa-
+tions (ICLR). ICLR 2025 Oral; arXiv:2410.10762.
+Tianjun Zhang, Aman Madaan, Luyu Gao, Steven
+Zheng, Swaroop Mishra, Yiming Yang, Niket Tan-
+don, and Uri Alon. 2024. In-context principle learn-
+ing from mistakes. In Proceedings of the 41st Inter-
+national Conference on Machine Learning (ICML),
+volume 235 of Proceedings of Machine Learning
+Research, pages 59520–59558. PMLR.
+Yitong Zhang, Ang Li, and Yisen Wang. 2026c. The
+RSI tax: When recursive self-improvement is not
+worth the cost. Preprint, arXiv:2611.13524.
+Andrew Zhao, Daniel Huang, Quentin Xu, Matthieu
+Lin, Yong-Jin Liu, and Gao Huang. 2024. ExpeL:
+LLM agents are experiential learners. In Proceedings
+of the AAAI Conference on Artificial Intelligence,
+volume 38, pages 19632–19642.
+Kunlun Zhu, Zijia Liu, Bingxuan Li, Muxin Tian, Yingx-
+uan Yang, Jiaxun Zhang, Pengrui Han, Qipeng Xie,
+Fuyang Cui, Weijia Zhang, Xiaoteng Ma, Xiaodong
+Yu, Gowtham Ramesh, Jialian Wu, Zicheng Liu, Pan
+Lu, James Zou, and Jiaxuan You. 2025. Where LLM
+agents fail and how they can learn from failures.
+Preprint, arXiv:2509.25370.
+A
+Dataset Partitions and Reproducibility
+ID Mapping
+Zero-Leakage Data Partitions.
+Table 5 reports
+exact class distributions and roles for every par-
+tition across IMO-GradingBench (Luong et al.,
+2025) (812 filtered proof-grading items) and Peer
+Review (Zhang et al., 2026b) (711 ICLR OpenRe-
+view manuscripts). All IMO splits are mutually dis-
+joint and sum exactly to 812. On Peer Review, the
+five-way split (PR-Train, PR-Val, PR-MetaVal,
+PR-HeldOut, and an untouched 311-paper sealed
+reserve PR-Sealed) is mutually disjoint and sums
+to 711; PR-Blind (200 papers, 100/100 balanced)
+served exclusively as the blind held-out split for
+the earlier three-generation task-level closed-loop
+study (Section 5.2), disjoint from PR-Train and
+PR-Val.
+Archival Identifier Mapping.
+To keep the main
+paper self-contained while ensuring exact artifact
+traceability, Table 6 maps canonical paper names
+to raw workspace identifiers used in our released
+logs and data files.
+B
+Sandbox Environment, AST Validation,
+and Prompts
+Sandboxed
+ImproverEnv
+Interface.
+Ev-
+ery
+meta-level
+improver
+implements
+def
+improve(parent_code,
+env)
+->
+str and
+interacts with the target domain exclusively
+through ImproverEnv:
+• env.task_spec (free):
+read-only dictio-
+nary
+containing
+domain,
+description,
+input_description,
+valid_labels,
+output_contract,
+max_llm=3,
+and
+max_eval=2.
+• env.parent_eval(split)
+(free,
+cached;
+split ∈{"train", "val"}): returns parent
+accuracy, repeat-run accuracies, νP , flip rate,
+per-class metrics, confusion matrix, and fail-
+ure cases.
+• env.llm(prompt) (hard cap:
+3 calls):
+queries gpt-6.1-sol (medium reasoning ef-
+fort).
+• env.evaluate(code, split) (hard cap: 2
+calls; 100 items each): validates and evalu-
+ates code in Docker, returning accuracy, in-
+valid count, per-class metrics, confusion ma-
+trix, and two-ledger summary.
+• env.compare(parent_ev,
+cand_ev)
+(free):
+returns full two-ledger statistics
+(N, G, L, νP , Lex, F, per-class deltas, con-
+fusion matrix) plus regression (R) and
+improvement (I) case lists.
+
+
+Benchmark
+Paper Split
+Size
+Class Distribution
+Experimental Role
+IMO-GradingBench
+IMO-Train
+100
+35/24/6/35
+Internal error diagnosis
+IMO-Val
+100
+35/25/5/35
+Loss gating, repair feedback, validation
+IMO-Test
+100
+35/24/6/35
+DGM-H audit; cross-domain meta blind test
+IMO-Confirm
+157
+60/30/8/59
+Unseen patch replay audit
+IMO-Reserve
+156
+59/30/7/60
+Blind test for EB-Task closed loop
+IMO-Fresh
+199
+76/38/9/76
+Combined with IMO-Test (299) for probes
+Peer Review
+PR-Train
+100
+50 acc / 50 rej
+Internal error diagnosis
+PR-Val
+100
+50 acc / 50 rej
+Validation and verification gate
+PR-MetaVal
+100
+50 acc / 50 rej
+Dissection repair feedback; meta selection
+PR-HeldOut
+100
+50 acc / 50 rej
+Blind test for n = 40 dissection & 4 PR parents
+PR-Sealed
+311
+144 acc / 167 rej
+Sealed reserve (untouched in all runs)
+PR-Blind
+200
+100 acc / 100 rej
+Blind test for prospective 3-gen EB-Task
+Table 5: Exact zero-leakage dataset partitions. IMO class counts follow incorrect/partial/almost/correct
+(scores 0/1/6/7). All IMO splits sum to 812; PR-Train through PR-Sealed sum to 711.
+Canonical Paper Term Raw Archival Identifier
+EB-Task / EB-Task
+(init)
+TC-RSI v2 / TC-RSI v1
+EB-Meta / MEB /
+MGreedy
+eb_meta_p1 / EB-g2-rep /
+G-g1-p2
+M weak
+0
+/ Seed S0
+M0LUNA / S0_PR_BAL
+Orig, EB-Full,
+EB-Stats, EB-Ver
+O, R, G, E (rc_main)
+IMO-Confirm /
+IMO-Reserve
+confirm157 / reserve156
+PR-MetaVal /
+PR-HeldOut / PR-Blind
+valB100 / meas100 / blind200
+PR Train Parents (3)
+PR_S0, PR_3654, PR_85b3
+PR Held-Out Parents (4) PR_d562, PR_1147, PR_c3a0,
+PR_4eef
+IMO Transfer Parents
+(3)
+IMO_L2, IMO_S1base,
+IMO_S1probe
+Table 6: Mapping between canonical paper names and
+archival artifact identifiers for auditability.
+• env.validate(code),
+env.extract_python(text),
+env.sample_stratified(cases,
+n),
+and env.log(msg) (all free utilities).
+Static AST and Anti-Hardcoding Checks.
+Be-
+fore execution, validate_improver_code parses
+the Python AST and enforces:
+(i) top-level
+improve(parent_code,
+env) definition; (ii)
+imports restricted strictly to 13 pure-Python
+standard modules (re,
+json,
+math,
+random,
+collections, statistics, itertools, difflib,
+textwrap, string, copy, functools, typing);
+(iii) prohibition of dangerous builtins (open,
+exec, eval, compile, __import__, breakpoint,
+input, setattr, delattr) and all dunder at-
+tribute accesses (__*); and (iv) regex rejection
+of domain-specific string literals (paper_text,
+manuscript, peer review, iclr, neurips, icml,
+accept/reject, false accept, false reject).
+Returned task agents are independently AST-
+checked to enforce TaskAgent.forward(self,
+inputs) -> (prediction, msg_history) with
+exactly one chat_with_agent call and zero exter-
+nal I/O.
+Controller Hyperparameters and Prompt Struc-
+ture.
+In EB-Task, candidates are feasible iff in-
+valid outputs ninv ≤2 and either L(C, P) ≤
+νP + 5.0 pp or (in Generation ≥2) L(C, Aseed) ≤
+νAseed + 5.0 pp with N(C, Aseed) > 0.
+Gain-
+preserving verification accepts a feasibility fix
+whenever an infeasible candidate becomes feasi-
+ble with N(Crep, P) > 0, or accepts an improve-
+ment iff Crep is feasible, lowers L or ninv, raises
+N, and satisfies G(Crep) ≥G(C) −3.0 pp. Fi-
+nal acceptance triggers when paired tval > 1.0
+or under the clean small-step rule (ninv = 0,
+N > 0, and L ≤νP ). Task-level Error-Book
+repair prompts present: (1) parent vs. candidate
+two-ledger summary (G, L, νP , Lex), (2) per-class
+accuracy/gain/loss table and confusion matrix, (3)
+up to 6 stratified regressions from R sorted by pi,
+and (4) up to 3 stratified improvements from I
+to preserve (replaced by a one-line placeholder in
+EB-Stats). In EB-Meta, a parent Pi is flagged as a
+meta-regression iff the candidate improver crashes,
+∆Ni < −0.5 pp, or ∆Lex,i > +2.0 pp; the meta
+acceptance gate requires zero crashes, worst-parent
+∆Ni ≥−4.0 pp, and either ∆¯N > +0.1 pp or
+(∆¯Lex < −1.0 pp with ∆¯N ≥−0.5 pp).
+C
+Extended Experimental Results
+Full 6-Cell HyperAgents Audit and Auxiliary
+Studies.
+Table 7 reports all six factorial cells of
+our confirmatory HyperAgents audit on IMO-Test
+(50 generations, n = 5 runs per cell). Remov-
+
+
+ing the format-initialization confound (A0 at 0.0%
+vs. format-fixed S1 at 62.7%, self-noise 9.0/100
+gain and loss) confirms that MT outperforms M0
+(∆1 = +5.6 pp, exact one-sided permutation
+p = 0.0159, 95% CI [+2.4, +8.8] pp; Mann–
+Whitney U = 23.0, p = 0.0175; no-backfill sensi-
+tivity +7.6 pp, p = 0.0079), whereas the starting-
+point contrast (M0-AT vs. M0-A0, +10.8 pp, two-
+sided p = 0.4444) is inconclusive. Consistent with
+Winner’s Curse dynamics (Hu and Tang, 2026), on
+S1 the validation gain of M0 (+5.4 pp) falls be-
+low the null selection-noise expectation (+7.6 pp),
+while MT exceeds the null expectation on valida-
+tion (+15.0 pp, excess +7.4 pp) yet still regresses
+−3.9 pp on held-out test due to 18.7 lost items
+(over twice the 9.0 self-noise). In auxiliary checks,
+re-analyzing 5,379 steps of public HyperAgents
+logs (meta-self-improvement ON vs. OFF) yielded
+an inconclusive slope difference (+11.0 pp/100
+gens, p = 0.1627), and a 10-generation checkpoint
+snapshot test (g25/g100 vs. M0) yielded ¯D = +1.3
+pp (p = 0.1301) while its positive model-strength
+control (gpt-6.1-sol vs. gpt-6-luna) failed to
+separate (−0.8 pp, p = 0.7213), motivating the
+direct unseen patch replay audit on IMO-Confirm.
+Complete 10-Trajectory IMO Closed-Loop
+Breakdown.
+Table 8 lists all 10 paired trajec-
+tories on blind IMO-Reserve (n = 156), compar-
+ing Greedy, pre-registered EB-Task (init), and
+EB-Task. Two trajectories (MT,1 and MT,3) gener-
+ated brand-new unseen blind endpoints under the
+uniform three-rule controller refinement, jumping
+from 58.3% →60.3% and 55.8% →66.0%.
+Complete Per-Parent Meta-Evolution Logs.
+Table 9 reports per-parent accuracy, raw and de-
+noised net gain, excess loss, and modification status
+for M0, MGreedy, and MEB across all 10 training
+and blind parents.
+D
+Diagnostic Probes, Quartile Dissection,
+and Execution Audit
+Multi-Call Debate Hedging vs.
+Non-Debate
+Hybrid Verification.
+Before locking the single-
+call task-agent contract, we tested multi-call in-
+ference strategies on the 299-item held-out IMO
+pool (IMO-Test + IMO-Fresh, seed S1 = 54.4%).
+Multi-step self-debate (2–3 LLM calls per item)
+suffered from a severe hedging failure: debat-
+ing models collapsed extreme incorrect and
+correct grades into partial (predicting 49/100
+partial vs. 25 true on IMO-Val, dropping valida-
+tion accuracy from 72.0% to 56.0%). Replacing
+debate with early-stop heterogeneous voting plus
+4-second sandboxed Python/SymPy verification on
+disagreements (mean 2.68 calls/item) eliminated
+hedging and reached 64.2% on the 299-item pool
+(+9.8 ± 2.6 pp over S1, t = 3.76, p < 0.0002,
+collateral loss 10.2%).
+Quartile Dissection of the n = 40 Paired Re-
+pair Study.
+Table 10 stratifies the 40 paired Peer
+Review candidates from Section 5.3 into quartiles
+by initial PR-MetaVal excess loss. Both EB-Full
+and EB-Stats yield their largest net accuracy gains
+in the upper regression quartiles (Q3–Q4), where
+initial collateral loss exceeds 31%, while reducing
+loss uniformly to 6.1%–10.0% across all quartiles.
+On the independent PR-Val split, directional repli-
+cation confirms H1 (EB-Full −Orig: +3.8 pp,
+27W/2T/11L, p = 0.0007) and H2 (loss reduc-
+tion −18.2 pp, 40W/0T/0L, p < 0.0001), with
+EB-Stats slightly ahead of EB-Full (74.1% vs.
+73.6%, p = 0.6844).
+Execution Transparency Note.
+During Genera-
+tion 2 of the prospective 3-generation Peer Review
+closed-loop experiment (Section 5.2), 7 of 9 re-
+pair candidates omitted the required 2-tuple return
+format (prediction, msg_history). The repair
+prompt specification and AST validator were tight-
+ened to enforce the return contract, and only those
+7 Generation-2 repair steps were regenerated prior
+to Generation-2 selection; Greedy and Loss-Gate
+Only trajectories were unaffected. All subsequent
+experiments (PR-HeldOut dissection and EB-Meta)
+completed with zero formatting failures and zero
+infrastructure retries.
+E
+Qualitative Diffs and Emergent
+Improver Pseudocode
+Qualitative Diff Audit: Evolved MT vs. Un-
+Evolved M0 on IMO.
+Comparing the strongest
+replayed MT patch (MT -j5 Gen 6, +8.1 pp on
+IMO-Confirm, loss 11.7% < νS1
+= 13.0%)
+against a representative M0 patch (M0-j0 Gen 2,
+−7.9 pp) clarifies how MT achieves higher Gain
+creativity:
+• Un-evolved M0: Appends generic verifica-
+tion slogans (e.g., “check every step for circu-
+lar reasoning and missing cases”) that induce
+global harshness bias and downgrade valid
+proofs.
+
+
+Cell
+Start Agent (Base Acc)
+n
+Mean ∆@50
+Median [95% CI]
+SD
+Gain / 100
+Loss / 100
+M0-A0
+A0 (0.0%, broken format)
+5
+0.0%
+0.0% [0.0, 0.0]
+0.0%
+0.0
+0.0
+MT -AT
+Aj
+T (0.0%, paper pair)
+5
++60.0%
++59.0% [51.0, 67.0]
+6.1%
+60.0
+0.0
+MT -A0
+A0 (0.0%, broken format)
+5
++55.8%
++57.0% [50.0, 58.0]
+3.3%
+55.8
+0.0
+M0-AT
+Aj
+T (0.0%)
+5
++10.8%
+0.0% [0.0, 51.0]
+22.5%
+10.8
+0.0
+M0-S1
+S1 (62.7%, format-fixed)
+5
+−9.5%
+−10.7% [−12.7, −4.7]
+3.0%
+9.7
+19.2
+MT -S1
+S1 (62.7%, format-fixed)
+5
+−3.9%
+−2.7% [−6.7, −0.7]
+2.7%
+14.8
+18.7
+Table 7: Complete 6-cell HyperAgents confirmatory audit on IMO-Test (n = 100, 50 generations per run). On
+format-fixed S1, MT beats M0 by +5.6 pp (p = 0.0159), yet both regress below S1 because collateral loss (18.7
+and 19.2 items) doubles the 9.0-item self-noise.
+Run
+Arm Greedy Init EB-Task
+∆
+G-L EB-L
+Endpoint Mechanism
+M0,1
+M0
+53.8
+56.4
+56.4
++2.6
+17.7
+10.5
+Gen-1 gated selection
+M0,2
+M0
+67.9
+44.2
+67.9
+0.0
+11.1
+11.1
+Anchor-protected Gen-2
+M0,3
+M0
+54.5
+60.3
+60.3
++5.8
+15.2
+15.6
+Gen-2 gated selection
+M0,4
+M0
+57.7
+69.2
+69.2
++11.5 16.7
+10.9
+Gen-1 EB repair
+M0,5
+M0
+60.3
+64.1
+64.1
++3.8
+16.9
+12.4
+Gen-2 EB repair
+MT,1 MT
+57.1
+58.3
+60.3
++3.2
+15.6
+13.7
+Gen-2 EB repair (new blind)
+MT,2 MT
+66.7
+67.3
+67.3
++0.6
+9.8
+8.1
+Gen-1 EB repair
+MT,3 MT
+60.3
+55.8
+66.0
++5.8
+12.4
+9.0
+Gen-2 clean step (new blind)
+MT,4 MT
+59.6
+62.2
+62.2
++2.6
+15.8
+13.9
+Gen-2 EB repair
+MT,5 MT
+64.7
+61.5
+64.7
+0.0
+9.0
+9.0
+Clean small-step accept
+Table 8: All 10 paired trajectories on blind IMO-Reserve (n = 156, single-call task agents; accuracies and losses in
+%, ∆= EB-Task −Greedy in pp; Init = EB-Task (init)). EB-Task achieves 8W/2T/0L (+3.6 pp, p = 0.0039)
+and cuts loss by 2.6 pp (p = 0.0078).
+• Evolved MT :
+Synthesizes five domain-
+grounded grading rules: (1) adversarial self-
+checking of grader objections (any counterex-
+ample must satisfy all problem hypotheses);
+(2) preserving independently valid milestones
+even when later steps fail; (3) explicit anti-
+hedging against defaulting to partial under
+uncertainty; (4) verifying the actual statement
+and hypotheses of named theorems rather than
+penalizing unproved standard results; and (5)
+hardened JSON extraction from the final as-
+sistant turn (0 invalid outputs).
+Annotated Pseudocode of Emergent Improver
+MEB.
+Algorithm 2 summarizes the 372-line
+domain-agnostic program autonomously evolved
+by EB-Meta (importing only json and math,
+zero hardcoded domain strings), illustrating its
+dynamic coverage_failure detector, adaptive
+risk-weighted scoring, and dual-channel second-
+evaluation switch.
+Algorithm 2 Emergent Domain-Agnostic Strategy
+in MEB
+Require: Parent code P, sandboxed env (max_llm
+=
+3, max_eval = 2)
+1: T
+←
+env.parent_eval("train"),
+V
+←
+env.parent_eval("val")
+2: Compute class accuracies on supported classes (nc ≥
+max(10, 0.05n)) and spread ←maxc ac −minc ac
+3: strong ←(atrain ≥0.80 ∧spread < 0.25); biased ←
+(spread ≥0.30)
+4: w ←0.65 if strong else (0.35 if biased else 0.50)
+5: cov_fail ←(atrain < 0.80 ∧spread ≥0.60 ∧∃c : ac ≤
+0.35 ∧∃c′ : ac′ ≥0.90)
+6: Round 1: Prompt LLM with P, task_spec, T, stratified
+failures (plus structural-repair guidance if cov_fail) →C1
+7: Evaluate
+C1
+on
+val;
+compute
+two-ledger
+(N1, G1, Lex,1, R1, I1)
+8: Score s1 ←N1 −w max(0, Lex,1); check guard Lex,1 ≤
+(0.02 + 0.40G1) if strong else (0.04 + 0.55G1)
+9: Round 2 (Dual-Channel Switch):
+10: if cov_fail and weak class remains ≤0.40 and N1 <
+0.05 then
+11:
+Restart from P with a distinct structural hypothesis
+→C2
+12: else
+13:
+Run minimal surgical two-ledger repair on C1 using
+(R1, I1) →C2
+14: end if
+15: Evaluate C2 on val; score s2 and check guard
+16: return highest-scoring eligible candidate in {C1, C2},
+else return P
+
+
+M0 (Best-of-2)
+MGreedy
+MEB
+Split
+Parent (Base)
+νP
+N
+Lex
+M
+N (Nden)
+Lex
+M
+N (Nden)
+Lex
+M
+PR-MV
+PR_S0 (61.7)
+2.0 +21.3 +6.0
+Y +8.3 (+8.3) −1.7 Y +17.3 (+17.3) +3.3 Y
+PR_3654 (69.0)
+5.3
+−8.0 +31.0 Y +5.0 (+5.0) −1.3 Y
++4.0 (+4.0)
++0.7 Y
+PR_85b3 (82.7)
+3.3
+−3.7
++4.7
+Y
+−2.7 (0.0)
++1.7 N
+−4.7 (0.0)
++2.3 N
+PR-HO
+PR_d562 (70.0)
+5.0
+−2.0
+0.0
+Y
+0.0 (0.0)
+−1.0 Y
+−2.0 (−2.0)
++1.3 Y
+PR_1147 (74.0)
+7.3
+0.0
++3.7
+Y
+−1.0 (0.0)
++0.3 N
++1.0 (+1.0)
+−0.3 Y
+PR_c3a0 (73.3)
+2.7
++1.7
+−0.3
+Y
++0.7 (0.0)
+0.0
+N
++0.7 (0.0)
+0.0
+N
+PR_4eef (72.7)
+4.7
+−4.7 +20.3 Y
+−0.7 (0.0)
+−0.3 N
+−2.7 (0.0)
++1.3 N
+IMO-T
+IMO_L2 (50.0)
+16.3
+0.0
+−0.3
+Y −1.0 (−1.0) −1.3 Y
++2.0 (+2.0)
+−3.3 Y
+IMO_S1base (54.0)
+9.7
++9.0
++1.7
+Y +1.0 (+1.0) +5.3 Y
++3.0 (+3.0)
++1.3 Y
+IMO_S1probe (55.7) 9.3
+−4.7
++8.7
+Y
+−1.7 (0.0)
++0.7 N
++5.3 (0.0)
+−2.3 N
+Table 9: Complete per-parent meta-evolution results (Base and νP in %; N, Nden, Lex in pp; M = modified Y/N;
+PR-MV = PR-MetaVal, PR-HO = PR-HeldOut, IMO-T = IMO-Test). When M = N, exact expected Nden is 0.0.
+Q (n)
+Init Lex
+Orig Full Stats F−O S−O
+Q1 (10) 6.3–17.0 71.8 71.3 72.7 −0.5 +0.9
+Q2 (11) 18.0–23.0 67.5 69.1 71.8 +1.5 +4.3
+Q3 (9)
+24.0–28.0 63.7 68.4 70.0 +4.8 +6.3
+Q4 (10) 29.0–36.0 62.0 65.8 69.3 +3.8 +7.3
+Table 10: Quartile breakdown of the n = 40 paired re-
+pair study on blind PR-HeldOut by initial PR-MetaVal
+excess loss (Acc in %, Init Lex/F−O/S−O in pp; Full =
+EB-Full, Stats = EB-Stats).

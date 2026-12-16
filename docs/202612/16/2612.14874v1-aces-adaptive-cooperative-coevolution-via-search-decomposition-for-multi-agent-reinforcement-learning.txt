@@ -1,0 +1,2049 @@
+ACES: Adaptive Cooperative Coevolution via Search Decomposition for
+Multi-Agent Reinforcement Learning
+Haoxu Wang1, Ming-Chu Yang1, Feng-Feng Wei1, Yingjie Wang2, Wei-Neng Chen1∗
+1South China University of Technology, Guangzhou, China
+2Yantai University, Yantai, China
+cschenwn@scut.edu.cn
+Abstract
+Integrating multi-agent reinforcement learning (MARL) with
+evolutionary algorithms (EAs) offers a promising approach to
+cooperative policy optimization. However, existing methods
+maintain a fixed full-team search scope throughout training,
+failing to leverage the value estimates from MARL to orga-
+nize evolutionary search and overlooking nonuniform cou-
+pling among agent policies. This fixed setup entangles weakly
+coupled policies in redundant joint optimization, exacerbat-
+ing evolutionary search inefficiency in the high-dimensional
+joint policy space. Meanwhile, coupling-unaware evolution-
+ary updates under such a paradigm can disrupt established
+coordination among strongly coupled policies, hindering EAs
+from generating high-quality policies for MARL training. To
+address these issues, we propose Adaptive Cooperative Co-
+evolution via Search Decomposition (ACES). By estimating
+dynamic search coupling among agent policies from the cen-
+tralized critic, ACES adaptively decomposes full-team evo-
+lutionary search into coupling-aligned group-level subprob-
+lems, enabling more effective search in the high-dimensional
+joint policy space. Building on this decomposition, ACES
+casts each resulting group as the unit of cooperative coevo-
+lution, jointly evolving strongly coupled policies as coordi-
+nated units to support the preservation and refinement of their
+coordination and generate higher-quality policies for MARL
+training. Experiments on challenging continuous and discrete
+tasks demonstrate that ACES consistently improves multiple
+MARL backbones and outperforms state-of-the-art MARL
+and hybrid MARL-EA baselines.
+Code — https://github.com/Heoi-Wang/ACES
+Introduction
+Multi-agent reinforcement learning (MARL) has shown
+growing promise across various domains, including multi-
+robot cooperative control, autonomous driving (Yu et al.
+2024), and traffic signal control (Zhang, Wang, and Li 2024).
+To facilitate cooperative policy learning, the widely adopted
+centralized training with decentralized execution (CTDE)
+paradigm (Ackermann et al. 2019; Peng et al. 2021; Yu
+et al. 2022; Rashid et al. 2020) leverages global informa-
+tion during training while retaining decentralized decision-
+making for execution. Within CTDE, this global information
+is often distilled into centralized value estimates, which have
+∗Corresponding author.
+been further leveraged for credit assignment (Foerster et al.
+2018),coordinatedpolicyoptimization(Pengetal.2021),and
+coordination-graph construction(Wang et al. 2022). How-
+ever, CTDE methods still rely primarily on gradient-based
+optimization, limiting exploration of the high-dimensional
+joint policy space and hindering the discovery of better co-
+ordination (Christianos, Schäfer, and Albrecht 2020; Li et al.
+2022, 2023).
+To complement gradient-based learning, evolutionary al-
+gorithms (EAs) offer gradient-free, black-box policy op-
+timization, using population-based search to maintain di-
+verse candidate policies and enable broad exploration (Bäck
+and Schwefel 1993; Such et al. 2017). Building on these
+merits, numerous evolutionary reinforcement learning algo-
+rithms (ERLs) have been developed to combine EAs with
+RL (Khadka and Tumer 2018; Pourchot and Sigaud 2019;
+Hao et al. 2023; Li et al. 2024; Zhu et al. 2024; Li et al.
+2025), with evolutionary populations supplying diverse expe-
+rience for RL training and gradient-updated policies feeding
+back into the population to guide evolution. MERL (Ma-
+jumdar et al. 2020) further extends this paradigm to co-
+operative MARL by evolving a population of multi-agent
+teams with a genetic algorithm under team-level rewards,
+while gradient-based MARL optimizes per-agent policies
+using agent-specific rewards. RACE (Li et al. 2023) main-
+tains a MARL team and a population of EA teams, using
+representation asymmetry and collaborative evolution to fa-
+cilitate knowledge sharing and policy exploration. Collec-
+tively, these advances position MARL-EA integration as a
+compelling paradigm that combines population-based explo-
+ration with gradient-based policy learning.
+Despite these advances, existing works primarily facilitate
+MARL–EA collaboration through experience sharing, policy
+injection, and representation-level interaction. Yet the orga-
+nization of evolutionary search remains overlooked: existing
+methods retain a fixed full-team search scope throughout
+training (Majumdar et al. 2020; Li et al. 2023), leaving a
+structural mismatch with the nonuniform, evolving depen-
+dencies among agent policies (Sun, Shen, and How 2020).
+Specifically, how a policy change affects team return may
+depend strongly on some teammates’ policies but weakly
+on others, and these dependencies may shift with policies
+and state distributions during training. This mismatch brings
+about two notable drawbacks. First, fixed full-team search
+arXiv:2612.14874v1  [cs.MA]  9 Dec 2026
+
+
+entangles weakly coupled policies in redundant joint op-
+timization, compounding search inefficiency in the high-
+dimensional joint policy space as team size grows (Yang,
+Tang, and Yao 2008). Second, full-team evolutionary vari-
+ation ignores policy coupling and cannot selectively evolve
+strongly coupled policy subsets as coordinated units (Omid-
+var et al. 2014). This impedes preserving and refining their
+coordination and hinders EAs from generating high-quality
+policies for MARL training. Crucially, MARL value esti-
+mates capture the joint effects of agents’ decisions on team
+return (Foerster et al. 2018) and can therefore provide sig-
+nals for characterizing inter-policy dependencies (Wang et al.
+2022). Yet existing MARL–EA methods leave such signals
+untapped for structuring evolutionary search.
+To
+address
+this
+structural
+mismatch,
+we
+propose
+Adaptive Cooperative CoEvolution via Search Decompo-
+sition (ACES), which formulates the organization of multi-
+agent evolutionary search as an adaptive decomposition prob-
+lem guided by MARL value estimates. Specifically, ACES
+periodically estimates pairwise search coupling from the
+centralized critic by measuring nonadditive value effects of
+policy-induced paired action changes. Using these coupling
+estimates, ACES adaptively decomposes full-team search
+into group-level subproblems, placing strongly coupled poli-
+cies in the same subproblem while separating weakly coupled
+ones to avoid redundant joint optimization. To incorporate
+this decomposition into evolutionary search, ACES performs
+cooperative coevolution over the resulting policy groups, se-
+lectively evolving strongly coupled policies as coordinated
+units to support the preservation and refinement of their coor-
+dination. The same groups also govern MARL-to-EA policy
+injection.
+Our main contributions are:
+• We identify a structural mismatch between fixed full-team
+search and nonuniform, evolving policy dependencies,
+and formulate the organization of multi-agent evolution-
+ary search as an adaptive decomposition problem.
+• We propose ACES, a novel framework that uses pair-
+wise search coupling derived from the centralized critic
+to adaptively decompose full-team evolutionary search
+into group-level subproblems and treats each resulting
+group as a unit of cooperative coevolution. This ex-
+tends MARL–EA collaboration to the previously under-
+explored dimension of organizing evolutionary search.
+• We evaluate ACES on MAMuJoCo (Peng et al. 2021)
+and SMAC (Samvelyan et al. 2019), where it consistently
+improves distinct MARL backbones, outperforms strong
+MARL and hybrid MARL–EA baselines, and produces
+higher-performing complete-team policies through evo-
+lutionary search. A controlled LBF analysis (Christianos,
+Schäfer, and Albrecht 2020) further shows that critic-
+derived search coupling aligns with an interpretable co-
+ordination structure.
+Preliminaries
+Cooperative MARL.
+We consider a fully coopera-
+tive multi-agent task modeled as a decentralized par-
+tially observable Markov decision process (Dec-POMDP)
+M = ⟨N, S, {Oi}N
+i=1, {Ai}N
+i=1, P, Ω, R, ρ0, γ⟩(Oliehoek
+and Amato 2016). Here, N = {1, . . . , N} is the agent set,
+S is the state space, and Oi and Ai are the observation and
+action spaces of agent i. The initial state is drawn from ρ0.
+At step t, the observation kernel Ωgenerates the joint ob-
+servation ot = (o1,t, . . . , oN,t). Each agent observes oi,t
+and selects ai,t according to its policy πi, yielding the joint
+action at = (a1,t, . . . , aN,t). The environment transitions
+according to P(st+1 | st, at) and gives the shared reward
+rt = R(st, at). With discount factor γ, cooperative MARL
+seeks a joint policy π = (π1, . . . , πN) that maximizes
+J(π) = Eπ,M
+[︄∞
+∑︂
+t=0
+γtrt
+]︄
+,
+(1)
+where the expectation is over trajectories generated by π in
+M. Under centralized training with decentralized execution
+(CTDE), global information such as the state and joint actions
+may be used during training, while each agent executes its
+policy using only local information (Rashid et al. 2020; Peng
+et al. 2021; Yu et al. 2022).
+Evolutionary
+Algorithms.
+Evolutionary
+algorithms
+(EAs) are population-based, gradient-free optimization
+methods that iteratively improve candidate solutions ac-
+cording to their fitness (Bäck and Schwefel 1993). When
+applied to policy search, EAs encode candidate policies
+as evolutionary individuals (Such et al. 2017). In our
+multi-agent setting, let E = {πm}M
+m=1 denote a population
+of M full-team policies, where πm = (πm
+1 , . . . , πm
+N ) is the
+m-th evolutionary individual. For any complete team policy
+π, we denote its empirical discounted return from one
+rollout episode by ˆ︁J(π). ACES uses this quantity to define
+both full-team fitness and context-conditioned group fitness.
+Its evolutionary component employs a genetic algorithm
+(GA) with selection, crossover, and mutation (Mitchell
+1998).
+Related Work
+Cooperative MARL and Structured Coordination.
+Re-
+search on cooperative MARL has advanced both learning
+under CTDE and the explicit modeling of inter-agent struc-
+ture. Representative CTDE algorithms include counterfac-
+tual and centralized actor–critic methods such as COMA and
+MATD3 (Foerster et al. 2018; Ackermann et al. 2019); value-
+factorization methods such as QMIX and QPLEX (Rashid
+et al. 2020; Wang et al. 2021a); the factored centralized
+policy-gradient method FACMAC (Peng et al. 2021); and
+policy-optimization methods such as MAPPO (Yu et al.
+2022). The HARL framework further develops sequential
+policy optimization for heterogeneous agents (Zhong et al.
+2024), with recent work incorporating maximum-entropy ob-
+jectives into heterogeneous-agent learning (Liu et al. 2024).
+A complementary line makes coordination structure ex-
+plicit. DCG decomposes the joint action-value into individ-
+ual utilities and pairwise payoff functions over a coordination
+graph (Böhmer, Kurin, and Whiteson 2020), while CASEC
+and SOP-CG learn sparse or tractable graph structures for
+coordinated action selection (Wang et al. 2022; Yang et al.
+
+
+2022b). Role-learning methods instead promote specializa-
+tion through learned role representations or role-conditioned
+policies (Wang et al. 2020, 2021b; Hu et al. 2024; Goel
+et al. 2025). At a coarser granularity, VAST factorizes values
+over variable agent sub-teams (Phan et al. 2021), GoMARL
+jointly learns dynamic group assignments and group-wise
+value functions (Zang et al. 2023), and GACG augments co-
+ordination graphs with group-level dependencies (Duan, Lu,
+and Xuan 2024). These structures primarily support value
+representation, coordinated action selection, or MARL pol-
+icy learning. In contrast, ACES uses current inter-policy de-
+pendencies to organize evolutionary search into coevolution-
+ary subproblems.
+Multi-Agent ERL.
+Evolutionary reinforcement learning
+(ERL) combines population-based evolutionary search with
+gradient-based RL, typically sharing rollout experience with
+an off-policy learner and periodically injecting its policy into
+the population (Khadka and Tumer 2018; Li et al. 2025). Sub-
+sequent methods integrate CEM with off-policy actor–critic
+updates, improve representation sharing, or combine com-
+plementary mechanisms for balancing evolutionary explo-
+ration and RL exploitation (Pourchot and Sigaud 2019; Hao
+et al. 2023; Li et al. 2024; Zhu et al. 2024). Multi-agent ERL
+extends this interaction to cooperative teams. MERL com-
+bines team-level evolution under sparse global rewards with
+agent-level gradient learning from dense local rewards (Ma-
+jumdar et al. 2020), while NS-MERL introduces novelty-
+based individual fitness to encourage exploration (Aydeniz,
+Loftin, and Tumer 2023). Evolution strategies have also been
+explored for multi-agent coordination, while broader EC–
+MAS research includes distributed black-box optimization
+through cooperating evolutionary agents (Du et al. 2023;
+Chen et al. 2025b,a). Most closely related to our setting,
+RACE strengthens information exchange between a MARL
+team and a population of evolutionary teams through rep-
+resentation asymmetry and collaborative evolution (Li et al.
+2023). In team-population frameworks such as MERL and
+RACE, however, evolutionary search remains organized at
+the full-team level throughout training (Majumdar et al. 2020;
+Li et al. 2023). ACES instead adaptively decomposes evolu-
+tionary updates over agent-policy groups according to critic-
+derived search coupling, while retaining a full-team popula-
+tion and complete-team evaluation.
+Cooperative Coevolution for Policy Optimization.
+Co-
+operative coevolution (CC) addresses large-scale optimiza-
+tion by decomposing decision variables into subcomponents,
+optimizing them through separate subpopulations, and eval-
+uating their combinations as complete solutions (Yang, Tang,
+and Yao 2008; Omidvar et al. 2014). Structure-aware CC has
+also used network communities to decompose large-scale
+combinatorial optimization problems into low-dimensional
+subproblems (Zhao et al. 2021). CC has been applied to neu-
+ral policy search at several internal granularities. CoSyNE
+coevolves individual synaptic weights (Gomez, Schmidhu-
+ber, and Miikkulainen 2008). CCNCS decomposes high-
+dimensional policy parameters to scale negatively correlated
+search (Yang et al. 2022a). CoERL periodically regroups
+the parameters of a single policy and estimates partial up-
+date directions (Hu, Liu, and Yao 2024), whereas CCQD
+coevolves fixed representation and decision components of a
+policy network (Xue et al. 2024). Prior methods therefore de-
+rive subproblems from explicit problem structure or decom-
+pose components within a single neural policy. In contrast,
+ACES keeps each actor network intact and adaptively groups
+agent-level policies within a joint team policy according to
+critic-derived search coupling.
+Method
+In this section, we present ACES, which builds on a hybrid
+MARL–EA framework that connects a MARL team with an
+EA population of full-team policies through experience shar-
+ing and policy injection. Its core design is to derive search
+coupling from MARL value estimates and use it to adapt
+the organization of evolutionary search. We first introduce
+critic-derived search coupling and explain how the resulting
+estimates guide the decomposition of full-team search into
+group-level subproblems. We next describe how the result-
+ing policy groups serve as units of cooperative coevolution
+and finally present the complete training procedure. Figure 1
+illustrates the overall framework.
+Critic-Derived Search Coupling
+ACES maintains a MARL team of decentralized actor poli-
+cies, together with the target centralized critics used for
+MARL training, and an EA population E = {πm}M
+m=1
+of full-team actor policies. At each scheduled decompo-
+sition update, ACES estimates pairwise search coupling
+from the critics’ value estimates relative to a context pol-
+icy c = (c1, . . . , cN), a full-team actor policy used as the
+reference; its update and role in group-level evaluation are de-
+scribed later. Specifically, the coupling score measures how
+far the critic-estimated joint effect of two policy-induced ac-
+tion changes deviates from the sum of their individual effects.
+Evolutionary fitness remains based on complete-team rollout
+returns.
+Given a sampled state–joint-observation pair (s, o) and a
+population individual πm = (πm
+1 , . . . , πm
+N ), let ac and am
+denote the joint actions selected by c and πm, respectively,
+under the same evaluation-time action-selection rule. Start-
+ing from ac, we construct ai,m, aj,m, and aij,m by replacing
+the action of agent i, agent j, or both with their correspond-
+ing actions in am. Both replacements come from the same
+population individual, so aij,m represents a paired change
+proposed by a single full-team candidate. Let {Q−
+ℓ}L
+ℓ=1 be
+the target centralized critics and Q
+−= L−1 ∑︁L
+ℓ=1 Q−
+ℓtheir
+average. For agents i < j, we define
+δm
+ij (s, o) = Q
+−(s, aij,m) −Q
+−(s, ai,m)
+−Q
+−(s, aj,m) + Q
+−(s, ac).
+(2)
+For a given sample and population individual, δm
+ij = 0 in-
+dicates additive effects. A larger |δm
+ij | means that the value
+effect of changing one policy depends more on whether the
+other changes simultaneously, making the pair less suitable
+for independent search. This pairwise difference can reflect
+
+
+Replay Buffer
+Environment
+MARL Team
+...
+EA Population
+Target Critics
+Recent
+Trajectories
+Adaptive Search 
+Decomposition
+Interaction
+Interaction
+Coupling
+Matrix W
+𝜋!
+!
+𝜋"
+!
+𝜋#
+!
+𝜋!
+"
+𝜋"
+"
+𝜋#
+"
+𝜋!
+$
+𝜋"
+$
+𝜋#
+$
+Team 2
+Team 1
+Team M
+Coupling 
+Estimation
+Cooperative Coevolution
+c%𝒢!
+Assemble
+with context
+Evolution
+Group-level
+Policy injection
+Current group 𝒢! ∈𝒫
+Evaluation
+𝝅𝒢!
+"
+Update ℇ"
+m = 1 ,⋯, M
+𝜋!
+'()*
+𝜋"
+'()*
+𝜋#
+'()*
+𝝅𝒢"
+#
+𝝅𝒢"
+$
+...
+𝝅𝒢!
+#
+𝝅𝒢!
+$
+...
+𝝅𝒢#
+#
+𝝅𝒢#
+$
+...
+...
+c
+⨁
+context
+Update c𝒢!
+Leiden
+Partition
+Search Partition: 𝒫= {𝒢#, ⋯, 𝒢%}
+Figure 1: Overview of ACES. Target centralized critics estimate pairwise search coupling relative to the current context policy.
+The resulting partition organizes group-level cooperative coevolution; complete-team evaluation, experience sharing, and group-
+wise policy injection connect evolutionary search with MARL.
+higher-order interactions when it varies with the other agents’
+context actions.
+ACES aggregates these interactions over B state–joint-
+observation pairs sampled equally from recent MARL trajec-
+tories and trajectories generated by evolutionary elites. This
+exposes the estimator to states visited by both optimization
+processes. For each tuple (b, i, j) with i < j, we uniformly
+draw a population index mb,ij ∈{1, . . . , M} and compute
+ωij = 1
+B
+B
+∑︂
+b=1⃓⃓
+δmb,ij
+ij
+(sb, ob)⃓⃓.
+(3)
+Taking the magnitude before averaging prevents interaction
+effects with opposite signs from canceling. Evaluating each
+unordered pair once and setting ωji = ωij yields a sym-
+metric nonnegative coupling matrix W = [ωij]N
+i,j=1, with
+ωii = 0. Because W depends on the current target critics,
+context policy, EA population, and sampled states, each re-
+computation provides a stage-dependent estimate of search
+coupling. Computing W requires only stored samples and
+critic queries, with no additional environment rollouts.
+Adaptive Search Decomposition
+ACES formulates the organization of evolutionary search as
+an adaptive decomposition problem guided by the search
+coupling matrix W . Let P = {G1, . . . , GK} denote a parti-
+tion of the agent set N, where each group defines an evolu-
+tionary subproblem that jointly optimizes its member poli-
+cies. Fixed full-team search corresponds to the special case
+P = {N}. Rather than fixing this partition throughout train-
+ing, ACES adapts both the number and composition of policy
+groups according to the current coupling estimates.
+The decomposition balances preserving necessary joint
+search against avoiding redundant joint optimization. Let
+gi ∈{1, . . . , K} denote the group containing agent i, and let
+¯ω =
+(︁N
+2
+)︁−1 ∑︁
+i<j ωij denote the mean pairwise coupling.
+ACES optimizes
+P⋆∈arg max
+P
+∑︂
+i<j
+(︁
+ωij −λ¯ω
+)︁
+I[gi = gj],
+(4)
+where I[·] is the indicator function and λ ≥0 controls the de-
+composition granularity. For each pair assigned to the same
+group, the coupling term favors placing strongly coupled
+policies in the same subproblem, whereas the mean-scaled
+penalty discourages unnecessary co-assignment. Larger val-
+ues of λ produce finer decompositions, while scaling the
+penalty by ¯ω makes the objective invariant to a common
+rescaling of the coupling scores.
+ACES approximately optimizes this weighted Constant
+Potts Model objective (Traag, Van Dooren, and Nesterov
+2011) using the Leiden algorithm (Traag, Waltman, and van
+Eck 2019). When the mean coupling falls below a small nu-
+merical tolerance, ACES retains the current partition to avoid
+arbitrary regrouping under an uninformative coupling signal.
+At each scheduled decomposition update, ACES recomputes
+W and reoptimizes P, allowing both group membership
+and the number of subproblems to adapt as search coupling
+changes. In this way, ACES reduces the number of policy
+components jointly varied in each subproblem, thereby low-
+ering the effective search dimensionality while preserving
+joint search among strongly coupled policies.
+Group-Level Cooperative Coevolution
+The adaptive partition P decomposes full-team evolution-
+ary search into group-level subproblems aligned with the
+current search coupling. ACES applies cooperative coevo-
+lution (Yang, Tang, and Yao 2008; Omidvar et al. 2014)
+to optimize the resulting subproblems, treating each policy
+
+
+group Gk ∈P as an evolutionary search unit while evalu-
+ating its candidates under the complete-team objective. This
+allows strongly coupled policies to be selected and varied as
+a unit, helping preserve successful policy combinations and
+further refine their coordination.
+For each group Gk ∈P, let Ek = {πm
+Gk}M
+m=1 denote the
+corresponding group-policy candidates extracted from the
+existing full-team population E. When optimizing Gk, ACES
+combines each candidate πm
+Gk with the context complement
+c−Gk, which is held fixed across all candidates for that group,
+to form a complete-team policy. The candidate fitness is
+defined as the mean return of the assembled policy over
+Reval rollouts:
+F m
+k =
+1
+Reval
+Reval
+∑︂
+r=1
+ˆ︁J(r)(︁
+πm
+Gk ⊕c−Gk
+)︁
+,
+(5)
+where ⊕assembles the group candidate and its complement,
+and ˆ︁J(r) denotes the return of the r-th rollout. We select
+m⋆
+k ∈arg maxm∈{1,...,M} F m
+k and set cGk ←πm⋆
+k
+Gk before
+optimizing the next group.
+At each evolutionary update, ACES treats one group Gk as
+the current subproblem and updates its candidate set Ek using
+selection, crossover, and mutation with elitist preservation,
+while keeping all policy components outside Gk unchanged
+during that update. When the partition changes, ACES up-
+dates only the grouping used for evolutionary search while
+retaining the existing full-team population. The same group
+structure also governs scheduled policy injection, with the
+corresponding MARL actor components πMARL
+Gk
+injected
+together into the EA population. The updated context policy
+supplies complements for subsequent group evaluations and
+serves as the reference for the next coupling-estimation up-
+date, thereby feeding coevolutionary progress into the next
+search decomposition.
+Overall Training.
+ACES integrates with off-policy CTDE
+actor-critic methods, using their centralized critics for search
+coupling estimation and a shared replay buffer for MARL–
+EA experience exchange. Training starts with P = {N} and
+c = πMARL during critic warm-up. Each iteration combines
+replay-based MARL learning with one group-level evolu-
+tionary update; after warm-up, scheduled decomposition and
+injection steps update the search organization and EA pop-
+ulation. Experiences from both processes enter the shared
+replay buffer, and all environment interactions count toward
+the same budget. Algorithm 1 summarizes the procedure.
+Experiments
+We conduct experiments to answer three questions: (RQ1)
+Can ACES improve different MARL backbones and outper-
+form MARL and hybrid MARL-EA baselines? (RQ2) Can
+adaptive search decomposition improve MARL performance
+and the quality of evolved policies, and how do its key de-
+sign choices affect these outcomes? (RQ3) Do critic-derived
+coupling estimates capture interpretable policy dependen-
+cies and induce search decompositions that evolve during
+training?
+Algorithm 1: ACES
+1: Initialize: MARL actors πMARL, centralized critics and
+target networks, EA population E, and replay buffer B
+2: Set P ←{N}, c ←πMARL, and group queue O ←
+Shuffle(P)
+3: repeat
+4:
+Update MARL: collect MARL transitions into B and
+update the actors and critics from B
+5:
+if a decomposition update is scheduled after critic
+warm-up then
+6:
+Estimate coupling: compute W by Eqs. (2)–(3)
+from the current target critics, context, population,
+and stored trajectories
+7:
+Decompose search: obtain P′ by Eq. (4)
+8:
+If P′̸ = P, set P ←P′ and O ←Shuffle(P)
+9:
+end if
+10:
+Select group: reset O ←Shuffle(P) if O = ∅; set
+Gk ←Pop(O)
+11:
+Evaluate group: compute F m
+k for m = 1, . . . , M by
+Eq. (5) and store the rollout transitions in B
+12:
+Update context: choose m⋆
+k ∈arg maxm F m
+k and set
+cGk ←πm⋆
+k
+Gk
+13:
+Evolve group: apply selection, crossover, and muta-
+tion with elitist preservation to Ek within E
+14:
+Inject: if scheduled, inject πMARL
+Gk
+into Ek
+15: until the environment-step budget is exhausted
+16: return πMARL
+Experimental Setup
+We evaluate ACES on MAMuJoCo (Peng et al. 2021) for
+continuous control across diverse morphologies and team
+sizes and on SMAC (Samvelyan et al. 2019) for discrete
+multi-agent control, using MATD3 (Ackermann et al. 2019)
+and FACMAC (Peng et al. 2021) as the respective MARL
+backbones. We compare against the corresponding MARL
+backbone, HASAC (Liu et al. 2024), MERL (Majumdar et al.
+2020), and RACE (Li et al. 2023) on both benchmarks, and
+additionally include EA (Khadka and Tumer 2018) on MA-
+MuJoCo and QMIX (Rashid et al. 2020) on SMAC. Perfor-
+mance is measured by episode return on MAMuJoCo and
+win rate on SMAC. To complement these benchmark evalu-
+ations, we construct a controlled LBF instance (Christianos,
+Schäfer, and Albrecht 2020) with an interpretable coordi-
+nation pattern to examine whether critic-derived coupling
+aligns with the task structure.
+All methods are trained under the same total environment-
+interaction budget for each task. For comparisons with full-
+team evolutionary baselines, we set Reval to match their
+per-candidate rollout count. ACES uses a population size of
+M = 5 across all tasks, and we report means with 95% confi-
+dence intervals over five independent runs. Appendices A–E
+provide implementation details, hyperparameters, and addi-
+tional analyses.
+Overall Performance
+To answer RQ1, Figure 2 and Table 1 compare ACES with
+the baselines described above on MAMuJoCo and SMAC,
+
+
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+1000
+2000
+3000
+4000
+5000
+6000
+7000
+Episode Return
+Walker2d-v5 2x3
+ACES
+HASAC
+RACE
+MERL
+MATD3
+EA
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+1000
+2000
+3000
+4000
+Episode Return
+Hopper-v5 3x1
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+1000
+2000
+3000
+4000
+5000
+6000
+7000
+Episode Return
+Ant-v5 4x2
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+2000
+4000
+6000
+Episode Return
+Walker2d-v5 6x1
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+2000
+4000
+6000
+8000
+10000
+12000
+Episode Return
+HalfCheetah-v5 6x1
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+1000
+2000
+3000
+4000
+5000
+6000
+7000
+Episode Return
+Ant-v5 8x1
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+−100
+0
+100
+200
+300
+400
+Episode Return
+ManySegmentSwimmer 10x2
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+40000
+60000
+80000
+100000
+120000
+140000
+160000
+Episode Return
+17x1-Agent HumanoidStandup
+Figure 2: Evaluation episode returns on eight MAMuJoCo tasks, ordered by the number of agents. Solid lines show the mean
+over five seeds, and shaded regions denote 95% confidence intervals. ACES uses MATD3 as its MARL backbone.
+MARL
+MARL–EA
+Ours
+Map (difficulty)
+QMIX
+FACMAC
+HASAC
+MERL
+RACE
+ACES
+2s3z (Easy)
+98.7 ± 1.2
+97.8 ± 1.7
+99.3 ± 0.6
+94.6 ± 3.1
+98.2 ± 1.4
+98.4 ± 1.3
+3s5z (Hard)
+95.1 ± 2.5
+92.4 ± 4.8
+98.2 ± 1.9
+91.7 ± 5.6
+96.5 ± 3.1
+98.9 ± 0.5
+10M_vs_11M (Hard)
+92.1 ± 4.0
+88.6 ± 6.7
+92.7 ± 3.9
+78.9 ± 9.3
+91.8 ± 5.3
+94.7 ± 4.8
+MMM2 (Super Hard)
+88.8 ± 7.7
+84.9 ± 9.2
+93.4 ± 3.2
+67.4 ± 15.1
+92.3 ± 4.9
+94.1 ± 5.3
+corridor (Super Hard)
+85.3 ± 8.4
+73.6 ± 13.8
+82.4 ± 9.1
+52.8 ± 19.4
+87.1 ± 5.6
+87.5 ± 8.9
+6h_vs_8z (Super Hard)
+82.1 ± 10.2
+76.3 ± 11.1
+86.2 ± 6.4
+54.1 ± 17.2
+88.7 ± 7.6
+87.1 ± 5.1
+Table 1: Final evaluation win rates (%, higher is better) on SMAC. Values are means with 95% confidence intervals over five
+seeds. Best and second-best means in each row are bolded and underlined, respectively.
+respectively.
+On MAMuJoCo, ACES improves upon its MATD3 back-
+bone and MERL on all eight tasks, exceeds RACE on seven,
+and achieves the highest final mean return on seven, while
+remaining competitive with the best-performing methods on
+Hopper-v5 3 × 1.
+On SMAC, ACES improves upon its FACMAC back-
+bone and MERL on all six maps, exceeds RACE on five,
+achieves the highest mean win rate on four, and ranks among
+the top three on all six. Together, these results show that
+ACES consistently strengthens distinct MARL backbones
+and achieves broad gains over hybrid MARL-EA baselines
+across continuous- and discrete-action cooperative tasks.
+Effect of Adaptive Search Decomposition
+To answer RQ2, we compare ACES with four controlled vari-
+ants that modify how its search partition is constructed and
+updated. ACES-ft retains fixed full-team search. ACES-rd
+uses random partitions with the same group-size profile and
+update schedule as ACES. ACES-st freezes the first coupling-
+guided partition obtained after critic warm-up for the remain-
+der of training. ACES-pa evolves each agent policy as a sep-
+arate subproblem. All variants use their respective partitions
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+0
+2000
+4000
+6000
+Episode Return
+Ant-v5 4x2
+ACES
+ACES-ft
+ACES-rd
+ACES-st
+ACES-pa
+0
+0.5
+1
+1.5
+2
+Steps (×10
+6)
+0
+20
+40
+60
+80
+100
+Test win%
+MMM2
+Figure 3: Evaluation performance under alternative search
+organizations on Ant-v5 4 × 2 (episode return) and MMM2
+(test win rate). Curves show five-seed means, and shaded
+regions denote 95% confidence intervals.
+for evolutionary updates and scheduled policy injection, with
+all other training components unchanged.
+As shown in Fig. 3, ACES achieves the highest final mean
+performance on both the continuous-control Ant-v5 4 × 2
+task and the discrete-control MMM2 map. Its advantage over
+ACES-ft shows the benefit of decomposing fixed full-team
+search, while the gain over ACES-rd shows that matching
+group sizes alone is insufficient without coupling-guided
+
+
+Ant-v5
+4×2
+Ant-v5
+8×1
+Walker2d-
+v5 6×1
+Swimmer
+10×2
+3s5z
+MMM2
+0
+20
+40
+Relative Performance
+Gain over ACES-ft
+(%)
+MAMuJoCo–Evo.
+MAMuJoCo–MARL
+SMAC–Evo.
+SMAC–MARL
+Figure 4: Final-window performance gains of ACES over
+ACES-ft across six tasks. Evo. compares the ACES context
+policy with the ACES-ft population elite, whereas MARL
+compares the MARL team policies learned by the two meth-
+ods. Gains are computed per seed over matched checkpoints
+in the final 10% of training; error bars denote 95% confi-
+dence intervals over five seeds.
+Agent 1 Agent 2 Agent 3
+Agent 1
+Agent 2
+Agent 3
+-
+2.210
+0.466
+2.721
+-
+0.323
+0.208
+0.071
+-
+Normalized coupling matrix
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+(a) Controlled LBF task
+(b) Estimated coupling matrix
+Figure 5: Controlled LBF task and critic-derived coupling.
+(a) Agents 1 and 2 jointly collect the level-2 food, while Agent
+3 independently collects the level-1 food. (b) Five-seed mean
+normalized coupling at 75% (lower triangle) and 25% (upper
+triangle) of training; both checkpoints yield {{1, 2}, {3}}.
+policy assignment. The gap over ACES-st highlights the ben-
+efit of adapting the partition throughout training. ACES-pa
+performs worst, indicating that fully separating agent poli-
+cies eliminates the joint policy changes needed for coordina-
+tion. These results show that effective search decomposition
+should be coupling-guided and adaptive while retaining nec-
+essary joint policy variation. Across the evaluated tasks, the
+learned partitions reduce the task-wise average fraction of
+policies jointly varied per evolutionary update to 28-41%,
+from 100% under ACES-ft, directly demonstrating a sub-
+stantial reduction in effective joint-search dimensionality.
+Figure 4 compares ACES with ACES-ft across six tasks,
+demonstrating that adaptive decomposition enables ACES
+to produce higher-performing policies through evolutionary
+search while consistently improving MARL performance.
+Together, these results show that coupling-guided adap-
+tive decomposition provides a more effective organization
+for MARL–EA collaboration, improving the performance of
+both EA and MARL policies.
+Search Coupling and Learned Decompositions
+To answer RQ3, we first examine whether critic-derived cou-
+pling aligns with an interpretable coordination pattern in
+the controlled LBF instance. Agents 1 and 2 must cooper-
+ate to collect the level-2 food, whereas Agent 3 indepen-
+dently collects the level-1 food (Fig. 5(a)). At both 25% and
+75% of training, their coupling is substantially larger than
+H4
+A4
+H1
+A1
+H2
+A2
+H3
+A3
+H4
+A4
+H1
+A1
+H2
+A2
+H3
+A3
+--
+1.494
+0.928
+0.937
+0.991
+0.933
+0.874
+0.862
+1.188
+--
+0.995
+0.837
+0.978
+0.994
+0.994
+0.992
+1.319
+1.316
+--
+1.254
+0.964
+0.922
+0.997
+0.759
+1.171
+1.317
+1.154
+--
+0.929
+0.972
+0.969
+0.924
+0.684
+0.915
+0.887
+0.764
+--
+1.470
+0.978
+0.803
+0.810
+0.936
+0.962
+0.747
+1.277
+--
+0.955
+0.981
+0.892
+0.947
+0.708
+0.729
+1.090
+1.085
+--
+1.314
+0.948
+0.880
+0.720
+0.804
+1.270
+1.197
+1.284
+--
+Normalized coupling matrix
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+Figure 6: Evolution of ACES’s search decomposition on Ant-
+v5 8 × 1. Left: partitions at 3M (top) and 7M (bottom) steps;
+colors denote subproblems, and the arrow indicates the for-
+ward direction. Right: normalized critic-derived coupling at
+3M (upper triangle) and 7M (lower triangle); H/A denote
+hip/ankle policies.
+the cross-pair couplings, and all five seeds yield the parti-
+tion {{1, 2}, {3}} (Fig. 5(b)). Thus, critic-derived coupling
+aligns with the designed coordination structure.
+We next examine how ACES’s search decomposition
+evolves on Ant-v5 8 × 1, where each agent policy controls
+one hip or ankle actuator. Figure 6 shows a representative
+trajectory: at 3M steps, ACES forms four leg-level subprob-
+lems, each pairing the hip and ankle policies of one leg; at 7M
+steps, the coupling structure changes and the partition reorga-
+nizes into front- and rear-leg subproblems. Stage-dependent
+regrouping is also observed in the other runs, although the
+resulting partitions and transition timing vary. Together with
+the controlled LBF result, this shows that critic-derived cou-
+pling captures interpretable policy dependencies and yields
+stage-dependent search decompositions.
+Conclusion
+ACES addresses the structural mismatch between fixed full-
+team evolutionary search and nonuniform, evolving pol-
+icy dependencies by using critic-derived coupling to adap-
+tively decompose search and coevolve coupling-aligned pol-
+icy groups. Across MAMuJoCo and SMAC, ACES consis-
+tently improves its MARL backbones, achieves broad gains
+over strong MARL and hybrid MARL–EA baselines, and
+produces higher-performing complete-team policies through
+evolutionary search. Further analyses show that coupling-
+guided adaptive decomposition reduces joint-search scope
+and outperforms alternative search organizations, while the
+resulting partitions are interpretable and evolve during train-
+ing. Overall, ACES extends MARL–EA integration to adap-
+tive evolutionary search organization. We evaluate only fully
+cooperative tasks with fixed teams. Future work will explore
+dynamic teams and large-scale multi-agent optimization.
+
+
+Acknowledgments
+This work was supported in part by the National Natural
+Science Foundation of China under Grants U23B2058 and
+62406113, and in part by the Guangdong Basic and Applied
+Basic Research Foundation under Grant 2025A1515012028.
+References
+Ackermann, J.; Gabler, V.; Osa, T.; and Sugiyama, M. 2019.
+Reducing overestimation bias in multi-agent domains using
+double centralized critics. arXiv preprint arXiv:1910.01465.
+Aydeniz, A. A.; Loftin, R.; and Tumer, K. 2023. Novelty
+seeking multiagent evolutionary reinforcement learning. In
+Proceedings of the genetic and evolutionary computation
+conference, 402–410.
+Bäck, T.; and Schwefel, H.-P. 1993. An overview of evolu-
+tionary algorithms for parameter optimization. Evolutionary
+computation, 1(1): 1–23.
+Böhmer, W.; Kurin, V.; and Whiteson, S. 2020. Deep co-
+ordination graphs. In International Conference on Machine
+Learning, 980–991. PMLR.
+Chen, T.-Y.; Chen, W.-N.; Hao, J.-K.; Wang, Y.; and Zhang,
+J. 2025a. Multiagent evolution strategy with cooperative and
+cumulative step adaptation for black-box distributed opti-
+mization. IEEE Transactions on Evolutionary Computation,
+29(6): 2819–2833.
+Chen, T.-Y.; Chen, W.-N.; Wei, F.-F.; Guo, X.-Q.; Song, W.-
+X.; Zhu, R.; Lin, Q.; and Zhang, J. 2025b.
+The conflu-
+ence of evolutionary computation and multi-agent systems:
+A survey. IEEE/CAA Journal of Automatica Sinica, 12(11):
+2175–2193.
+Christianos, F.; Schäfer, L.; and Albrecht, S. 2020. Shared
+experience actor-critic for multi-agent reinforcement learn-
+ing. Advances in neural information processing systems, 33:
+10707–10717.
+Du, Y.; Wang, Y.; Cong, Y.; Jiang, W.; and Pu, S. 2023. Evo-
+lution strategies enhanced complex multiagent coordination.
+In 2023 International Joint Conference on Neural Networks
+(IJCNN), 1–9. IEEE.
+Duan, W.; Lu, J.; and Xuan, J. 2024. Group-aware coor-
+dination graph for multi-agent reinforcement learning. In
+Proceedings of the Thirty-Third International Joint Confer-
+ence on Artificial Intelligence, 3926–3934.
+Foerster, J.; Farquhar, G.; Afouras, T.; Nardelli, N.; and
+Whiteson, S. 2018. Counterfactual multi-agent policy gra-
+dients. In Proceedings of the AAAI conference on artificial
+intelligence, volume 32.
+Goel, H.; Omama, M.; Chalaki, B.; Tadiparthi,
+V.;
+Moradi Pari, E.; and Chinchali, S. P. 2025. R3DM: Enabling
+Role Discovery and Diversity Through Dynamics Models in
+Multi-agent Reinforcement Learning. In International Con-
+ference on Machine Learning, 19600–19620. PMLR.
+Gomez, F.; Schmidhuber, J.; and Miikkulainen, R. 2008.
+Accelerated Neural Evolution through Cooperatively Coe-
+volved Synapses. Journal of Machine Learning Research,
+9(31): 937–965.
+Hao, J.; Li, P.; Tang, H.; Zheng, Y.; Fu, X.; and Meng,
+Z. 2023. ERL-Re2: Efficient Evolutionary Reinforcement
+Learning with Shared State Representation and Individual
+Policy Representation. In The Eleventh International Con-
+ference on Learning Representations, ICLR 2023, Kigali,
+Rwanda, May 1-5, 2023. OpenReview.net.
+Hu, C.; Liu, J.; and Yao, X. 2024. Evolutionary Reinforce-
+ment Learning via Cooperative Coevolution. In 27th Eu-
+ropean Conference on Artificial Intelligence, ECAI 2024,
+3300–3307. IOS Press BV.
+Hu, Z.; Zhang, Z.; Li, H.; Chen, C.; Ding, H.; and Wang, Z.
+2024. Attention-Guided Contrastive Role Representations
+for Multi-agent Reinforcement Learning.
+In The Twelfth
+International Conference on Learning Representations.
+Khadka, S.; and Tumer, K. 2018. Evolution-guided policy
+gradient in reinforcement learning. Advances in neural in-
+formation processing systems, 31.
+Li, P.; Hao, J.; Tang, H.; Fu, X.; Zheng, Y.; and Tang, K.
+2025.
+Bridging Evolutionary Algorithms and Reinforce-
+ment Learning: A Comprehensive Survey on Hybrid Algo-
+rithms. IEEE Transactions on Evolutionary Computation,
+29(5): 1707–1728.
+Li, P.; Hao, J.; Tang, H.; Zheng, Y.; and Fu, X. 2023. Race:
+improve multi-agent reinforcement learning with representa-
+tion asymmetry and collaborative evolution. In International
+Conference on Machine Learning, 19490–19503. PMLR.
+Li, P.; Tang, H.; Yang, T.; Hao, X.; Sang, T.; Zheng, Y.;
+Hao, J.; Taylor, M. E.; Tao, W.; and Wang, Z. 2022. PMIC:
+Improving Multi-Agent Reinforcement Learning with Pro-
+gressive Mutual Information Collaboration. In International
+Conference on Machine Learning, 12979–12997. PMLR.
+Li, P.; Zheng, Y.; Tang, H.; Fu, X.; and Hao, J. 2024. Evorain-
+bow: Combining improvements in evolutionary reinforce-
+ment learning for policy search. In Forty-first International
+Conference on Machine Learning.
+Liu, J.; Zhong, Y.; Hu, S.; Fu, H.; Fu, Q.; Chang, X.; and
+Yang, Y. 2024. Maximum entropy heterogeneous-agent rein-
+forcement learning. In International Conference on Learning
+Representations.
+Majumdar, S.; Khadka, S.; Miret, S.; McAleer, S.; and Tumer,
+K. 2020. Evolutionary reinforcement learning for sample-
+efficient multiagent coordination. In International confer-
+ence on machine learning, 6651–6660. PMLR.
+Mitchell, M. 1998. An introduction to genetic algorithms.
+MIT press.
+Oliehoek, F. A.; and Amato, C. 2016. A concise introduction
+to decentralized POMDPs, volume 1. Springer.
+Omidvar, M. N.; Li, X.; Mei, Y.; and Yao, X. 2014. Cooper-
+ative co-evolution with differential grouping for large scale
+optimization. IEEE Transactions on evolutionary computa-
+tion, 18(3): 378–393.
+Peng, B.; Rashid, T.; Schroeder de Witt, C.; Kamienny, P.-
+A.; Torr, P.; Böhmer, W.; and Whiteson, S. 2021. Facmac:
+Factored multi-agent centralised policy gradients. Advances
+in neural information processing systems, 34: 12208–12221.
+
+
+Phan, T.; Ritz, F.; Belzner, L.; Altmann, P.; Gabor, T.; and
+Linnhoff-Popien, C. 2021. Vast: Value function factorization
+with variable agent sub-teams. Advances in neural informa-
+tion processing systems, 34: 24018–24032.
+Pourchot, A.; and Sigaud, O. 2019. CEM-RL: Combining
+evolutionary and gradient-based methods for policy search.
+In 7th International Conference on Learning Representa-
+tions, ICLR 2019.
+Rashid, T.; Samvelyan, M.; De Witt, C. S.; Farquhar, G.; Fo-
+erster, J.; and Whiteson, S. 2020. Monotonic value function
+factorisation for deep multi-agent reinforcement learning.
+Journal of Machine Learning Research, 21(178): 1–51.
+Samvelyan, M.; Rashid, T.; Schroeder de Witt, C.; Farquhar,
+G.; Nardelli, N.; Rudner, T. G.; Hung, C.-M.; Torr, P. H.;
+Foerster, J.; and Whiteson, S. 2019. The StarCraft Multi-
+Agent Challenge. In Proceedings of the 18th International
+Conference on Autonomous Agents and MultiAgent Systems,
+2186–2188.
+Such, F. P.; Madhavan, V.; Conti, E.; Lehman, J.; Stanley,
+K. O.; and Clune, J. 2017. Deep neuroevolution: Genetic
+algorithms are a competitive alternative for training deep
+neural networks for reinforcement learning. arXiv preprint
+arXiv:1712.06567.
+Sun, C.; Shen, M.; and How, J. P. 2020. Scaling up multi-
+agent reinforcement learning for robotic systems: Learn an
+adaptive sparse communication graph. In 2020 IEEE/RSJ
+international conference on intelligent robots and systems
+(IROS), 11755–11762. IEEE.
+Traag, V. A.; Van Dooren, P.; and Nesterov, Y. 2011. Nar-
+row Scope for Resolution-Limit-Free Community Detection.
+Physical Review E, 84(1): 016114.
+Traag, V. A.; Waltman, L.; and van Eck, N. J. 2019. From
+Louvain to Leiden: Guaranteeing Well-Connected Commu-
+nities. Scientific Reports, 9(1): 5233.
+Wang, J.; Ren, Z.; Liu, T.; Yu, Y.; and Zhang, C. 2021a.
+QPLEX: Duplex Dueling Multi-Agent Q-Learning. In Inter-
+national Conference on Learning Representations.
+Wang, T.; Dong, H.; Lesser, V.; and Zhang, C. 2020. ROMA:
+Multi-Agent Reinforcement Learning with Emergent Roles.
+In III, H. D.; and Singh, A., eds., Proceedings of the 37th
+International Conference on Machine Learning, volume 119
+of Proceedings of Machine Learning Research, 9876–9886.
+PMLR.
+Wang, T.; Gupta, T.; Mahajan, A.; Peng, B.; Whiteson, S.;
+and Zhang, C. 2021b. RODE: Learning Roles to Decompose
+Multi-Agent Tasks. In International Conference on Learning
+Representations.
+Wang, T.; Zeng, L.; Dong, W.; Yang, Q.; Yu, Y.; and Zhang,
+C. 2022. Context-Aware Sparse Deep Coordination Graphs.
+In International Conference on Learning Representations.
+Xue, K.; Wang, R.-J.; Li, P.; Li, D.; Hao, J.; and Qian, C.
+2024. Sample-efficient quality-diversity by cooperative co-
+evolution. In The Twelfth International Conference on Learn-
+ing Representations.
+Yang, P.; Zhang, H.; Yu, Y.; Li, M.; and Tang, K. 2022a.
+Evolutionary reinforcement learning via cooperative coevo-
+lutionary negatively correlated search. Swarm and Evolu-
+tionary Computation, 68: 100974.
+Yang, Q.; Dong, W.; Ren, Z.; Wang, J.; Wang, T.; and Zhang,
+C. 2022b. Self-Organized Polynomial-Time Coordination
+Graphs. In Chaudhuri, K.; Jegelka, S.; Song, L.; Szepesvari,
+C.; Niu, G.; and Sabato, S., eds., Proceedings of the 39th In-
+ternational Conference on Machine Learning, volume 162 of
+Proceedings of Machine Learning Research, 24963–24979.
+PMLR.
+Yang, Z.; Tang, K.; and Yao, X. 2008. Large scale evolution-
+ary optimization using cooperative coevolution. Information
+sciences, 178(15): 2985–2999.
+Yu, C.; Velu, A.; Vinitsky, E.; Gao, J.; Wang, Y.; Bayen, A.;
+and Wu, Y. 2022. The surprising effectiveness of ppo in co-
+operative multi-agent games. Advances in neural information
+processing systems, 35: 24611–24624.
+Yu, W.; Zhao, C.; Wang, H.; Liu, J.; Ma, X.; Yang, Y.; Li,
+J.; Wang, W.; Hu, X.; and Zhao, D. 2024.
+Online legal
+driving behavior monitoring for self-driving vehicles. Nature
+communications, 15(1): 408.
+Zang, Y.; He, J.; Li, K.; Fu, H.; Fu, Q.; Xing, J.; and Cheng,
+J. 2023. Automatic grouping for efficient cooperative multi-
+agent reinforcement learning. Advances in neural informa-
+tion processing systems, 36: 46105–46121.
+Zhang, H.; Wang, Z.; and Li, N. 2024. Matlight: Traffic signal
+coordinated control algorithm based on heterogeneous-agent
+mirror learning with transformer. In Proceedings of the 23rd
+International Conference on Autonomous Agents and Multi-
+agent Systems, 2582–2584.
+Zhao, T.-F.; Chen, W.-N.; Kwong, S.; Gu, T.-L.; Yuan, H.-
+Q.; Zhang, J.; and Zhang, J. 2021. Evolutionary divide-and-
+conquer algorithm for virus spreading control over networks.
+IEEE Transactions on Cybernetics, 51(7): 3752–3766.
+Zhong, Y.; Kuba, J. G.; Feng, X.; Hu, S.; Ji, J.; and Yang, Y.
+2024. Heterogeneous-agent reinforcement learning. Journal
+of Machine Learning Research, 25(32): 1–67.
+Zhu, Q.; Wu, X.; Lin, Q.; and Chen, W.-N. 2024.
+Two-
+stage evolutionary reinforcement learning for enhancing ex-
+ploration and exploitation. In Proceedings of the AAAI Con-
+ference on Artificial Intelligence, volume 38, 20892–20900.
+
+
+Appendices
+A
+Implementation Details and
+Hyperparameters
+Experiments were conducted on two hardware platforms: a
+system with two 2.6 GHz AMD EPYC processors, 512 GB
+of RAM, and two NVIDIA GeForce RTX 3080 GPUs; and
+an Apple MacBook Pro (M4) with 24 GB of unified memory.
+A.1
+Base Implementations and Training Protocol
+Implementation sources.
+Table A1 summarizes the ref-
+erence implementations for all MARL backbones and base-
+lines. For MAMuJoCo, the MATD3 (Ackermann et al. 2019)
+backbone and EA (Khadka and Tumer 2018) baseline are
+based on the RACE codebase, whereas FACMAC (Peng
+et al. 2021) follows the authors’ released implementation for
+SMAC. We use the released implementations of RACE (Li
+et al. 2023), HASAC (Liu et al. 2024), and QMIX (Rashid
+et al. 2020). Our benchmark-specific implementation of
+MERL (Majumdar et al. 2020) follows the training proce-
+dure and hyperparameters of the authors’ release.
+Algorithm(s)
+Reference codebase
+MATD3, EA, and
+RACE
+https://github.com/yeshenpy/RACE
+FACMAC
+https://github.com/oxwhirl/facmac
+HASAC
+https://github.com/PKU-MARL/HARL
+QMIX
+https://github.com/oxwhirl/pymarl
+MERL
+https://github.com/ShawK91/MERL
+Table A1: Reference codebases for the MARL backbones
+and baselines. MERL denotes the source of the training pro-
+cedure and hyperparameters used in our benchmark-specific
+implementation.
+Training protocol.
+All methods use the same task versions
+and environment-interaction budget for each task. All MA-
+MuJoCo tasks use 10M environment steps, while all SMAC
+maps use 2M environment steps. For hybrid MARL–EA
+methods, interactions from both MARL data collection and
+evolutionary evaluation count toward this budget. Except for
+the adaptations needed to align task interfaces, interaction
+budgets, and evaluation protocols, we retain the algorithm-
+specific update rules and recommended configurations of
+each baseline. Appendix B specifies the performance met-
+rics and statistical aggregation protocols.
+Normalization.
+On MAMuJoCo, ACES and its partition
+variants freeze the running normalization statistics after the
+first 10% of training. The MATD3 baseline continues updat-
+ing these statistics throughout training. Appendix C.3 com-
+pares the two methods under matched normalization sched-
+ules.
+Network architectures.
+For MAMuJoCo, each decentral-
+ized MATD3 actor and each centralized critic uses a two-
+hidden-layer MLP with 256 units per layer and ReLU acti-
+vations. Actor outputs use a Tanh activation, and the corre-
+sponding target networks mirror the online architectures. For
+SMAC, each decentralized FACMAC actor uses an FC–GRU
+architecture with a 64-dimensional hidden state and a linear
+action head. The centralized FACMAC critic uses two-layer
+64-unit agent-specific utility networks and a QMIX mixer
+with a 32-unit mixing layer and two-layer 64-unit hyper-
+networks. Unless otherwise stated, the remaining backbone
+settings follow the corresponding released implementations.
+A.2
+ACES Implementation
+ACES is built on the hybrid MARL–EA implementation
+released with RACE (Li et al. 2023). We retain its evolution-
+ary operators, experience-sharing mechanism, and policy-
+injection protocol, while replacing fixed full-team evolution
+with coupling-guided group-level search. Specifically, the in-
+herited evolutionary operators are applied only to the current
+policy group, whose candidates are assembled with the con-
+text complement and evaluated as complete-team policies.
+The same partition also determines the scope of MARL-to-
+EA policy injection.
+ACES initializes the context policy with the MARL team
+policy and the EA population with mutated copies of the
+MARL team policy. During critic warm-up, P = {N}, so
+evolution operates on the full team. Coupling estimation uses
+128 samples from recent MARL trajectories and another 128
+from trajectories generated by evolutionary elites, giving a
+total batch size of B = 256.
+After warm-up, ACES periodically updates the parti-
+tion without reinitializing the population. Groups are op-
+timized in a randomly shuffled round-robin order. Within
+each group evaluation, all candidates share the same context
+complement, and the best candidate updates the correspond-
+ing context components before evolutionary variation. At
+each scheduled injection, the MARL actor components of
+the current group replace the corresponding components in
+the lowest-fitness non-elite population member. The updated
+context is used for subsequent group evaluation and coupling
+estimation.
+A.3
+ACES Hyperparameters
+Table A2 lists the key implementation hyperparameters used
+by ACES; all other settings follow the base implementations.
+Hyperparameter
+MAMuJoCo
+SMAC
+Population size M
+5
+5
+Group-evaluation rollouts Reval
+1
+1
+Number of target critics L
+2
+1
+Coupling batch B (MARL/EA) 256 (128/128) 256 (128/128)
+Critic warm-up
+1.0M steps
+0.2M steps
+Decomposition interval
+1.5M steps
+0.3M steps
+Granularity coefficient λ
+1.0
+1.0
+Mean-coupling tolerance ϵ
+10−8
+10−8
+Table A2: Key hyperparameters of ACES. The group-
+evaluation rollout count Reval is set to match the correspond-
+ing full-team evolutionary baseline. The critic warm-up and
+decomposition interval correspond to 10% and 15% of the
+task-specific training budget, respectively.
+
+
+B
+Evaluation Metrics and Statistical
+Protocols
+B.1
+Performance Metrics and Final Results
+For MAMuJoCo, performance is measured by the undis-
+counted episode return of the complete multi-agent team.
+For SMAC, performance is measured by the test win rate.
+Evaluation policies act without exploration noise. For the
+main benchmark results and the partition comparison in Ap-
+pendix C.1, each task–method pair uses five independent runs
+with random seeds {1, 2, 3, 4, 5}.
+In these comparisons, we compute final performance for
+each seed s by averaging the last ten evaluation checkpoints:
+¯Js = 1
+10
+10
+∑︂
+q=1
+Js,q,
+(B1)
+where Js,q is the performance at the q-th checkpoint in this
+final window. We first compute ¯Js independently for each of
+the five seeds and then report their mean and 95% Student-
+t confidence interval. Thus, independent runs, rather than
+checkpoints from the same run, form the units of statistical
+analysis. Table B1 reports the final evaluation returns for all
+eight MAMuJoCo tasks.
+B.2
+Relative Performance Gains
+We compute the final-window performance gain of ACES
+relative to ACES-ft. For the evolutionary comparison, ACES
+is represented by its context complete-team policy, whereas
+ACES-ft is represented by its population elite. For the MARL
+comparison, we evaluate the MARL team policies learned by
+the two methods.
+For method x and seed s, let
+¯Jx
+s = 1
+Qs
+Qs
+∑︂
+q=1
+Jx
+s,q,
+(B2)
+where the Qs checkpoints are matched by environment step
+and lie in the final 10% of training. The seed-level relative
+gain is
+Gs = 100
+¯JACES
+s
+−¯JACES-ft
+s⃓⃓
+¯JACES-ft
+s⃓⃓
+.
+(B3)
+The absolute denominator keeps the direction of improve-
+ment consistent when episode returns are negative. ACES
+and ACES-ft are paired by random seed and checkpoint, and
+their policies use the same action-selection rule and number
+of evaluation episodes. We compute Gs for each paired seed
+and report its mean and 95% Student-t confidence interval
+over five seeds.
+B.3
+Active Search-Group Size
+We measure the scope of joint evolutionary variation using
+the normalized active-group size. Let Gt denote the policy
+group selected at the t-th evolutionary update and let T be
+the total number of evolutionary updates over training. The
+average active-group fraction is
+A = 1
+T
+T
+∑︂
+t=1
+|Gt|
+N ,
+(B4)
+where N is the number of agent policies. During critic warm-
+up, Gt = N and hence |Gt| = N, because ACES uses full-
+team search. Thus, NA is the average number of policies
+jointly varied per evolutionary update and 100A is its per-
+centage of the full team. We compute A independently for
+each seed and report the five-seed mean. Fixed full-team
+search has A = 1.
+Across these six tasks, ACES jointly varies 28.0–41.2%
+of the team policies per evolutionary update on average over
+the complete training process, compared with 100% un-
+der ACES-ft. This reduction quantifies the smaller effective
+scope of each joint evolutionary subproblem.
+C
+Extended Ablation Results
+C.1
+Extended Variant Comparison
+We compare search organizations across six tasks from MA-
+MuJoCo and SMAC. ACES-ft retains fixed full-team search;
+ACES-rd uses random size-matched partitions; ACES-st
+fixes the first coupling-guided partition obtained after critic
+warm-up; and ACES-pa evolves each policy separately. Each
+variant uses its respective partition for evolutionary updates
+and scheduled policy injection. The variants therefore differ
+only in the partition-construction rule and whether the parti-
+tion is updated during training; all other training components
+remain unchanged. Final performance follows the protocol
+defined in Appendix B.1.
+Across all six tasks in Tables C1 and C2, ACES achieves
+the highest final mean performance among the controlled
+variants. These results extend the main-text finding that ef-
+fective search decomposition should be coupling-guided and
+adaptive while preserving necessary joint policy variation.
+C.2
+Sensitivity to Decomposition
+Hyperparameters
+We examine sensitivity to the granularity coefficient λ and
+the decomposition update interval Idec, which control parti-
+tion granularity and how frequently the search organization
+is refreshed, respectively. We evaluate λ ∈{0.5, 1.0, 2.0}
+and Idec ∈{5%, 15%, 25%}, varying one parameter at a
+time while fixing the other at its default. Here, Idec is ex-
+pressed as a percentage of the task-specific training budget.
+All configurations use the same training budget and evalua-
+tion protocol.
+In Fig. C1, λ = 1.0 achieves the highest late-training
+mean on both tasks, suggesting that the intermediate set-
+ting provides a useful balance between reducing unnecessary
+joint search and preserving coordinated variation. Similarly,
+Idec = 15% yields the highest late-training mean among
+the evaluated intervals, consistent with a useful balance be-
+tween refreshing the decomposition and retaining each par-
+tition long enough to guide search. These results support
+the selected defaults on the representative continuous- and
+discrete-control tasks.
+C.3
+Normalization Ablation
+We compare ACES and MATD3 under matched normaliza-
+tion schedules on Ant-v5 4 × 2 and 8 × 1.
+
+
+Task
+MATD3
+HASAC
+EA
+MERL
+RACE
+ACES
+Walker2d-v5 2 × 3
+4784 ± 204
+6571 ± 247
+3188 ± 441
+5375 ± 484
+5617 ± 160
+6689 ± 268
+Hopper-v5 3 × 1
+3392 ± 205
+3689 ± 235
+1817 ± 213
+2736 ± 273
+3476 ± 204
+3440 ± 146
+Ant-v5 4 × 2
+5339 ± 249
+6386 ± 65
+2923 ± 560
+5557 ± 193
+6041 ± 134
+6978 ± 141
+Walker2d-v5 6 × 1
+5544 ± 290
+5878 ± 291
+2246 ± 594
+4166 ± 537
+6529 ± 178
+6859 ± 289
+HalfCheetah-v5 6 × 1
+10698 ± 494
+12002 ± 345
+2174 ± 259
+9068 ± 670
+11652 ± 637
+12923 ± 267
+Ant-v5 8 × 1
+5165 ± 205
+5942 ± 251
+1920 ± 196
+3640 ± 416
+5303 ± 184
+6661 ± 271
+ManySegmentSwimmer 10 × 2
+270 ± 19
+363 ± 11
+94 ± 41
+263 ± 33
+293 ± 16
+393 ± 14
+HumanoidStandup 17 × 1
+143038 ± 5989 150628 ± 3733 81987 ± 10385 135536 ± 4322 139589 ± 5210 158523 ± 2553
+Table B1: Final evaluation episode returns on MAMuJoCo. Each entry reports the mean ± the half-width of the 95% Student-t
+confidence interval over five seeds.
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+2000
+4000
+6000
+Episode Return
+Ant-v5 8×1
+λ=0.5
+λ=1.0
+λ=2.0
+0
+0.5
+1
+1.5
+2
+Steps (×10
+6)
+0
+20
+40
+60
+80
+100
+Test win%
+MMM2
+λ=0.5
+λ=1.0
+λ=2.0
+0
+2
+4
+6
+8
+10
+Steps (×10
+6)
+2000
+4000
+6000
+Episode Return
+Ant-v5 8×1
+Idec =5%
+Idec =15%
+Idec =25%
+0
+0.5
+1
+1.5
+2
+Steps (×10
+6)
+0
+20
+40
+60
+80
+100
+Test win%
+MMM2
+Idec =5%
+Idec =15%
+Idec =25%
+Figure C1: Hyperparameter sensitivity on Ant-v5 8 × 1 and MMM2. From left to right, the first two panels vary λ on Ant-v5
+and MMM2, and the last two vary Idec in the same task order. Each study varies one hyperparameter while holding the other at
+its default (λ = 1.0 and Idec = 15%). Curves and shaded regions show means and 95% confidence intervals over five seeds.
+Task
+Active group
+size
+Fraction of
+team (%)
+Ant-v5 4 × 2
+1.53
+38.2
+Ant-v5 8 × 1
+3.17
+39.7
+Walker2d-v5 6 × 1
+2.47
+41.2
+ManySegmentSwimmer 10 × 2
+3.06
+30.6
+3s5z
+2.67
+33.3
+MMM2
+2.80
+28.0
+Table B2: Average active-group sizes over the complete train-
+ing process, including critic warm-up. Values are five-seed
+means; the fraction normalizes the active group size by the
+team size.
+As shown in Table C3, ACES achieves higher mean returns
+than MATD3 on both tasks under either schedule.
+C.4
+Effects of Group-Level Evolution and Policy
+Injection
+We vary the scope of evolution and MARL-to-EA policy
+injection on Ant-v5 4 × 2 and MMM2. Grouped Evo applies
+group-level evolution with full-team injection, and Grouped
+Inj applies full-team evolution with group-level injection.
+ACES applies both operations at the group level, while
+ACES-ft applies both to the full team.
+In Table C4, Grouped Evo achieves higher means than
+ACES-ft on both tasks. Grouped Inj improves the mean win
+rate on MMM2 but lowers the mean return on Ant-v5. Com-
+bining group-level evolution and injection gives ACES the
+highest mean on both tasks.
+
+
+Task
+ACES-ft
+ACES-rd
+ACES-st
+ACES-pa
+ACES
+Ant-v5 4 × 2
+6145 ± 340
+5676 ± 85
+6711 ± 121
+4716 ± 478
+6978 ± 141
+Ant-v5 8 × 1
+4638 ± 240
+5082 ± 356
+5645 ± 292
+4058 ± 417
+6661 ± 271
+Walker2d-v5 6 × 1
+5289 ± 453
+5461 ± 353
+6243 ± 290
+4096 ± 459
+6859 ± 289
+ManySegmentSwimmer 10 × 2
+312 ± 29
+282 ± 23
+335 ± 16
+215 ± 45
+393 ± 14
+Table C1: Extended ablation results on MAMuJoCo. Each entry reports the final episode return as the mean ± the half-width
+of the 95% Student-t confidence interval over five seeds. The highest mean in each row is bolded.
+Map
+ACES-ft
+ACES-rd
+ACES-st
+ACES-pa
+ACES
+3s5z
+92.6 ± 2.5
+89.1 ± 3.6
+94.2 ± 2.6
+86.1 ± 4.5
+98.9 ± 0.5
+MMM2
+73.2 ± 5.5
+67.3 ± 9.5
+82.8 ± 6.1
+59.7 ± 8.2
+94.1 ± 5.3
+Table C2: Extended ablation results on SMAC. Each entry reports the final test win rate (%) as the mean ± the half-width of
+the 95% Student-t confidence interval over five seeds. The highest mean in each row is bolded.
+Ant-v5 4 × 2
+Ant-v5 8 × 1
+Schedule
+MATD3
+ACES
+MATD3
+ACES
+Update throughout
+5339
+6721
+5165
+6538
+Freeze after 10%
+5047
+6978
+4992
+6661
+Table C3: Episode returns under matched normalization
+schedules. Each entry reports the mean over five seeds. The
+higher mean for each task and schedule is bolded.
+Variant
+Evolution
+Injection
+Ant-v5 4 × 2
+MMM2
+ACES-ft
+Full team
+Full team
+6145
+73.2
+Grouped Evo
+Group
+Full team
+6732
+93.7
+Grouped Inj
+Full team
+Group
+5927
+85.9
+ACES
+Group
+Group
+6978
+94.1
+Table C4: Effects of group-level evolution and policy injec-
+tion. Results are mean episode returns on Ant-v5 and mean
+test win rates (%) on MMM2. The highest mean for each task
+is bolded.
+D
+Additional Coupling-Guided
+Decomposition Trajectories
+The main text visualizes representative critic-derived cou-
+pling matrices and their induced partitions. To provide ad-
+ditional temporal and cross-task evidence without repeating
+full coupling matrices, we report the search-partition trajec-
+tories induced by the same coupling-estimation procedure at
+additional decomposition checkpoints. Each partition is the
+actual grouping used by ACES at the corresponding check-
+point. These sequences summarize how the coupling-guided
+organization of evolutionary search changes over training.
+Cross-task decomposition trajectories.
+Table D1 reports
+selected decomposition checkpoints for Walker2d-v5 6 × 1
+and HalfCheetah-v5 6×1. In Walker2d-v5 6×1, agents 0–5
+control the right ankle, right knee, right hip, left ankle, left
+knee, and left hip, respectively. In HalfCheetah-v5 6 × 1,
+they control the back hip, back knee, back ankle, front hip,
+front knee, and front ankle, respectively. For each task, we
+select the median-performing seed according to the final-
+performance protocol in Appendix B.1. The reported check-
+points are the scheduled decomposition updates closest to
+25%, 50%, and 75% of the task-specific training budget.
+Appendix B.3 quantifies the reduction in joint-search
+scope. These trajectories show how the policy groups used
+for cooperative coevolution evolve over training.
+E
+Computational Complexity
+Coupling estimation and search decomposition.
+Let N
+be the number of agents, M the population size, B the cou-
+pling batch size, and L the number of target critics. Let Cπ
+denote the cost of evaluating all decentralized actors of one
+full-team policy on one state–joint-observation sample, and
+let CQ denote the cost of constructing and evaluating one
+centralized-critic query on one sample. ACES precomputes
+the actions of the context policy and all M population poli-
+cies on the coupling batch, costing O(B(M + 1)Cπ). The
+target-critic values of the context action are shared across
+all policy pairs. For each of the
+(︁N
+2
+)︁
+unordered policy pairs,
+ACES evaluates the two single replacements and their paired
+replacement using all L target critics. The critic-query cost
+is therefore
+O
+(︃
+BL
+[︃
+1 + 3
+(︃N
+2
+)︃]︃
+CQ
+)︃
+.
+The resulting coupling-estimation cost is
+O(BMCπ + BLN 2CQ).
+The population size M does not multiply the pairwise critic
+term because population actions are precomputed and only
+one population individual is selected for each (b, i, j) tuple.
+Constructing and storing the complete weighted coupling
+graph requires O(N 2) time and memory. Search decompo-
+sition is then performed on this O(N 2)-edge graph using
+Leiden community detection. These operations occur only
+at scheduled decomposition checkpoints and require no ad-
+ditional environment rollouts. ACES therefore converts the
+value information already learned by MARL into adaptive
+search guidance with periodic model-inference and graph-
+partitioning overhead.
+
+
+Task
+25% checkpoint
+50% checkpoint
+75% checkpoint
+Walker2d-v5 6 × 1
+{0, 1, 2, 5} | {3, 4}
+{0, 1, 2} | {3, 4, 5}
+{0, 1} | {2, 3, 4, 5}
+HalfCheetah-v5 6 × 1
+{2} | {0, 1} | {3, 4, 5}
+{1, 2} | {0, 3} | {4, 5}
+{0, 1, 2} | {3, 4, 5}
+Table D1: Selected coupling-guided search-partition trajectories on Walker2d-v5 6 × 1 and HalfCheetah-v5 6 × 1. For each
+task, we report the median-performing seed and the scheduled decomposition checkpoints closest to 25%, 50%, and 75% of the
+task-specific training budget. Vertical bars separate policy groups.
+Full-team evolution versus group-level cooperative coevo-
+lution.
+Let di be the number of parameters in agent i’s
+actor, D = ∑︁N
+i=1 di the dimension of a full-team policy,
+and Dk = ∑︁
+i∈Gk di the dimension of the active group. Let
+Croll denote the cost of one complete-team rollout. Focus-
+ing on complete-team candidate evaluation and parameter-
+level variation, and omitting common selection costs and
+implementation-dependent policy-assembly overhead, a full-
+team evolutionary update has dominant cost
+O(MRevalCroll + MD),
+where the two terms correspond to complete-team candi-
+date evaluation and parameter-level evolutionary variation,
+respectively. Under group-level cooperative coevolution, the
+corresponding cost is
+O(MRevalCroll + MDk).
+The rollout term is unchanged because every group candidate
+is assembled with the context complement and evaluated as
+a complete-team policy. In contrast, crossover and mutation
+operate only on the active group. When all actor networks
+have equal size, the relative parameter scope of variation is
+Dk
+D = |Gk|
+N .
+ACES optimizes one group per evolutionary update, so
+the per-update complexity does not contain an additional
+factor equal to the number of groups. A complete sweep
+over all groups consists of multiple such updates; under
+a fixed environment-interaction budget, candidate evalu-
+ations are distributed across groups over successive up-
+dates. Consequently, ACES does not reduce the asymptotic
+complete-team rollout cost per update. Instead, it reduces the
+parameter-level variation cost from O(MD) to O(MDk)
+and concentrates the available candidate evaluations on a
+lower-dimensional, coupling-aligned subproblem.
