@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-16</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-17</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 21 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-16 06:18:30 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-17 00:12:49 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今天共扫描21篇论文（精读8篇、速读13篇），主线聚焦AI推理基础设施与智能体的递归自我改进。最值得看的是两篇9.0分精读《Anydev-Auto》与《Error Books》，前者展示从人在环到全自动的自改进系统，后者用“错误簿”控制递归自改进中的附带退化；速读中《AgentCR》与《LatentShield》也值得关注智能体决策能力演进和多智能体边界监控。普通读者建议先读这两篇9.0分精读，抓住“自我改进如何不越改越差”这一核心问题，再按兴趣跟进智能体推荐与多智能体系统方向。</p>
+<p>今日完成21篇多智能体方向论文筛选，精读8篇、速读13篇，重点覆盖LLM协作与自适应跟踪。最值得看的是两篇9.0分精读：量子—经典混合多智能体强化学习用于自适应多源跟踪，以及LLM多智能体系统从“漂移”中学习协调。普通读者可先读这两篇精读，再按兴趣浏览速读中的递归集体智能与多智能体干扰修复方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,9 +81,9 @@
     <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Anydev-Auto: A Self-Improving System, from Human-in-the-Loop to Fully Automatic. Recursive Self-Improvement for AI Inference Infrastructure">Anydev-Auto: A Self-Improving System, from Human-in-the-Loop to Fully Automatic. Recursive Self-Improvement for AI Inference Infrastructure</span></li><li><span class="dpr-home-dashboard-paper-title" title="Better at Tasks, Better at Self-Improvement? Controlling Collateral Regressions in Recursive Self-Improvement via Error Books">Better at Tasks, Better at Self-Improvement? Controlling Collateral Regressions in Recursive Self-Improvement via Error Books</span></li><li><span class="dpr-home-dashboard-paper-title" title="Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning">Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Communication-Aware Hybrid Quantum--Classical Multi-Agent RL for Self-Adaptive Multi-Source Tracking">Communication-Aware Hybrid Quantum--Classical Multi-Agent RL for Self-Adaptive Multi-Source Tracking</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Coordination from Drift in LLM-Based Multi-Agent Systems">Learning Coordination from Drift in LLM-Based Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?">RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Distributed Natural Policy Gradient Primal-Dual Methods for Constrained Multi-Agent Reinforcement Learning">Distributed Natural Policy Gradient Primal-Dual Methods for Constrained Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="AgentCR: Self-Improving Agentic Recommendation by Evolving Decision Competence">AgentCR: Self-Improving Agentic Recommendation by Evolving Decision Competence</span></li><li><span class="dpr-home-dashboard-paper-title" title="LatentShield: Composable Latent Multi-Agent Systems with Decision-Boundary Monitoring">LatentShield: Composable Latent Multi-Agent Systems with Decision-Boundary Monitoring</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Preserving Task Principles in Recursive Self-Play">Preserving Task Principles in Recursive Self-Play</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups">Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups</span></li><li><span class="dpr-home-dashboard-paper-title" title="Jamming in Multi-agent Systems: A Necessary and Sufficient Condition and Minimum Repair">Jamming in Multi-agent Systems: A Necessary and Sufficient Condition and Minimum Repair</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>4</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>1</strong></span></div>
 </section>
 </div>
 

@@ -1,0 +1,1002 @@
+Title: EvoHint: Evolving Agent Harnesses through a Learnable Hint Generator
+
+URL Source: https://arxiv.org/pdf/2612.15347v1
+
+Published Time: Fri, 11 Dec 2026 17:35:57 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+Preprint | Salesforce AI Research 
+
+# EvoHint: Evolving Agent Harnesses through a Learnable Hint Generator 
+
+Ziyan Jiang 1,2, †, Yang Li 1, †, Zeyu Leo Liu 1, Ye Liu 1, Shiyu Chang 2, Shafiq Joty 1, Semih Yavuz 1
+
+> 1
+
+Salesforce AI Research 2UC Santa Barbara 
+
+> †
+
+Equal contribution. Contact: ziyanjiang@ucsb.edu 
+
+Natural-language hints can guide language-model agent training, but their usefulness depends on the agent’s current policy and can change as learning progresses. A central challenge is therefore to adapt hints to the evolving agent using feedback from task outcomes. We introduce EvoHint , a framework that jointly trains an agent and a dedicated generator of reflective hints : guidance conditioned on the agent’s own attempt and optimized using rewards from subsequent hint-conditioned attempts. The generator draws on a persistent memory of effective hints, adapting retrieved hints to the observed attempt. Fresh same-task agent rollouts provide outcome feedback for generator training and select effective hints for memory updates, allowing guidance to adapt as the agent learns. We evaluate EvoHint under reinforcement learning with and without on-policy self-distillation, alternating agent and generator updates so that the agent learns from generated hints while the generator adapts to the agent’s evolving policy. Experiments on two agentic tasks (Search-QA and WebShop) and six mathematical reasoning benchmarks show improvements over the RLSD baseline across model scales, with gains of up to 5.6 percentage points in agentic task accuracy and up to 3.1 percentage points in average mathematical reasoning accuracy. 
+
+## 1 Introduction 
+
+Natural-language hints offer a way to turn prior knowledge and experience into guidance for language-model agent training. A retrieved skill can guide the agent’s exploration during reinforcement learning (RL) (Lu et al., 2026; Xia et al., 2026a). In on-policy self-distillation (OPSD), a hint instead supplies privileged context to a copy of the agent, which re-scores tokens from its original attempt and provides dense supervision for learning without that hint (Zhao et al., 2026; Lu et al., 2026; Yang et al., 2026a). In both settings, the usefulness of the guidance depends on what the agent can already do and where it needs help. This raises a central question: how should hints adapt as the agent learns? 
+
+In agentic tasks, task-level hints, such as skills retrieved by task similarity, can describe what a task generally requires without addressing the difficulty revealed by a particular attempt. For example, an agent shopping for waterproof shoes under a budget may find relevant products but fail to check their attributes before selecting one; a general search strategy need not address that mistake. The same agent may fail differently on its next attempt, and its needs can change as training progresses. Moreover, a plausible hint is not necessarily useful: it may change the agent’s actions or its self-teacher’s token scores without improving task success. Adapting hints therefore requires both evidence of the agent’s current behavior and feedback on what happens when it follows the guidance. We argue that hint generation should itself be learned . A dedicated generator can observe the agent’s attempt, produce guidance tailored to the problems it reveals, and learn from the outcomes of subsequent attempts on the same task. We call this guidance a reflective hint . Conditioning on the attempt makes the hint responsive to the current agent, while training on subsequent task returns ties hint generation to the agent’s performance. As the policy changes, new attempts and outcomes provide updated feedback for the generator. An attempt can reveal a mistake without indicating how to correct it. We therefore maintain a persistent memory of hints that proved useful on earlier tasks. Retrieved hints provide examples of effective strategies, which the generator adapts to the current task and attempt. Updating memory from new outcomes preserves useful experience as the agent evolves. 
+
+1arXiv:2612.15347v1 [cs.AI] 9 Dec 2026 Preprint | Salesforce AI Research 
+
+Figure 1: EvoHint: agent policy training, hint generator training, and memory. Generated hints support agent learning with RL and optional on-policy self-distillation. The hint generator conditions on the task, an agent attempt, and retrieved memory. Outcomes from fresh same-task attempts train the generator and select hints for memory. Agent and generator updates alternate, holding the other policy fixed. Flames mark trainable policies; snowflakes mark fixed agent copies. The shopping example, depicted rollout counts, and outcomes are illustrative. We instantiate this approach in EvoHint (Figure 1). We use agent harness to refer to the coupled system of an agent policy, a separately trained hint generator, and persistent hint memory. Fresh agent rollouts under candidate hints provide rewards for generator training and select effective hints for memory updates. The hints in turn support agent learning with GRPO (Shao et al., 2024) and optional on-policy self-distillation: GRPO learns from rewards on hint-free and hint-conditioned rollouts, while OPSD additionally uses a hint-conditioned copy of the agent to supervise the tokens in its original, hint-free attempt. Alternating agent and generator updates closes the loop: hints guide agent learning, and the changing agent supplies new behavior and outcome feedback for learning hints. The trained agent can then operate without the generator or memory at inference. We evaluate EvoHint on Search-QA and WebShop at three model sizes and on six mathematical reasoning benchmarks at two sizes. With RLSD as the agent objective, EvoHint improves over the RLSD baseline at every evaluated scale. For Qwen3-1.7B, Search-QA average accuracy increases from 40 .6% to 43 .7% , and WebShop Score from 75 .2 to 83 .2; average mathematical reasoning accuracy improves by 1.8–3.1 percentage points across the two sizes. These results use standalone inference. Further experiments demonstrate compatibility with GRPO and both RLSD and SDAR self-distillation objectives. Ablations show the benefits of attempt conditioning and persistent memory. In the single-run WebShop comparison, the learned generator yields higher agent performance than a GPT-5.5 hint generator, while directly storing its hints remains competitive with using GPT-5.5 to construct memory entries. Our contributions are threefold. • Learning adaptive hints. We formulate hint generation as a learning problem conditioned on the agent’s own attempt and optimized using outcomes from subsequent attempts. • Co-evolving guidance and agents. We introduce EvoHint, which combines a learned hint generator with persistent memory and alternates generator and agent updates under RL with optional OPSD. • Empirical evaluation. We demonstrate improvements across agentic and mathematical reasoning tasks and model scales, and examine the roles of attempt conditioning, memory, and agent training objectives. 
+
+## 2 Related Work 
+
+On-policy (self-)distillation. On-policy distillation (OPD) complements outcome-based RL with dense, token-level supervision by having a teacher score tokens sampled from the agent’s own policy (Agarwal et al., 2024). On-policy self-distillation (OPSD) uses the same model as both teacher and student, conditioned on different 
+
+> 2Preprint | Salesforce AI Research
+
+Table 1: Comparison of agent policies, hint generators, and memory. Hint generators include skill generators and latent-context composers. A separate generator has parameters distinct from the agent; a trained generator has an explicit generation objective, including SFT, RL, and latent-context optimization. Evolving memory changes its contents during training, including task-local buffers.                                                      
+
+> Agent policy Hint generator Memory Method Trained policy Separate generator Trained generator Uses memory Evolving memory SkillRL (Xia et al., 2026a) ✓✓✗✓✓
+> HiLL (Xia et al., 2026b) ✓✓✓✗✗
+> Skill-SD (Wang et al., 2026a) ✓✓✗✓✓
+> SEED (Wu et al., 2026) ✓✗✓✗✗
+> PMD (Liu et al., 2026a) ✓✓✗✓✓
+> LOPD (Zhang et al., 2026a) ✓✓✓✓✗
+> UCOB (Tu et al., 2026) ✓✗✓✓✓
+> EMPO 2(Liu et al., 2026b) ✓✗✗✓✓
+> EvoHint (ours) ✓✓✓✓✓
+
+contexts (Zhao et al., 2026). Existing methods refine how teacher supervision enters the agent update through gating (Lu et al., 2026), advantage reweighting (Yang et al., 2026a), return-associated reward shaping (Zhang et al., 2026b), counterfactual credit assignment (Meng & Chen, 2026), recursive Bayesian aggregation (Wang et al., 2026b), and joint adaptation of token selection and privileged-information strength (Yang et al., 2026c). The privileged context that conditions the teacher is typically a retrieved skill (Lu et al., 2026; Wang et al., 2026a), a summary extracted from on-policy trajectories (Yang et al., 2026b), or a reference solution (Zhao et al., 2026); these approaches differ in when context is constructed and how it is matched to an attempt. EvoHint learns the hints used to condition the teacher. 
+
+Learning and evolving teacher conditioning. Other methods adapt the teacher or its conditioning during training. RISE (Li et al., 2026b) constructs a synthetic teacher by extrapolating the agent’s RL training trajectory in parameter or logit space. VPD (Li et al., 2026a) trains the teacher via variational EM to better translate textual feedback into a target token distribution. SEED (Wu et al., 2026) trains the policy itself to generate hindsight skills via SFT on outputs from a stronger LLM, so the skill generator co-evolves with the policy. SGSD (Huang et al., 2026) validates skill polarity against verifier outcomes, filtering out conditioning that would harm rather than help the agent. EvoHint learns attempt-conditioned hints through outcome-based RL on subsequent same-task rollouts, adapting the conditioning to the current agent. 
+
+Skills, memory, and evolving harnesses. Skill-Prompt and Skill-GRPO use retrieved skills at inference and during reward-based training, respectively (Lu et al., 2026; Xia et al., 2026a). Memory-based methods retain experience across tasks: UCOB (Tu et al., 2026) maintains a dual-granularity skill memory and trains a skill writer via credit-aware RL; PMD (Liu et al., 2026a) co-evolves a three-level procedural memory with the policy. EMPO 2 (Liu et al., 2026b) uses policy-generated reflective tips and hybrid on- and off-policy updates, without directly optimizing tip generation from subsequent returns. EvoHint uses those returns to train a separate hint generator and retains effective hints in memory, supporting both GRPO and OPSD-based agent learning. Table 1 compares agent training, hint generators, and memory across related methods. 
+
+## 3 EvoHint 
+
+EvoHint jointly evolves the three components of its agent harness: an agent policy πθ, a hint generator Gϕ, and a persistent memory M (Figure 1). The generator retrieves experience from memory and adapts it into hints for the agent’s current attempt. Outcomes from hint-conditioned attempts train the generator and select memory entries; the hints also guide agent learning. 
+
+> 3Preprint | Salesforce AI Research
+
+3.1 System Overview 
+
+Let x ∼ D be a task and τ an attempt generated by the agent policy πθ , with outcome reward R(τ ). An attempt is a generated response to a reasoning task or an interleaved sequence of actions and observations in an interactive task. For the i-th attempt τi, let yi,t denote its t-th response token and si,t the preceding context, including environment observations when applicable. Training losses are computed only on generated response tokens, with sampled contexts and responses held fixed during each optimizer update. We use Agg i,t to denote masked empirical aggregation over these tokens. Appendix A.1 defines the policy-gradient loss used below. The agent policy πθ generates both hint-free and hint-conditioned attempts. The hint generator Gϕ, parameterized separately from the agent, takes a task, a hint-free attempt, and retrieved memory as input and produces a reflective hint. Fresh attempts conditioned on candidate hints provide feedback for generator training and memory updates, and can also be used for reward-based agent training. When self-distillation is used, a detached copy of the agent additionally scores the original hint-free response tokens under the hint-conditioned context. This self-teacher 
+
+shares the agent’s sampling-time parameters and receives no gradients; it is distinct from the hint generator. 
+
+Training loop. EvoHint alternates agent and generator updates, holding the other policy fixed. Each iteration begins with hint-free agent attempts. The generator uses these attempts and retrieved memory to propose candidate hints, which are evaluated through fresh agent attempts on the same task. The resulting outcome feedback trains the generator and updates memory; hint-conditioned attempts can also be reused for reward-based agent learning. When self-distillation is used, the generator additionally provides attempt-specific hints for teacher scoring. Algorithm 1 summarizes the procedure; Section 3.4 describes the update schedule when hint-conditioned attempts are reused. 
+
+Inference. EvoHint supports two deployment modes. In the standalone mode, the agent answers test tasks from the prompt alone, and the hint generator, teacher, and memory are discarded. In the memory-retrieval mode, the memory is frozen at the end of training: for each test task, the most similar stored hint is retrieved and prepended to the prompt, reusing effective hints accumulated during training without requiring the generator. 
+
+3.2 Persistent Hint Memory 
+
+The persistent memory M stores outcome-selected hints and supplies them as context to the hint generator. For a task x, retrieval returns 
+
+M(x) = Retrieve( M, x ), (1) the (at most k) entries whose embeddings have the highest positive cosine similarity to the task embedding. Retrieved entries are ordered by similarity. We use k = 3 and a capacity of C = 300 entries shared across all tasks. Memory writes reuse the hint-conditioned agent rollouts and outcome scores collected during hint-generator training (Section 3.3). Hints that pass the outcome-based acceptance rule are stored without additional agent rollouts or outcome evaluations. Each accepted hint is compared with the stored entries by embedding cosine similarity. If its nearest entry exceeds a duplicate threshold of 0.85 (fixed across tasks), the hint reinforces that entry instead of being inserted as a duplicate; otherwise, it is stored as a new entry. At capacity, insertion evicts the entry with the lowest retention value among those not protected by the age-grace rule, falling back to all entries if every entry is protected. An entry’s retention value is v = nhelped /(nretrieved + ϵ), where ϵ > 0 is a smoothing constant. The counter 
+
+nretrieved increments whenever the entry is retrieved; nhelped starts at one and increments whenever a newly accepted hint reinforces the entry. Retention thus measures how often an entry is reinforced by outcome-validated hints relative to how often it is retrieved. Algorithm 3 specifies the full write and eviction procedure. 
+
+3.3 Hint Generator Update 
+
+The generator is trained to maximize the expected task return of the agent when it attempts a task with the generated hint. For a fixed agent θ and memory M, the objective is 
+
+Qθ, M(ϕ) = Ex∼D , τ ′∼πθ (·| x), z ∼Gϕ(·|M (x), x, τ ′)Eτ ∼πθ (·| x, z )[︁ R(τ )]︁ , (2) 
+
+> 4Preprint | Salesforce AI Research
+
+where τ ′ is an agent attempt used to form the hint and τ is a fresh attempt under the generated hint z. For each generator update, we select one hint-free attempt τ ′ per task and sample H candidate hints {zg }Hg=1 conditioned on that attempt. For each zg , the agent makes K fresh attempts τ zg ,j ∼ πθ (· | x, z g ), which are evaluated by the verifier or environment. The hint score and within-task advantage are ˆ︁ 
+
+r g = 1
+
+> K
+
+∑︁ Kj=1 R(τ zg ,j ), AGg =ˆ︁ r g −¯rx 
+
+> max( σx,10 −6)
+
+, (3) where ¯rx and σx are the mean and sample standard deviation of {ˆ︁ r g }Hg=1 for task x. Following GRPO (Shao et al., 2024), the advantage is broadcast to all tokens of the generated hint, and ϕ is updated with the clipped policy-gradient loss LG = LPG (ϕ; AG). The agent and generator parameters remain fixed while these attempts are collected. 
+
+3.4 Agent Policy Update 
+
+The agent can learn from hint-conditioned rollouts using task rewards alone or combine reward-based learning with on-policy self-distillation. The generator parameters and retrieved memory remain fixed during each agent update. 
+
+Agent objective. Let P be a batch of hint-free attempts and R a batch of fresh hint-conditioned attempts, with fixed reward-derived advantages AP and AR. For each rollout, the policy-gradient loss uses the context under which it was sampled: si,t for hint-free tokens and (si,t , z i) for hint-conditioned tokens. In particular, a hint must remain in both the current-policy and sampling-policy probabilities when optimizing a hint-conditioned rollout. The agent loss is 
+
+Lagent (θ) = Combine (︁ U(θ; P), LR
+
+> PG
+
+(θ; AR))︁ , (4) where U is the chosen update on hint-free trajectories and LR 
+
+> PG
+
+denotes the clipped policy-gradient loss restricted to hint-conditioned trajectories (Appendix A.1). Combine applies masked empirical aggregation to valid re-sponse tokens from both trajectory batches. An empty hint-conditioned batch contributes no loss. Hints remain fixed during the agent update. 
+
+GRPO: learning from hint-conditioned rollouts. For reward-only GRPO, U(θ; P) = LP
+
+> PG
+
+(θ; AP ). Both hint-free and hint-conditioned trajectories therefore use ordinary outcome-based policy optimization, with no self-teacher or distillation term. The hints influence learning through the trajectories the agent explores and the rewards those trajectories receive. GRPO + EvoHint includes a nonempty hint-conditioned batch R; the same-task rollouts collected to evaluate candidate hints can be reused for this purpose. 
+
+OPSD: hint-conditioned self-distillation. For an OPSD-based update, each hint-free attempt additionally receives a reflective hint conditioned on the task, that attempt, and retrieved memory. A detached copy of the sampling-time agent re-scores the original hint-free tokens with this hint. Its scores modify U: SDAR adds gated token-level supervision to the reward loss, whereas RLSD reweights reward advantages using teacher scores. Hint-conditioned trajectories still use the ordinary policy-gradient term in Eq. (4). Appendix A.4 gives both instantiations and their hyperparameters, and Appendix A.5 gives the update procedures. All three agent objectives use the same generator objective in Eq. (2). 
+
+Update scheduling. With rollout reuse, generator evaluation precedes the agent optimizer step so the retained hint-conditioned attempts can join its training batch, preserving their sampling-time probabilities and hint contexts. GRPO + EvoHint uses hint-conditioned rollouts for its reward-only agent update and therefore follows the reuse schedule. For OPSD-based training without hint-conditioned rollout reuse, the agent optimizer step precedes generator evaluation (Algorithm 1). 
+
+## 4 Experiments 
+
+4.1 Experimental Setup 
+
+Benchmarks. We evaluate EvoHint on two multi-turn agentic benchmarks and six mathematical reasoning benchmarks. Search-based QA (Lu et al., 2026) covers seven search-augmented datasets: NQ, TriviaQA, PopQA, HotpotQA, 2WikiMultiHopQA, MuSiQue, and Bamboogle. Following Lu et al. (2026); Feng et al. (2025), we train 
+
+> 5
+
+Preprint | Salesforce AI Research 
+
+Table 2: Agent benchmark results. Search-QA accuracy (%), WebShop Score (0–100), and WebShop accuracy (%); higher is better. Within each model block, reported results from Lu et al. (2026) appear above the divider; our results below report mean ± standard deviation over three runs. Bold marks the best mean among our results for each model, including ties; ∗ denotes skill retrieval at inference. 
+
+Search-QA WebShop Method NQ TriviaQA PopQA HotpotQA 2Wiki MuSiQue Bambo. Avg. Score Acc. 
+
+Qwen3-1.7B 
+
+GRPO 40.0 58.9 43.5 35.4 30.3 12.0 65.7 40.8 67.3 38.3 Skill-GRPO 39.2 58.6 43.9 35.2 28.2 11.5 66.1 40.4 73.4 46.1 Skill-GRPO ∗ 38.0 58.4 43.9 36.3 29.0 12.5 66.9 40.7 80.4 50.0 GRPO+OPSD 40.7 58.9 45.0 37.0 34.6 13.3 65.7 42.2 70.7 38.3 Skill-SD 39.1 57.5 45.4 34.8 34.1 10.7 64.1 40.8 81.8 53.9 RLSD 38.8 ±0.3 57.9 ±0.8 43.8 ±1.2 35.1 ±0.8 31.6 ±3.5 11.4 ±0.2 65.5 ±0.3 40.6 ±0.0 75.2 ±1.2 57.0 ±0.7 
+
+SDAR 41.5 ±2.5 58.1 ±1.1 45.1 ±0.3 35.8 ±0.1 34.6 ±1.3 13.1 ±0.7 65.1 ±0.0 41.9 ±0.0 77.0 ±0.4 58.8 ±0.4 
+
+EvoHint (ours) 43.0 ±0.7 60.3 ±0.5 47.2 ±0.1 38.1 ±0.1 36.7 ±0.6 13.0 ±0.3 67.7 ±1.1 43.7 ±0.1 83.2 ±2.4 62.6 ±0.6 
+
+Qwen2.5-3B-Instruct 
+
+GRPO 39.3 60.6 41.1 37.4 34.6 15.4 26.4 36.4 79.8 63.3 Skill-GRPO 43.5 58.8 43.0 36.8 32.2 11.7 12.5 34.1 77.3 60.9 Skill-GRPO ∗ 44.3 59.6 44.3 39.0 36.1 14.5 14.9 36.1 76.3 66.4 GRPO+OPSD 44.9 61.2 45.2 40.4 38.5 16.0 66.1 44.6 77.8 66.4 Skill-SD 44.4 60.4 44.0 39.5 40.4 15.4 64.9 44.1 75.9 64.0 RLSD 41.6 ±0.6 58.6 ±0.1 42.3 ±0.7 40.1 ±0.4 40.1 ±1.8 16.3 ±0.8 67.0 ±0.2 43.7 ±0.4 84.0 ±1.2 66.6 ±0.8 
+
+SDAR 44.5 ±0.4 58.0 ±0.1 43.6 ±1.1 38.9 ±0.4 36.3 ±0.1 15.8 ±0.1 66.5 ±0.5 43.4 ±0.1 84.8 ±1.6 67.6 ±0.9 
+
+EvoHint (ours) 44.7 ±0.1 61.1 ±0.1 45.7 ±0.5 39.1 ±0.1 40.2 ±0.1 14.6 ±0.4 67.0 ±0.1 44.6 ±0.1 86.6 ±1.0 69.0 ±0.6 
+
+Qwen2.5-7B-Instruct 
+
+GRPO 45.1 63.7 44.0 43.6 43.2 16.8 37.6 42.0 80.9 72.6 Skill-GRPO 45.2 63.7 45.7 43.1 43.3 19.6 21.4 40.3 80.4 71.9 Skill-GRPO ∗ 44.8 63.0 45.1 43.7 43.7 20.5 71.4 47.5 87.0 81.2 GRPO+OPSD 47.3 64.5 46.9 43.8 39.3 18.0 69.4 47.0 86.8 76.5 Skill-SD 47.1 64.5 47.8 44.2 42.1 20.2 69.0 47.8 86.1 76.5 RLSD 46.1 ±0.6 63.6 ±0.9 43.9 ±0.8 44.7 ±0.9 48.6 ±0.3 21.2 ±0.3 72.9 ±0.1 48.7 ±0.3 87.5 ±0.1 77.6 ±0.4 
+
+SDAR 45.6 ±1.1 63.4 ±0.2 48.2 ±0.1 43.5 ±0.4 48.7 ±0.4 19.4 ±0.3 73.2 ±0.2 48.9 ±0.2 89.2 ±0.2 82.1 ±0.6 
+
+EvoHint (ours) 47.4 ±0.3 64.0 ±0.3 49.1 ±0.1 45.6 ±0.1 49.1 ±0.1 21.4 ±0.1 73.4 ±0.3 50.0 ±0.0 91.0 ±0.2 80.7 ±1.0 
+
+on NQ and HotpotQA and evaluate across all seven; we report per-dataset accuracy and the unweighted seven-dataset average. WebShop (Yao et al., 2022) is a web-based product-selection environment; we train on 1000 tasks and evaluate on a fixed 500-task held-out set, reporting graded task Score and success rate (Acc.). For mathematical reasoning , we train on DAPOMath (Yu et al., 2025) and evaluate on MATH500, AIME24, AIME25, AMC23, Minerva, and OlympiadBench, reporting per-benchmark accuracy and the unweighted six-benchmark average. 
+
+Models and initialization. For agentic tasks, we use Qwen2.5-3B-Instruct, Qwen2.5-7B-Instruct, and Qwen3-1.7B; for mathematical reasoning, we use Qwen3-1.7B and Qwen3-8B. The hint generator uses the same model variant and size as the agent, with independently trained parameters. Main-table results use EvoHint with the RLSD agent objective. For agentic tasks, hint memory is initialized with the SkillBank from SkillRL (Xia et al., 2026a); for mathematical reasoning, it is initialized empty. In both cases, memory is updated throughout training as effective hints are accumulated. Unless otherwise noted, the agent is evaluated in standalone mode (without hints or memory during inference). 
+
+Agentic baseline conditioning. The RLSD and SDAR baselines condition their self-teacher on the original task together with general and task-specific skills from a fixed SkillBank. Skills are selected using task metadata or prompt keywords; the teacher scores the agent’s original hint-free response tokens. The skill library remains unchanged during training, and neither baseline uses a learned hint generator. 
+
+6Preprint | Salesforce AI Research 
+
+Table 3: Mathematical reasoning. Accuracy (%; higher is better) on six benchmarks.                                                                                            
+
+> Method MATH500 AIME24 AIME25 AMC23 Minerva OlyBench Avg. Qwen3-8B
+> Base 73.2 27.1 23.1 66.1 21.1 48.6 43.2 GRPO 83.8 54.4 42.9 89.4 31.5 57.9 60.0 GRPO+SDPO 83.2 42.3 32.7 84.4 30.6 62.5 55.9 SDAR 84.5 50.2 38.3 89.4 31.2 64.7 59.7 RLSD 83.0 53.1 40.0 90.6 31.3 60.5 59.8
+> EvoHint (ours) 84.2 55.1 43.6 91.2 32.3 63.0 61.6 Qwen3-1.7B
+> Base 64.6 11.5 12.1 41.9 17.6 40.3 31.3 GRPO 75.6 30.0 26.3 65.6 23.9 51.1 45.4 GRPO+SDPO 76.0 21.5 23.1 65.0 23.1 50.3 43.2 SDAR 75.0 26.0 26.0 71.3 23.6 50.8 45.5 RLSD 75.3 26.7 25.2 59.4 23.0 49.8 43.2
+> EvoHint (ours) 76.6 27.8 29.2 66.2 25.2 52.8 46.3
+
+Mathematical reasoning conditioning. The RLSD and SDAR baselines use successful agent rollouts as privileged teacher context. When a task has no successful rollout, its distillation term is skipped and only the RL objective is used. Neither these baseline teachers nor the EvoHint hint generator receives reference solutions. 
+
+4.2 Main Results 
+
+Agentic tasks. EvoHint improves over RLSD at all three model sizes on Search-QA and WebShop (Table 2), achieving the highest WebShop Score among listed methods at each size. Gains over RLSD are largest for Qwen3-1.7B: Search-QA accuracy rises from 40 .6% to 43 .7% , WebShop Score from 75 .2 to 83 .2, and WebShop accuracy from 57 .0% to 62 .6% . EvoHint leads or ties RLSD on most individual Search-QA datasets; at 1.7B and 7B, it improves all seven and achieves the highest average among listed methods. Both SDAR ( 82 .1% ) and Skill-GRPO ∗
+
+(81 .2% ) have higher WebShop accuracy than EvoHint ( 80 .7% ) at 7B, while EvoHint ties GRPO+OPSD for the highest Search-QA average at 3B. 
+
+Mathematical reasoning. EvoHint achieves the highest six-benchmark average at both sizes: 46 .3% for Qwen3-1.7B and 61 .6% for Qwen3-8B (Table 3), exceeding RLSD by 3.1 and 1.8 percentage points. It improves over RLSD on all six benchmarks and leads the listed methods on four at each size. At 1.7B, the largest gains over RLSD occur on AMC23 ( +6 .8 points) and AIME25 ( +4 .0); at 8B, they occur on AIME25 ( +3 .6) and OlympiadBench ( +2 .5). 
+
+## 5 Ablation Studies 
+
+We examine the hint generator and memory, memory retrieval at inference, attempt conditioning, and compatibility across agent training objectives. Tables 4–6 and Figure 2 report single-run results, whereas Table 2 reports means and standard deviations over three runs. 
+
+5.1 Component Analysis 
+
+EvoHint consists of an agent policy, a learnable hint generator, and a persistent memory that stores effective hints. We examine the contributions of the learned generator and memory to agent learning, and whether a separate model is needed to construct memory entries. Table 4 compares full EvoHint with the corresponding variants using Qwen3-1.7B and the RLSD agent objective on Search-QA and WebShop; RLSD alone provides a baseline. 
+
+Learned hint generation. We replace the learned hint generator with GPT-5.5 while continuing to store generated hints directly in memory. This substitution lowers the agent’s WebShop Score by 5.4 points and accuracy by 2.8
+
+percentage points. Search-QA average accuracy drops from 43 .6% to 42 .5% . The learned generator yields higher agent accuracy on five of seven datasets; GPT-5.5 hints yield slightly higher accuracy on 2Wiki and MuSiQue. 
+
+> 7
+
+Preprint | Salesforce AI Research 
+
+Table 4: Component analysis. Qwen3-1.7B with RLSD on Search-QA and WebShop. Accuracies are percentages; WebShop Score is on a 0–100 scale. The shaded row is the full EvoHint configuration.                                                              
+
+> Search-QA WebShop Configuration NQ Trivia PopQA Hotpot 2Wiki MuS. Bam. Avg. Score Acc. RLSD baseline 38.6 57.3 43.0 34.5 34.1 11.5 65.3 40.6 75.8 56.8
+> EvoHint (full) 43.6 60.8 47.2 38.0 36.0 12.8 66.5 43.6 85.6 63.2 w/ GPT-5.5 hint generator 40.9 58.7 44.8 37.9 36.3 13.2 65.6 42.5 80.2 60.4 w/o memory 38.2 57.0 43.2 34.6 34.6 11.4 65.6 40.7 77.2 58.6 w/ GPT-5.5 memory entries 42.2 58.5 41.7 40.3 40.8 16.6 66.3 43.8 85.8 64.6
+
+Persistent memory. We disable memory retrieval and storage while retaining the learned hint generator. Search-QA average accuracy falls from 43 .6% to 40 .7% , WebShop Score from 85 .6 to 77 .2, and WebShop accuracy from 63 .2% to 58 .6% .
+
+Memory construction. Keeping the learned hint generator, we use GPT-5.5 to create memory entries instead of directly storing the generator’s output. WebShop Score increases by 0.2 points and accuracy by 1.4 percentage points. Search-QA average accuracy rises from 43 .6% to 43 .8% , with gains on HotpotQA, 2Wiki, and MuSiQue offset by lower accuracy on the other four datasets. Direct reuse therefore remains competitive while avoiding a separate call to generate each entry. 
+
+5.2 Memory at Inference 
+
+Table 5 compares the same trained agent with and without frozen-memory retrieval at inference. Both settings use persistent memory during training; only its use at inference changes. On WebShop, retrieval improves Score by 1.6 points to 87 .2 and accuracy by 3.6 points to 66 .8% . On Search-QA, average accuracy drops from 43 .6% 
+
+to 41 .3% , with six of seven datasets declining. Table 5: Memory retrieval at inference. Qwen3-1.7B with RLSD on Search-QA and WebShop. Accuracies are percentages; WebShop Score is on a 0–100 scale.                                
+
+> Search-QA WebShop Inference mode NQ TriviaQA PopQA HotpotQA 2Wiki MuSiQue Bambo. Avg. Score Acc. Standalone 43.6 60.8 47.2 38.0 36.0 12.8 66.5 43.6 85.6 63.2 Memory retrieval 39.6 57.3 42.4 36.5 35.4 12.9 65.3 41.3 87.2 66.8
+
+One possible explanation is that WebShop tasks share reusable procedural patterns, such as checking product attributes before purchase. Search-QA depends more on question-specific evidence; embedding similarity may retrieve a hint whose factual assumptions or search direction do not fit the current question. 
+
+5.3 Conditioning Hints on Agent Attempts 
+
+Reflective hints use the task, an agent attempt, and retrieved memory; proactive hints omit the attempt. Table 6 compares three configurations: reflective hints in both update stages (our main method), proactive hints in both stages, and reflective hints for generator learning with proactive hints for agent learning. All three use Qwen3-1.7B on WebShop with the RLSD agent objective, persistent memory, and direct hint reuse for memory creation. The mixed configuration lets us assess the incremental effect of adding attempt conditioning to generator learning and then to teacher scoring. Proactive hints in both stages perform similarly to RLSD (Table 6). Adding attempt conditioning to generator learning improves Score by 3.4 points and accuracy by 1.6 percentage points. Extending it to teacher scoring yields a further 7.4 Score points and 4.0 percentage points, reaching 85 .6 Score and 63 .2% accuracy. 
+
+8Preprint | Salesforce AI Research 
+
+Table 6: Attempt conditioning across update stages. Qwen3-1.7B on WebShop: Score (0–100) and accuracy (%).               
+
+> Generator update Agent update Score Acc. RLSD baseline 75.8 56.8 Reflective Reflective (main) 85.6 63.2
+> Proactive Proactive 74.8 57.6 Reflective Proactive 78.2 59.2
+
+5.4 Compatibility across Training Objectives 
+
+EvoHint supports both GRPO and OPSD through the shared update interface in Section 3.4. We examine reward-only training and two self-distillation objectives below. 
+
+GRPO compatibility. Table 7 evaluates GRPO + EvoHint without self-distillation at 3B and 1.7B. GRPO + EvoHint exceeds the Skill-GRPO results reported by Lu et al. (2026) on all three metrics at both scales. Compared with GRPO, WebShop Score / accuracy increase by 0.3/3.7 points at 3B and 14 .8/14 .1 points at 1.7B; Search-QA accuracy rises from 36 .4% to 36 .7% at 3B and changes from 40 .8% to 40 .7% at 1.7B. Table 7: GRPO compatibility across model scales. Search-QA average accuracy (QA, %), WebShop Score (0–100), and accuracy (Acc., %). ∗ denotes skill retrieval at inference.                                
+
+> Qwen2.5-3B Qwen3-1.7B
+> Method QA Score Acc. QA Score Acc. GRPO 36.4 79.8 63.3 40.8 67.3 38.3 Skill-GRPO 34.1 77.3 60.9 40.4 73.4 46.1 Skill-GRPO ∗36.1 76.3 66.4 40.7 80.4 50.0
+> GRPO + EvoHint 36.7 80.1 67.0 40.7 82.1 52.4
+
+OPSD compatibility. Figure 2 shows improvements with both SDAR (Lu et al., 2026) and RLSD (Yang et al., 2026a), supporting learned hints with gated supervision and advantage reweighting. Gains are larger with RLSD on both WebShop metrics. SDAR RLSD     
+
+> 025 50 75 100
+> 76.8 81.2 75.8 85.6
+> +4.4 +9.8
+
+(a) WebShop Score      
+
+> SDAR RLSD
+> 025 50 75 100
+> 58.6 61.8 56.8 63.2
+> +3.2 +6.4
+
+(b) WebShop Accuracy (%)  
+
+> Baseline + EvoHint
+
+Figure 2: OPSD compatibility on WebShop. Qwen3-1.7B; the SDAR baseline is from Lu et al. (2026). Hatched bars denote +EvoHint, and brackets show absolute gains over each baseline. 
+
+> 9Preprint | Salesforce AI Research
+
+## 6 Conclusion 
+
+An agent’s first attempt can reveal where it needs help. Its next attempts provide a way to test which hint helps it succeed. EvoHint uses this feedback to train a hint generator and to retain useful hints for future tasks. On WebShop, the agent performs better when the generator sees its attempt, and performance drops when the generator loses access to hint memory during training. In evaluations without hints, agents trained with EvoHint outperform the RLSD baseline on Search-QA, WebShop, and mathematical reasoning. 
+
+## References 
+
+Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier Bachem. On-policy distillation of language models: Learning from self-generated mistakes. In International Con-ference on Learning Representations , 2024. URL https://proceedings.iclr.cc/paper_files/ paper/2024/hash/5be69a584901a26c521c2b51e40a4c20-Abstract-Conference.html .Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for LLM agent training. 
+
+arXiv preprint arXiv:2505.10978 , 2025. Jiazhen Huang, Xiao Chen, Xiao Luo, Yong Dai, Senkang Hu, and Yuzhi Zhao. Skill-conditioned gated self-distillation for LLM reasoning. arXiv preprint arXiv:2605.28791 , 2026. Jonas Hübotter, Frederike Lübeck, Lejs Behric, Anton Baumann, Marco Bagatella, Daniel Marta, Ido Hakimi, Idan Shenfeld, Thomas Kleine Buening, Carlos Guestrin, et al. Reinforcement learning via self-distillation. arXiv preprint arXiv:2601.20802 , 2026. Yang Li, Erik Nijkamp, Semih Yavuz, and Shafiq Joty. Learning from language feedback via variational policy distillation. arXiv preprint arXiv:2605.15113 , 2026a. Yang Li, Semih Yavuz, and Shafiq Joty. RISE: Recursive improvement via self-extrapolating policy distillation. 
+
+arXiv preprint arXiv:2609.05295 , 2026b. URL https://arxiv.org/abs/2609.05295 .Ye Liu, Srijan Bansal, Bo Pang, Yang Li, Zeyu Leo Liu, Yifei Ming, Zixuan Ke, Shafiq Joty, and Semih Yavuz. Procedural memory distillation: Online reflection for self-improving language models. arXiv preprint arXiv:2607.01480 , 2026a. Zeyuan Liu, Jeonghye Kim, Xufang Luo, Dongsheng Li, and Yuqing Yang. Exploratory memory-augmented LLM agent via hybrid on- and off-policy optimization. In The Fourteenth International Conference on Learning Representations , 2026b. URL https://arxiv.org/abs/2602.23008 .Zhengxi Lu, Zhiyuan Yao, Zhuowen Han, Zi-Han Wang, Jinyang Wu, Qi Gu, Xunliang Cai, Weiming Lu, Jun Xiao, Yueting Zhuang, and Yongliang Shen. Self-distilled agentic reinforcement learning. arXiv preprint arXiv:2605.15155 , 2026. Zibin Meng and Kani Chen. CRAFT: Counterfactual credit assignment from free sibling rollouts for self-distilled agentic reinforcement learning. arXiv preprint arXiv:2606.29476 , 2026. Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits of mathematical reasoning in open language models. arXiv preprint arXiv:2402.03300 , 2024. Songjun Tu, Chengdong Xu, Qichao Zhang, Yiwen Ma, Yaocheng Zhang, Linjing Li, Dong Li, Xiangyuan Lan, and Dongbin Zhao. UCOB: Learning to utilize and evolve agentic skills via credit-aware on-policy bidirectional self-distillation. arXiv preprint arXiv:2606.29502 , 2026. Hao Wang, Guozhi Wang, Han Xiao, Yufeng Zhou, Yue Pan, Jichao Wang, Ke Xu, Yafei Wen, Xiaohu Ruan, Xiaoxin Chen, and Honggang Qi. Skill-SD: Skill-conditioned self-distillation for multi-turn LLM agents. arXiv preprint arXiv:2604.10674 , 2026a. 
+
+> 10 Preprint | Salesforce AI Research
+
+Zi-Han Wang, Zhengxi Lu, Zhiyuan Yao, Jinyang Wu, Jie Wu, Zhengzhou Cai, Yueqing Sun, Ziang Ye, Linji Hao, Qi Gu, et al. AgentOPSD: Recursive self-distillation for agentic reinforcement learning. arXiv preprint arXiv:2608.05987 , 2026b. Jinyang Wu, Shuo Yang, Zhengxi Lu, Fan Zhang, Yuhao Shen, Lang Feng, Haoran Luo, Zheng Lian, Shuai Zhang, Zhengqi Wen, et al. SEED: Self-evolving on-policy distillation for agentic reinforcement learning. arXiv preprint arXiv:2607.14777 , 2026. Peng Xia, Jianwen Chen, Hanyang Wang, Jiaqi Liu, Kaide Zeng, Yu Wang, Siwei Han, Yiyang Zhou, Xujiang Zhao, Haifeng Chen, et al. SkillRL: Evolving agents via recursive skill-augmented reinforcement learning. arXiv preprint arXiv:2602.08234 , 2026a. Yu Xia, Canwen Xu, Zhewei Yao, Julian McAuley, and Yuxiong He. Learning to hint for reinforcement learning. 
+
+arXiv preprint arXiv:2604.00698 , 2026b. Chenxu Yang, Chuanyu Qin, Qingyi Si, Minghui Chen, Naibin Gu, Dingyu Yao, Zheng Lin, Weiping Wang, Jiaqi Wang, and Nan Duan. Self-distilled RLVR. arXiv preprint arXiv:2604.03128 , 2026a. Shuo Yang, Jinyang Wu, Zhengxi Lu, Yuhao Shen, Fan Zhang, Lang Feng, Shuai Zhang, Haoran Luo, Zheng Lian, Zhengqi Wen, and Jianhua Tao. OPID: On-policy skill distillation for agentic reinforcement learning. arXiv preprint arXiv:2606.26790 , 2026b. Yongkang Yang, Zhezheng Hao, Hong Zhang, Yi Liu, Xiankun Lin, Wence Ji, Fanjunduo Wei, Jiarui Yu, Qiang Lin, Xiaoyun Liang, et al. Matching supervision to the student’s learning capacity: A unified framework for on-policy self-distillation. arXiv preprint arXiv:2608.08176 , 2026c. Shunyu Yao, Howard Chen, John Yang, and Karthik Narasimhan. WebShop: Towards scalable real-world web interaction with grounded language agents. arXiv preprint arXiv:2207.01206 , 2022. URL https://arxiv. org/abs/2207.01206 .Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong Liu, Lingjun Liu, et al. DAPO: An open-source LLM reinforcement learning system at scale. Advances in Neural Information Processing Systems , 38:113222–113244, 2025. Guibin Zhang, Jiayang Lyu, Ran Sun, Xinlei Yu, Haoyu Zhao, Qibing Ren, and Shuicheng Yan. Latent on-policy self-distillation. arXiv preprint arXiv:2608.13040 , 2026a. Ranxu Zhang, Guinan Chen, Jinghao Lin, Xiaozhou Xu, Yanyong Zhang, Chao Wang, et al. Agentic reinforcement learning with self-distilled reward shaping. arXiv preprint arXiv:2608.03223 , 2026b. Siyan Zhao, Zhihui Xie, Mengchen Liu, Jing Huang, Guan Pang, Feiyu Chen, and Aditya Grover. Self-distilled reasoner: On-policy self-distillation for large language models. arXiv preprint arXiv:2601.18734 , 2026. URL 
+
+https://arxiv.org/abs/2601.18734 .
+
+> 11
+
+Preprint | Salesforce AI Research 
+
+## Appendix Contents 
+
+A Algorithms 12 
+
+A.1 Policy-Gradient Loss Used by Both Policies . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 12 A.2 EvoHint Training . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13 A.3 Generator Learning and Memory Updates . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14 A.4 Self-Distillation Instantiations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 15 A.5 Agent Updates: GRPO, SDAR, and RLSD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16 A.6 Baseline Training Algorithms . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17 
+
+## A Algorithms 
+
+We describe the EvoHint training procedure, followed by its generator and memory updates, self-distillation instantiations, and agent-update interfaces. Baseline algorithms use the same notation to make their supervision sources explicit. All losses aggregate only valid response tokens. A rollout denotes either a mathematical solution or an interactive trajectory. 
+
+A.1 Policy-Gradient Loss Used by Both Policies 
+
+We use LPG (ψ; A) to denote a clipped policy-gradient loss for the policy being updated. Let qψ generate token 
+
+ui,t under context di,t , and let ψold denote its sampling-time weights. The probability ratio is 
+
+ri,t (ψ) = qψ (ui,t | di,t )
+
+qψold (ui,t | di,t ) . (5) For token advantages Ai,t , the standard clipped surrogate is 
+
+LPG (ψ; A) = − Agg i,t [min {ri,t (ψ)Ai,t , clip( ri,t (ψ), 1 − ϵ−, 1 + ϵ+)Ai,t }] . (6) The aggregation Agg i,t is the masked empirical average over valid response tokens. For token-mean reduction, 
+
+Agg[ f ] = ∑︁ i,t mi,t fi,t /∑︁ i,t mi,t , where mi,t is the response mask. The implementation also applies dual clipping: for Ai,t < 0, the quantity inside the aggregation is lower-bounded by cA i,t with c > 1. Outcome-based group advantages follow GRPO (Shao et al., 2024). For the agent , qψ = πθ, ui,t = yi,t , and di,t = si,t for hint-free trajectories and di,t = ( si,t , z i) for reused hint-conditioned trajectories. The hint remains in both the numerator and denominator contexts for hint-conditioned trajectories. On hint-free trajectories, GRPO uses ordinary reward-derived advantages without teacher scoring; SDAR retains the reward-derived advantages and adds its gated auxiliary; RLSD supplies ˜︁ Ai,t from Eq. (9). For the 
+
+generator , qψ = Gϕ, the generated tokens belong to a reflective hint, and the conditioning context contains the retrieved memory, attempt context, and preceding hint tokens. Each hint’s advantage AGg from Eq. (3) is broadcast to its tokens. Thus generator probability ratios use Gϕ/G ϕold ; agent ratios use πθ /π θold .
+
+12 Preprint | Salesforce AI Research 
+
+A.2 EvoHint Training 
+
+Algorithm 1 shows the schedule with both policies updated in each iteration. The generator produces reflective hints from a task, an agent attempt, and retrieved memory. AgentUpdate follows Eq. (4): ordinary policy-gradient losses for GRPO, or Algorithm 4 or 5 for OPSD. Hint-conditioned rollout reuse supplies hint-conditioned trajectories alongside the original hint-free trajectories. GRPO + EvoHint enables reuse; scoring hints and teacher probabilities are needed only for OPSD. 
+
+Algorithm 1 EvoHint: reflective co-evolution with persistent memory 
+
+Input: Agent πθ , generator Gϕ, memory M0, task distribution D; rollout counts N, H, K ; agent objective; hint-conditioned rollout reuse flag u (u = 1 for GRPO + EvoHint) 
+
+Output: Trained agent πθ and memory MT 
+
+> 1:
+
+for iteration m = 0 , . . . , T − 1 do  
+
+> 2:
+
+Sample task batch Bm; snapshot θold ← θ 
+
+> 3:
+
+Initialize hint-free batch P ← ∅ and task-indexed attempt contexts Cm ← ∅ 
+
+> 4:
+
+for task x ∈ B m do  
+
+> 5:
+
+Retrieve up to three entries by positive cosine similarity; set bm(x) ← M m(x) 
+
+> 6:
+
+Update retrieval counts and entry values  
+
+> 7:
+
+Sample N hint-free attempts with πθold (· | x) and evaluate rewards  
+
+> 8:
+
+Store task-and-attempt contexts Cm(x) ← { (x, τ ′ 
+
+> i
+
+)}Ni=1  
+
+> 9:
+
+Cache sampling-time log probabilities for the hint-free attempts  
+
+> 10:
+
+if the agent objective uses OPSD then  
+
+> 11:
+
+Generate reflective scoring hints with Gϕ(· | bm(x), c att ) for each catt ∈ C m(x) 
+
+> 12:
+
+Cache detached teacher scores using Eq. (7)  
+
+> 13:
+
+end if  
+
+> 14:
+
+Add attempts, rewards, contexts, and cached scores to P 
+
+> 15:
+
+end for  
+
+> 16:
+
+if u = 0 then  
+
+> 17:
+
+θ ← AGENT UPDATE (θ, P, ∅) 
+
+> 18:
+
+end if  
+
+> 19:
+
+Freeze the agent for this generator update  
+
+> 20:
+
+(ϕ, H, R) ← GENERATOR UPDATE (ϕ, θ, Bm, b m, Cm, H, K ) 
+
+> 21:
+
+Mm+1 ← MEMORY UPDATE (Mm, H) 
+
+> 22:
+
+if u = 1 then  
+
+> 23:
+
+θ ← AGENT UPDATE (θ, P, R) 
+
+> 24:
+
+end if  
+
+> 25:
+
+end for  
+
+> 26:
+
+return (πθ , MT ) ▷ Standalone or frozen-memory inference 
+
+The agent update precedes generator learning when hint-conditioned rollout reuse is disabled. With reuse, generator evaluation comes first so its trajectories are available to the agent update. Agent weights remain fixed during generator evaluation, which uses the previously collected attempt contexts. Sampling-time weights and detached scores are refreshed for each new batch. 
+
+13 Preprint | Salesforce AI Research 
+
+A.3 Generator Learning and Memory Updates 
+
+Algorithm 2 evaluates hints through fresh attempts on the same task. H records candidate hints and outcomes for the acceptance rule; R retains the hint-conditioned trajectories and their sampling-time log probabilities for possible reuse. 
+
+Algorithm 2 GeneratorUpdate: outcome-based reflective hint learning 
+
+Input: Generator Gϕ, fixed agent πθ , tasks B, retrieved memory b, task-indexed attempt contexts C, counts H, K 
+
+Output: Updated ϕ, hint records H, hint-conditioned rollout batch R 
+
+> 1:
+
+Snapshot ϕold ← ϕ; initialize H, R ← ∅ 
+
+> 2:
+
+for task x ∈ B do  
+
+> 3:
+
+Select a shared attempt context catt  
+
+> x
+
+∈ C (x) 
+
+> 4:
+
+Sample z1: H ∼ Gϕold (· | b(x), c att  
+
+> x
+
+); cache hint log probabilities  
+
+> 5:
+
+for g = 1 , . . . , H do  
+
+> 6:
+
+Generate K fresh attempts τ zg ,k ∼ πθ (· | x, z g ) 
+
+> 7:
+
+Evaluate R(τ zg ,k ); compute ˆ︁ r g = K−1∑︁ k R(τ zg ,k ) 
+
+> 8:
+
+Retain the trajectories selected for reuse, their rewards, hint-conditioned contexts, and old log probabilities in R 
+
+> 9:
+
+Append (x, c att  
+
+> x
+
+, z g ,ˆ︁ r g ) and acceptance-rule inputs to H 
+
+> 10:
+
+end for  
+
+> 11:
+
+Compute AGg using Eq. (3) for H ≥ 2; otherwise set AGg = 0  
+
+> 12:
+
+Broadcast each AGg to the tokens of its hint  
+
+> 13:
+
+end for  
+
+> 14:
+
+Update ϕ with LPG (ϕ; AG), using ratios against Gϕold  
+
+> 15:
+
+return (ϕ, H, R)
+
+Algorithm 3 MemoryUpdate: outcome-selected hint retention 
+
+Input: Memory M, evaluated hints H, acceptance rule am, capacity C = 300 , duplicate threshold d = 0 .85 , smoothing ϵ > 0,age-grace rule 
+
+Output: Updated memory M′ 
+
+> 1:
+
+M′ ← M  
+
+> 2:
+
+for candidate record h = ( x, c att  
+
+> x
+
+, z, ˆ︁ r, . . . ) ∈ H do  
+
+> 3:
+
+if am(h) = 1 then  
+
+> 4:
+
+Embed z; find the stored hint entry e with highest cosine similarity, if one exists  
+
+> 5:
+
+if e exists and similarity exceeds d then  
+
+> 6:
+
+Increment nhelped (e) 
+
+> 7:
+
+else  
+
+> 8:
+
+if |M ′| = C then  
+
+> 9:
+
+Evict the lowest-value age-eligible entry; use all entries if none is eligible  
+
+> 10:
+
+end if  
+
+> 11:
+
+Insert z with nhelped = 1 , nretrieved = 0 , and its insertion time  
+
+> 12:
+
+end if  
+
+> 13:
+
+Refresh affected values v(e) = nhelped (e)/(nretrieved (e) + ϵ) 
+
+> 14:
+
+end if  
+
+> 15:
+
+end for  
+
+> 16:
+
+return M′
+
+The acceptance rule is the outcome-based gate described in Section 3.2. Retrieval increments usage counts, while accepted duplicate hints reinforce existing entries. The no-memory ablation skips retrieval and memory updates. 
+
+14 Preprint | Salesforce AI Research 
+
+A.4 Self-Distillation Instantiations 
+
+This section specifies the optional OPSD-based updates used in Section 3.4. All scores and losses below refer to the hint-free batch P; hint-conditioned trajectories retain the reward-only loss in Eq. (4). The generator and memory are fixed during these updates. Hint-free agent attempts are sampled from the policy snapshot θold , and for each response i the generator produces one reflective hint zi conditioned on the task x, the response itself as the agent attempt, and the retrieved hints 
+
+M(x). For each sampled token, we compute three log-probabilities, where sg denotes stop-gradient: 
+
+ℓold  
+
+> i,t
+
+= log πθold (yi,t | si,t ),ℓSi,t (θ) = log πθ (yi,t | si,t ),ℓTi,t = sg[log πθold (yi,t | si,t , z i)] . (7) The teacher and old-policy scores are cached, while ℓSi,t (θ) is recomputed during the agent update. Let Ai denote the fixed outcome-reward advantage for response i, broadcast to its generated tokens, and let A collect these advantages. We use two objectives for the hint-free trajectories. 
+
+SDAR-style gated supervision. With σ denoting the sigmoid function, 
+
+gi,t = sg [︁ σ(︁ β(︁ ℓTi,t − ℓSi,t (θ))︁)︁]︁ ,
+
+LSDAR = Agg i,t [︁ gi,t (︁ ℓTi,t − ℓSi,t (θ))︁]︁ ,
+
+LS = LPG (θ; A) + αLSDAR . (8) Following Lu et al. (2026), we use α = 0 .01 and β = 5 . Both the gate and teacher score are detached, so the auxiliary gradient on the fixed batch is − Agg i,t [gi,t ∇θ ℓSi,t ].
+
+RLSD-style advantage reweighting. RLSD uses the teacher–old-policy difference δi,t = ℓTi,t − ℓold  
+
+> i,t
+
+to reweight the reward advantage: 
+
+wi,t = clip(exp(sign( Ai)δi,t ), 1 − ϵw, 1 + ϵw) ,λs = λ0 max(0 , 1 − s/W ),˜︁ 
+
+Ai,t = Ai[︁ (1 − λs) + λswi,t ]︁ ,
+
+LRLSD = LPG (θ;˜︁ A). (9) Here s ≥ 0 is the training step; the cached scores and ˜︁ A remain fixed during the agent update. We use λ0 = 0 .5,
+
+W = 100 , and ϵw = 0 .2. The multiplier (1 −λs)+ λswi,t lies in [1 −λsϵw, 1+ λsϵw] and is strictly positive for these settings, so it never reverses the sign of the advantage. The distillation contribution decays linearly to zero by step W .
+
+15 Preprint | Salesforce AI Research 
+
+A.5 Agent Updates: GRPO, SDAR, and RLSD 
+
+For reward-only GRPO, compute reward-derived advantages separately for the hint-free batch P and hint-conditioned batch R. In each optimization minibatch, set Lfree = LP
+
+> PG
+
+(θ; AP ) and Lhint = LR
+
+> PG
+
+(θ; AR), and minimize their combined loss as in Eq. (4). Each batch retains its sampling contexts and old-policy probabilities. GRPO + EvoHint uses both batches without teacher scoring. For SDAR and RLSD, the inputs below are a hint-free on-policy batch P with cached scores from Eq. (7), reward-derived advantages A, and an optional hint-conditioned rollout batch R. EvoHint supplies reflective hints to the scoring teacher. For the corresponding baseline, the teacher context comes from that baseline’s fixed guidance procedure. The teacher scores remain detached throughout the update. We write Combine for masked empirical aggregation over hint-free and hint-conditioned trajectories. When 
+
+R = ∅, set Lhint = 0 and return the hint-free loss. Otherwise, the hint-conditioned trajectories contribute ordinary policy-gradient loss using their hint-conditioned sampling contexts and sampling-time probabilities. 
+
+Algorithm 4 AgentUpdate with SDAR-style gated supervision 
+
+Input: θ, hint-free batch P, hint-conditioned rollout batch R, coefficients α, β 
+
+Output: Updated agent parameters θ 
+
+> 1:
+
+Compute reward-derived advantages for P and, if present, R 
+
+> 2:
+
+for optimization minibatch do  
+
+> 3:
+
+Recompute ℓSi,t (θ) on hint-free agent tokens  
+
+> 4:
+
+gi,t ← sg[ σ(β(ℓTi,t − sg[ ℓSi,t (θ)]))]  
+
+> 5:
+
+Lgate ← Agg P [gi,t (ℓTi,t − ℓSi,t (θ))]  
+
+> 6:
+
+Lfree ← L P
+
+> PG
+
+(θ; A) + αLgate  
+
+> 7:
+
+Form Lhint ← L R
+
+> PG
+
+(θ; AR) if hint-conditioned rollouts are present  
+
+> 8:
+
+Update θ to minimize Combine( Lfree , Lhint ) 
+
+> 9:
+
+end for  
+
+> 10:
+
+return θ
+
+Algorithm 5 AgentUpdate with RLSD-style advantage reweighting 
+
+Input: θ, hint-free batch P, hint-conditioned rollout batch R, step s, λ0, W, ϵ w
+
+Output: Updated agent parameters θ 
+
+> 1:
+
+Compute reward-derived advantages for P and, if present, R 
+
+> 2:
+
+λs ← λ0 max(0 , 1 − s/W ) 
+
+> 3:
+
+for hint-free response token (i, t ) do  
+
+> 4:
+
+δi,t ← ℓTi,t − ℓold  
+
+> i,t
+> 5:
+
+wi,t ← clip(exp(sign( Ai)δi,t ), 1 − ϵw , 1 + ϵw )
+
+> 6:
+
+˜︁ Ai,t ← Ai[(1 − λs) + λswi,t ] 
+
+> 7:
+
+end for  
+
+> 8:
+
+for optimization minibatch do  
+
+> 9:
+
+Lfree ← L P
+
+> PG
+
+(θ;˜︁ A) 
+
+> 10:
+
+Form Lhint ← L R
+
+> PG
+
+(θ; AR) if hint-conditioned rollouts are present  
+
+> 11:
+
+Update θ to minimize Combine( Lfree , Lhint ) 
+
+> 12:
+
+end for  
+
+> 13:
+
+return θ
+
+In both algorithms, LPG uses the current-to-sampling-policy ratios of the policy being updated. Losses are aggregated over valid response tokens from hint-free and hint-conditioned trajectories. 
+
+16 Preprint | Salesforce AI Research 
+
+A.6 Baseline Training Algorithms 
+
+Algorithms 6–9 summarize the baseline update rules using the same rollout notation, following Lu et al. (2026). Teacher construction for our agentic RLSD and SDAR baselines is specified in Section 4.1; their losses are given in Appendix A.4. SDAR and RLSD use Algorithms 4 and 5 with their baseline teacher context and no EvoHint hint-conditioned rollout batch. Let LD (θ; P, T ) denote the baseline’s on-policy distillation objective for teacher T . Teacher outputs are detached. The teacher may be a fixed reference or a privileged-context self-teacher, as specified by the baseline. 
+
+Algorithm 6 GRPO: outcome-based policy optimization 
+
+Input: Agent πθ , tasks D, rollouts per task N , clipping bounds ϵ−, ϵ +
+
+Output: Trained agent πθ 
+
+> 1:
+
+for training iteration do  
+
+> 2:
+
+Snapshot θold ← θ; sample a task batch  
+
+> 3:
+
+Generate N attempts per task with πθold ; evaluate task rewards  
+
+> 4:
+
+Compute within-task reward advantages; broadcast them to valid response tokens  
+
+> 5:
+
+Cache sampling-time log probabilities and response masks  
+
+> 6:
+
+for optimization minibatch do  
+
+> 7:
+
+Compute current-to-sampling-policy probability ratios on the sampled tokens  
+
+> 8:
+
+Update θ with the clipped loss LPG (θ; A) 
+
+> 9:
+
+end for  
+
+> 10:
+
+end for  
+
+> 11:
+
+return πθ
+
+Algorithm 7 OPSD: on-policy distillation without an outcome-policy loss 
+
+Input: Agent πθ , tasks D, rollouts per task N , teacher-context procedure, distillation coefficient α
+
+Output: Trained agent πθ 
+
+> 1:
+
+for training iteration do  
+
+> 2:
+
+Snapshot θold ← θ; sample a task batch  
+
+> 3:
+
+Collect P with N hint-free attempts per task from πθold  
+
+> 4:
+
+Construct the prescribed teacher T and obtain detached outputs on agent prefixes  
+
+> 5:
+
+for optimization minibatch do  
+
+> 6:
+
+Compute LD (θ; P, T ) with the prescribed distillation estimator  
+
+> 7:
+
+Update θ to minimize αLD 
+
+> 8:
+
+end for  
+
+> 9:
+
+end for  
+
+> 10:
+
+return πθ
+
+17 Preprint | Salesforce AI Research 
+
+Algorithm 8 Skill-SD: skill-conditioned distillation with outcome-based RL 
+
+Input: Agent πθ , tasks D, skill library, rollouts per task N , distillation schedule λs
+
+Output: Trained agent πθ 
+
+> 1:
+
+for training iteration s do  
+
+> 2:
+
+Snapshot θold ← θ; sample tasks and retrieve task-relevant skills  
+
+> 3:
+
+Collect N hint-free attempts per task, rewards, old log probabilities, and advantages A 
+
+> 4:
+
+Cache detached skill-conditioned self-teacher scores ℓTi,t  
+
+> 5:
+
+for optimization minibatch do  
+
+> 6:
+
+Recompute agent scores ℓSi,t (θ) 
+
+> 7:
+
+di,t ← ℓSi,t (θ) − ℓTi,t  
+
+> 8:
+
+ki,t ← exp( −di,t ) − 1 + di,t  
+
+> 9:
+
+ρi,t ← exp( ℓSi,t (θ) − ℓold  
+
+> i,t
+
+) 
+
+> 10:
+
+LD ← Agg[ ρi,t ki,t ] 
+
+> 11:
+
+Update θ with LPG (θ; A) + λsLD 
+
+> 12:
+
+end for  
+
+> 13:
+
+end for  
+
+> 14:
+
+return πθ
+
+Algorithm 8 displays the importance-weighted K3 estimator used by the Skill-SD implementation. The token ratio corrects the sampled action distribution at each fixed prefix. 
+
+Algorithm 9 GRPO+OPSD: additive outcome and distillation objectives 
+
+Input: Agent πθ , tasks D, rollouts per task N , teacher-context procedure, coefficient α
+
+Output: Trained agent πθ 
+
+> 1:
+
+for training iteration do  
+
+> 2:
+
+Snapshot θold ← θ; sample a task batch  
+
+> 3:
+
+Collect P with N hint-free attempts per task and evaluate rewards  
+
+> 4:
+
+Compute group-relative advantages A and cache old log probabilities  
+
+> 5:
+
+Construct teacher T ; cache detached outputs on the same agent prefixes  
+
+> 6:
+
+for optimization minibatch do  
+
+> 7:
+
+Compute LPG (θ; A) and LD (θ; P, T ) 
+
+> 8:
+
+Update θ to minimize LPG + αLD 
+
+> 9:
+
+end for  
+
+> 10:
+
+end for  
+
+> 11:
+
+return πθ
+
+Skill-GRPO uses Algorithm 6 with retrieved skills in the rollout context. Base performs no task-specific up-dates. For mathematical reasoning, GRPO+SDPO combines outcome-based RL with Self-Distillation Policy Optimization (Hübotter et al., 2026), using a successful-rollout-conditioned teacher and KL estimator following the setup of Li et al. (2026b). 
+
+18

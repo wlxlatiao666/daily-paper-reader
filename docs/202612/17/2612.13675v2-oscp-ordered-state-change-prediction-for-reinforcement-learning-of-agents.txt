@@ -1,0 +1,722 @@
+Title: OSCP: Ordered State-Change Prediction for Reinforcement Learning of Agents
+
+URL Source: https://arxiv.org/pdf/2612.13675v2
+
+Published Time: Fri, 11 Dec 2026 17:32:19 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# OSCP: Ordered State-Change Prediction for Reinforcement Learning of Agents 
+
+## Yaoyin Zhang 1,2 Chongjun Tu 2 Zhibo Wang 1,† Wei Cheng 1,†
+
+## Shuang Li 1 Difan Zou 3,‡ Gang Yu 1,‡
+
+1StepFun 2Fudan University 3University of Hong Kong 
+
+Project Page Code Models: ALFWorld-7B | WebShop-7B 
+
+## Abstract 
+
+As agents built on foundation models take on complex in-teractive tasks, getting more supervision out of a limited number of environment interactions has become important for reinforcement learning (RL) of such agents. Auxiliary environment-prediction methods often train the agent to re-construct the next textual observation, so their targets carry redundant feedback and cover only one transition of a long-horizon task. We propose OSCP (Ordered State-Change Prediction), an auxiliary prediction method for RL of foun-dation model agents. In each policy update iteration, OSCP reuses the rollouts collected by the current policy, extracts task-relevant state changes from successful trajectories, and orders them in time to form auxiliary prediction targets. At multiple interaction steps, the interaction history and a pre-diction instruction form an auxiliary query, and the ordered state changes from that step until successful task termination serve as its target. The shared policy model learns to predict these targets with an autoregressive cross-entropy loss that is optimized jointly with the RL objective, so action learn-ing also receives supervision from multi-step state evolution. With Qwen2.5-7B-Instruct, OSCP reaches average task suc-cess rates of 84.6% on ALFWorld and 73.9% on WebShop, outperforming GRPO by 9.5 and 5.8 percentage points and PaW by 6.5 and 3.4 percentage points, respectively. On ScienceWorld, it needs 40.6% fewer collected rollouts than GRPO to reach a 40% training success rate. OSCP requires no additional environment interaction or separate world model, and it adds no inference-time cost. 
+
+## 1. Introduction 
+
+As agents built on foundation models become increasingly capable of solving complex, multi-step tasks [51], they have 
+
+† Project leads. ‡ Corresponding authors. What should the model predict?        
+
+> Task: Buy a blue mug under $20.
+> Next observation
+> Redundant content; no explicit multi-step modeling
+> Shop
+> Snapshot 1
+> Blue mug
+> $18
+> count: 0
+> status: none
+> FullStates
+> Repeated information; longer, harder targets
+> Shop
+> Snapshot 1
+> Blue mug
+> $18
+> count: 0
+> status: none
+> Shop
+> Snapshot 2
+> Blue mug
+> $18
+> count: 1
+> status: none
+> Shop
+> Snapshot 3
+> Blue mug
+> $18
+> count: 1
+> status: placed
+> OSCP (ours) item:
+> none →blue mug
+> count:
+> 0→1
+> status:
+> none →placed
+> Snapshot 2
+> Not predicted
+> beyond the one-step target
+> Snapshot 3
+> Not predicted
+> beyond the one-step target
+
+Figure 1. Auxiliary Prediction Targets. In this shopping example, next-observation prediction covers one transition and includes inci-dental content. FullStates predicts complete future snapshots in the same task-relevant representation as OSCP and repeats unchanged state information. OSCP predicts only the task-relevant changes, in temporal order. 
+
+been widely applied to web interaction ( e.g ., Mind2Web [14] and WebPilot [72]), agentic coding ( e.g ., SWE-agent [61] and MetaGPT [27]), and scientific discovery ( e.g ., The AI Scientist [36] and The AI Scientist-v2 [59]). Most rein-forcement learning (RL) methods for such agents, however, optimize the policy mainly from a scalar reward received at the end of a trajectory. Intermediate observations serve as context for later actions, but the objective never asks the policy to anticipate how the environment changes during interaction. Extracting additional learning signals from ex-isting interaction experience and incorporating them into policy optimization is therefore an important direction for improving agentic RL, particularly when interactions are limited. Prior work has mainly explored two ways to obtain more supervision from interaction experience. The first refines reward and credit assignment within the original RL objec-tive, converting trajectory-level rewards into finer-grained step-level rewards or advantages. For example, process re-ward models [12, 57] and step-level credit assignment meth-ods [18, 33] estimate how much intermediate steps contribute 1arXiv:2612.13675v2 [cs.AI] 9 Dec 2026 Success only           
+
+> Environment πθ
+> On-policy rollout o0a0o1a1oT…
+> o0a0o1a1oT…
+> Group mean reward
+> all rollouts
+
+LGRPO 
+
+history ht future                 
+
+> o0a0otatot+1 oT……
+> Task-related state snapshots from the environment
+> FtFt+1 Ft+2 Ft+3 (= F T)
+> at
+> open fridge
+> at+1
+> put mug
+> at+2
+> close fridge
+> δt:open_fridge δt+1 :put_mug_in_fridge δt+2 :close_fridge
+> Yt= [δ t, δ t+1 , δ t+2 ]
+> Auxiliary Objective
+> Observed history + trace instruction
+
+ht + Itrace qt 
+
+> shared policy πθ
+> single teacher-forced pass
+
+qt Yt  
+
+> masked loss
+> Weighted Target-token CE LOSCP (θ) L(θ) = L GRPO (θ) + λL OSCP (θ)
+> × λ
+> 𝑡
+> Ordered State-Change Prediction (OSCP)
+> labels only
+
+Figure 2. Overview of OSCP (based on GRPO). The policy collects online rollouts, and all of them are used to compute the GRPO loss 
+
+LGRPO . OSCP builds auxiliary samples from the successful rollouts. At multiple steps of each successful trajectory, it combines the history observed so far with a prediction instruction to form a query. The target of each query is the sequence of ordered task-relevant state changes from that step until the task succeeds. The same policy model learns to predict this target with a teacher-forced cross-entropy loss LOSCP 
+
+computed only on the target tokens. The policy minimizes LGRPO + λLOSCP and generates actions directly at inference. 
+
+to the final task outcome or how informative they are. The second adds auxiliary learning objectives alongside policy optimization to extract supervision beyond the outcome re-ward. Some of these methods train a separate world model of environment dynamics and use it for planning or experi-ence synthesis [8, 15], while others build auxiliary prediction losses directly from environment feedback in online trajecto-ries and use them to further train the policy model [37, 47]. Although prior work has introduced auxiliary prediction objectives to further exploit interaction experience, these methods still face challenges in complex, long-horizon tasks, and the challenges come from how their prediction targets are designed. First, directly predicting raw environment ob-servations requires the model to reproduce large amounts of feedback text, much of which is unchanged or irrelevant to the task. As illustrated in Fig. 1, a product page mixes the selected product and its options with promotions, rec-ommendations, and navigation elements. Second, methods that co-train the policy with next-observation prediction, such as ECHO [47] and PaW (Policy and World modeling co-training) [37], mainly supervise the local environment change caused by the current action. In an ALFWorld object-placement task, for instance, predicting the observation after opening a receptacle says nothing about placing the object or closing the receptacle afterward. Extending the target to a sequence of complete future states in a task-relevant repre-sentation covers these later steps, but it repeats unchanged information at every step (Fig. 1), which lengthens the tar-get and makes it harder to predict. We therefore look for a target that keeps the ordered task-relevant changes along a successful continuation without reconstructing a complete snapshot at every step. To this end, we propose OSCP, an auxiliary ordered state-change prediction method for RL of foundation model agents. We use the structured state snapshots provided by the environment to identify task-relevant entities, extract their changes between adjacent steps of successful online trajectories, together with environment-acknowledged inter-action events in ScienceWorld, and arrange these changes in their original order as sequences of future state changes. At multiple steps of each successful trajectory, we combine the interaction history up to that step, which consists of the task instruction, previous policy responses, and environment observations, with a dedicated prediction instruction to form an auxiliary query. The target of the query is the sequence of ordered task-relevant state changes from that step until the task succeeds. We train the shared policy model to gen-erate this target with a cross-entropy loss and optimize this auxiliary loss jointly with the RL loss, so the parameters that generate actions are also trained to anticipate how the environment evolves after them. Because OSCP reuses the policy model and the online rollouts, it needs no additional environment interaction or separate world model, and it adds no inference overhead. Our main contributions are summarized as follows: • A new auxiliary prediction objective. We propose Ordered State-Change Prediction, which uses the task-relevant state changes observed in successful trajectories from the current interaction step until successful task ter-mination. It gives foundation model agents supervision on multi-step state evolution while omitting state information that stays unchanged. • The OSCP method. OSCP builds these targets from the rollouts of each policy update, using environment-side 2structured states, and trains the shared policy on them jointly with the RL objective (Fig. 2). • Consistent gains across benchmarks, base models, and RL algorithms. With GRPO on ALFWorld, WebShop, and ScienceWorld, OSCP improves overall task perfor-mance with both Qwen2.5-7B-Instruct and Qwen3-8B. With Qwen2.5-7B-Instruct, it raises the ALFWorld suc-cess rate over GRPO and PaW by 9.5 and 6.5 percentage points, respectively; with Qwen3-8B, it raises the Science-World success rate over GRPO and PaW by 10.6 and 7.8 percentage points. OSCP also improves GiGPO and PPO. It needs 40.6% fewer collected rollouts than GRPO to reach a 40% training success rate on ScienceWorld, and adds only marginal training overhead. 
+
+## 2. Related Work 
+
+2.1. Policy Learning and Credit Assignment 
+
+ReAct interleaves reasoning and acting [66], while Reflexion and hindsight trajectory rewriting reuse experience through verbal reflections and in-context memories [28, 45]. FireAct and AgentTuning fine-tune models on teacher-generated tra-jectories [6, 68], and AgentGym supports interactive training across environments [56]. PPO, RLOO, and GRPO learn from returns with different advantage estimators [2, 42, 44]; Search-R1 and ZeroSearch train search using real and simu-lated retrieval feedback, respectively [31, 48]. For credit assignment, Hindsight Credit Assignment reweights actions by their likelihood of producing an out-come [26], process reward models learn step-level evalua-tors [12, 57], and Agent Lightning assigns the episode return to each model call in its current implementation [39]. GiGPO groups identical anchor states for step-level advantages [18]; ProxMO combines success-aware gradient modulation with semantic-proximity baselines [17]; EMPG modulates step-level advantages by step-wise policy entropy and adds a future-clarity bonus [50]. BEACON, InfoPO, and T2SPO derive signals from milestones, feedback’s counterfactual influence on subsequent actions, and estimated distance to success, respectively [33, 54, 69]. OSCP complements these approaches: it keeps the base reward and advantage compu-tation, adds state-change supervision from the same rollouts, and can therefore be combined with different RL algorithms (Sec. 4.3). 
+
+2.2. Auxiliary Objectives 
+
+World Models can train a policy inside its learned model, and Dreamer learns behaviors from imagined latent roll-outs [22–24]; Dynalang predicts future language and vi-sual representations [34]. In text-based games, Worldformer predicts knowledge-graph differences between consecutive states [3], and GATA learns dynamic belief graphs [1]. RAP, WebDreamer, WMA, and Imagine-then-Plan simu-late future states or differences for inference-time planning, and Imagine-then-Plan also uses imagined lookahead to guide RL-based policy training [5, 20, 25, 35]; WebEvolver, DreamGym, and DynaWeb synthesize transitions or rollouts for training [8, 15, 16]. Like Worldformer, OSCP predicts changes rather than complete states, but it uses them to su-pervise the policy over the whole successful continuation, without a separate world model or inference-time planning. Prediction can also directly supervise the policy. DyMo jointly learns one-step tool-state prediction and tool call-ing [21]; Early Experience uses exploratory next states as offline supervision [70]; RWML rewards accurate next-state simulations [67]. ECHO, PaW, and EnvRL add next-feedback or next-observation prediction to online RL [37, 47, 53]. PaW uses a noise-tolerant loss, and EnvRL adds inverse dynamics. AAWM synthesizes world-modeling targets from transition evidence retrieved according to the agent’s deci-sion needs [4]. Internalizing the Future trains prospective rollout and success prediction through mid-training, super-vised fine-tuning, and RL, and uses this foresight at infer-ence [71]. Compared with one-step observation-prediction objectives, OSCP supervises ordered task-relevant state changes until successful termination without repeatedly re-constructing unchanged content. Other supervision exploits outcomes and temporal struc-ture. Self-imitation learning reproduces past actions whose returns exceeded the value estimate [40], Decision Trans-former uses return-conditioned sequence modeling [7], and SDAR, OPID, and SEED provide on-policy distil-lation conditioned on retrieved or hindsight skills [38, 55, 62]. UNREAL’s pixel-control and reward-prediction tasks [29] and terminal prediction [32] supply auxiliary representation-learning signals. SPR predicts latent states several steps ahead [43], multi-token prediction supervises future tokens [19], ACT and Diffusion Policy predict action chunks [11, 73], and Speculate While You Reason predicts the next tool call [30]. OSCP instead predicts state changes along successful continuations to train the shared policy, and its horizon ablation supports extending this supervision to successful termination (Sec. 4.5). Related visual work spans task-aligned image edits for multimodal reasoning [58], vector-graphic and animation generation [63, 64], multi-view 3D texturing and human-centric neural rendering [9, 10], and fine-grained video-motion understanding [49]. OSCP addresses a complemen-tary setting by using task-relevant state changes as auxiliary supervision for interactive policy learning. 
+
+## 3. Method 
+
+We propose OSCP (Ordered State-Change Prediction), which provides auxiliary supervision for action selection by learning the multi-step state evolution that leads to task success. Instead of reconstructing raw next observations, 3OSCP builds task-relevant ordered state-change sequences from successful trajectories. At multiple interaction steps, the policy learns to predict the changes from that step until successful termination, conditioned on the observed history. As illustrated in Fig. 2, we add this prediction to policy learning as an auxiliary objective: 
+
+L(θ) = LRL (θ) + λLOSCP (θ). (1) The policy loss improves action selection using task returns, the auxiliary loss trains the same parameters to predict the subsequent state changes from the observed history, and λ
+
+sets the weight of the auxiliary loss. 
+
+3.1. Preliminaries 
+
+Sequential decision-making. We consider the sequential interaction between an agent and an environment under a task g. At step t, the policy πθ generates a response 
+
+ut ∼ πθ (· | ht) conditioned on the task information and the cumulative history ht = ( g, o 0, u 0, . . . , u t−1, o t),where ot is the environment observation and ut is the policy response, from which the environment adapter ex-tracts the executed action. The environment then returns feedback ot+1 ∼ P (· | ht, u t), and the history becomes 
+
+ht+1 = ( ht, u t, o t+1 ). Each episode yields a trajectory 
+
+τ = ( o0, u 0, o 1, . . . , u T −1, o T ). We denote by st the under-lying environment state at step t; it is not fully revealed by 
+
+ot and is accessible only through the environment interface. We focus on settings where learning relies mainly on task-level rewards. Denoting the return of a trajectory by R(τ ),the objective of policy learning is 
+
+J(θ) = Eg,τ ∼(πθ ,P )[R(τ )] . (2) The return is determined by task success or by a task score provided by the environment. We write Success( τ ) ∈ { 0, 1}
+
+for the environment’s success judgment, which later selects the data for auxiliary supervision. 
+
+Policy optimization. We describe OSCP on top of GRPO [44], which needs no separate value network. For each task, the behavior policy πθold samples a group of G
+
+trajectories G = {τi}Gi=1 , and the group-relative advantage is computed from the returns within the group: ˆ︁ 
+
+Ai = R(τi) − μG
+
+σG + η , (3) where μG and σG are the mean and standard deviation of the returns in G, and η > 0 is a small constant for numerical stability. We define the probability ratio between the current and old policies at the level of interaction responses: 
+
+ρi,t (θ) = πθ (ui,t | hi,t )
+
+πθold (ui,t | hi,t ) . (4) The clipped policy loss of GRPO can then be written as 
+
+Lclip (θ) = −
+
+> G
+
+∑︂ 
+
+> i=1
+> Ti−1
+
+∑︂ 
+
+> t=0
+
+min {ρi,t ˆ︁ Ai, ¯ρi,t ˆ︁ Ai}
+
+GT i
+
+, (5) where ρi,t = ρi,t (θ), ¯ρi,t = clip( ρi,t , 1 − ϵ, 1 + ϵ), Ti is the trajectory length, and ϵ is the clipping threshold. Below, 
+
+LGRPO denotes the full loss including the regularization terms of the base training recipe; in practice, we follow its token-level probability ratios and masking. Under trajectory-level rewards, all responses in a trajec-tory share the same relative advantage ˆ︁ Ai. This signal evalu-ates the trajectory as a whole but does not directly supervise how the environment evolves during interaction. OSCP uses the temporal information in existing trajectories to add a state-change prediction objective to policy training. 
+
+3.2. Constructing Ordered State-Change Targets 
+
+Task-relevant state representation. After each round of online interaction, we construct prediction targets from suc-cessful trajectories. To focus supervision on task-relevant environment information, we map the underlying state st to a set of task-relevant structured facts 
+
+Ft = ϕe(st; ξg ), (6) where e indexes the environment, ξg is the task context available to the label constructor (the task specification in ALFWorld and the native goal objects in ScienceWorld; WebShop uses no task-goal metadata), and ϕe is a predefined projection for environment e.
+
+Ordered state changes. We encode the task-relevant change at step t with a state-change operator δt =∆e(Ft, F t+1 ; rτ , t ), where rτ is the recorded episode, in-cluding interaction messages, captured states, and transition metadata. We organize the remaining continuation of a his-tory ht in a successful trajectory τ of length T into the auxiliary target 
+
+Y τt = Serialize (︁ Events[ δt, . . . , δ T −1])︁ , (7) where Events drops the steps with no recorded change and keeps the remaining changes in the order in which they oc-curred, and Serialize writes them as a JSON list. For a task that asks the agent to put a cool apple on the countertop, the target from the first step lists, in order, picking up, cooling, and placing the apple. The target covers the evolution from step t through the last transition T − 1, so its length varies with the actual continuation. The order is defined across interaction steps; facts listed within one step carry no order. Keeping this order makes the target describe how the task progresses rather than only where it ends: a net difference between Ft and FT would cancel changes that are later re-versed, and an unordered set of changes would lose which change precedes which. Compared with a raw-observation 4Task: put a clean mug in coffee machine            
+
+> (a) GRPO
+> t = 1 t = 2 t = 3 t = 4 t = 5
+> St
+> pickup mug
+> put in R1
+> clean mug
+> put in R2
+> pickup mug go to R3
+> Trajectory group {τi,Ri}
+> Group-relative advantage Ât
+
+LGRPO           
+
+> (b) GRPO + PaW
+> t = 1 t = 2 t = 3 t = 4 t = 5
+> St
+> pickup mug put in R1
+> clean mug put in R2
+> pickup mug go to R3
+> Trajectory group
+> {τ i, R i}
+> Ât
+> LGRPO
+> Next-observation prediction (PaW)
+> ht+
+
+at                        
+
+> ot+1
+> (clean mug)
+> LPaW
+> L = L GRPO + λL PaW
+> Predict the next observation (one step)
+> (c) GRPO + OSCP (Ours)
+> Successful trajectories (for OSCP)
+> t = 1 t = 2 t = 3 t = 4 t = 5
+> St
+> pickup mug put in R1
+> clean mug put in R2
+> pickup mug go to R3
+> Trajectory group
+> {τ i, R i}
+> Ât
+> LGRPO
+> Ordered state-change prediction (OSCP)
+> Task +htInstr. Δs 1Δs 2…
+> Δs 1:location: table →sink
+> Δs 2:location: sink →coffee machine
+> LOSCP
+> L = L GRPO + λL OSCP
+> Predict ordered task-relevant changes
+
+Figure 3. Training Pipelines of GRPO, GRPO + PaW, and GRPO + OSCP. (a) GRPO updates the policy with group-relative advantages computed from trajectory-level rewards. (b) GRPO + PaW adds an auxiliary loss on entropy-selected transitions from all rollouts, predicting the next observation from the interaction history and the current action. (c) GRPO + OSCP adds an auxiliary loss on successful trajectories. At multiple steps, it combines the observed history with a prediction instruction to form a query. The target of the query is the sequence of ordered task-relevant state changes from that step until successful termination, and the policy is trained to generate this target with a teacher-forced cross-entropy loss. All three methods compute the GRPO loss on all on-policy rollouts. In (b) and (c), the auxiliary loss trains the same policy model together with the GRPO loss. 
+
+target, it covers multiple steps without repeatedly reconstruct-ing unchanged or task-irrelevant content (Fig. 1). Section 4.5 compares it with a net-difference target and with the same changes in a fixed non-temporal order. 
+
+Instantiation in the three environments. In all three en-vironments, ϕe and ∆e are deterministic programs over the state interface that the environment already exposes and the recorded interaction, so target construction needs no learned model or per-trajectory annotation. In ALFWorld, ϕe reads the TextWorld [13] facts and keeps the physical predicates (holding, receptacle membership, clean, hot, cool, opened, and toggled on) that involve an instance of the object or re-ceptacle class named in the task specification. In WebShop, 
+
+ϕe reads the session state and records the active product, its selected options, and whether it has been purchased. In Sci-enceWorld, ϕe keeps the physical facts of the entities bound by the native goal objects. ∆e keeps a changed fact only when the observations up to that transition have named its entity unambiguously, and it separately extracts environment-acknowledged focus, reading, temperature-measurement, and open, close, activate, or deactivate events from the exe-cuted action and its feedback, dropping repeated reports of an unchanged state. Environment-side states and rτ are used only to build labels; the auxiliary query contains only the observed history. 
+
+3.3. State-Change Prediction on Successful Trajec-tories 
+
+Prediction samples. We take multiple interaction steps in each successful trajectory as prediction starting points, so that every target describes a continuation that actually ends in task completion. For a starting point t, the cumulative history 
+
+ht is combined with a dedicated prediction instruction Itrace 
+
+into an auxiliary query 
+
+qt = Format( ht, I trace ), (8) where Format combines the observed interaction history with the prediction instruction using the policy model’s chat template. The same policy model is trained to predict 
+
+Y τt from qt with teacher forcing. We construct candidates from successful trajectories with complete, consistent state records and select at most M eligible samples per iteration. 
+
+Auxiliary loss. To balance rollout groups that contain dif-ferent numbers of usable successful trajectories, let mk be the number of successful trajectories contributing samples in the k-th group and k(i) the group of sample i. The weight of sample i is 
+
+wi = m−1
+
+> k(i)1
+> N
+
+∑︁ Nj=1 m−1
+
+> k(j)
+
+, (9) where N is the number of candidate samples. The weight keeps tasks that the policy already solves in most rollouts from dominating the auxiliary batch. With yi,ℓ denoting the 
+
+ℓ-th target token of sample i and pθ the next-token distribu-tion of the shared policy, the loss on an auxiliary batch B
+
+is 
+
+LOSCP (θ) = −EB[︄∑︁ i∈B ,ℓ wici,ℓ log pi,ℓ ∑︁  
+
+> i∈B ,ℓ
+
+ci,ℓ ]︄ , (10) where pi,ℓ = pθ (yi,ℓ | qi, y i,<ℓ ) and ci,ℓ selects the target tokens and the end-of-sequence token. The loss covers only state-change tokens and never action tokens, so OSCP does 5Algorithm 1 OSCP Training Algorithm. Require: Policy θ, group size G, weight λ, budget M                                            
+
+> 1: for each training iteration do
+> 2: θold ←θ
+> 3: Collect Dwith πθold :Grollouts per task
+> 4: Compute advantages and LGRPO (θ)
+> 5: S ← { τ∈ D : Success( τ) = 1 }
+> 6: Build Qcand ={(qt, Y τt)}from S
+> 7: Weight candidates (Eq. (9)) and sample |Q| ≤ M
+> 8: Compute LOSCP (θ); set to 0if Q=∅
+> 9: Update θto minimize LGRPO +λLOSCP
+> 10: end for
+
+not imitate successful actions and affects action selection only through the shared parameters. 
+
+3.4. Training and Inference 
+
+Algorithm 1 summarizes the training procedure, and Fig. 3 contrasts it with GRPO and PaW. In each iteration, we collect rollouts with the current policy, compute the policy loss on all of them following the base RL recipe, build state-change supervision from the successful continuations, and update the shared model to optimize Eq. (1) with λ = 0 .01 by de-fault. If no valid auxiliary sample exists in an iteration, we set LOSCP = 0 . The auxiliary loss shapes action generation through the shared parameters. At inference, the agent gener-ates actions from ht with the normal action prompt, without auxiliary queries, structured states, or future prediction, so OSCP adds no inference overhead. 
+
+## 4. Experiments 
+
+We test whether ordered state-change supervision improves agent performance, whether the gains carry over to other base models and RL algorithms, and how its design choices affect performance. 
+
+4.1. Experimental Setup 
+
+Environments and metrics. Following BEACON [54], we evaluate on ALFWorld [46], where the agent navigates a household and manipulates objects; WebShop [65], where it searches for and buys products that satisfy user constraints; and ScienceWorld [52], where it conducts virtual scientific experiments. All three require sequences of dependent deci-sions but differ in task structure and environment dynamics. For ALFWorld, we report the success rates of six task types and the overall success rate on the 134 tasks of the unseen split. We report scores and success rates on the 500-task evaluation set for WebShop and the 200-task evaluation set for ScienceWorld. WebShop scores are rescaled to 0–100. Results for the main RL comparisons are averaged over in-dependent training runs. 
+
+Baselines and implementation. We use Qwen2.5-7B-Instruct [41] and Qwen3-8B [60] and compare GRPO [44], GRPO + PaW [37], and GRPO + OSCP, with PaW as the auxiliary environment-prediction baseline on the shared pol-icy. For both models, we also report the training-free Direct Prompt, ReAct [66], and Reflexion [45]. Prompting base-lines use their own prompts and decoding settings; Reflexion allows up to three attempts, stops at the first success, and reports the last attempt. The cross-algorithm experiments also use GiGPO [18] and PPO [42]. Unless otherwise spec-ified, OSCP uses the Full horizon, λ = 0 .01 , and at most 
+
+M = 128 auxiliary samples per iteration; queries longer than 8,192 tokens or targets longer than 1,024 tokens are discarded. Models are evaluated at the final checkpoint of a predefined training budget. The appendix provides fur-ther training, implementation, and state-projection details (Secs. A to C). 
+
+4.2. Main Results 
+
+As shown in Tab. 1, with Qwen2.5-7B-Instruct, OSCP raises the overall ALFWorld success rate from 75.1% for GRPO and 78.1% for PaW to 84.6%, including gains of 25.9 and 11.1 points over GRPO on Look and Cool, although GRPO remains better on Pick2. On WebShop, OSCP improves the score and success rate over GRPO by 6.6 and 5.8 points and over PaW by 0.6 and 3.4 points, respectively. On Science-World, it exceeds GRPO by 3.9 and 10.3 points and PaW by 3.5 and 2.6 points in score and success rate, respectively. With Qwen3-8B, OSCP has the best score and success rate on both ScienceWorld (62.1 and 71.8%) and WebShop (87.8 and 79.3%). On ALFWorld, Qwen3-8B reaches overall suc-cess rates of 96.8%, 97.3%, and 97.5% with GRPO, PaW, and OSCP, respectively; because all three methods are close to the ceiling, the gain of OSCP there is smaller than on the other two benchmarks. 
+
+4.3. Generalization across RL Algorithms 
+
+Tab. 2 compares GiGPO and PPO with and without OSCP. OSCP raises GiGPO from 90.3% to 92.5% and PPO from 66.4% to 76.9%, and it outperforms the corresponding PaW variants by 0.7 and 5.3 points, respectively. With GRPO included, OSCP gives the best result under all three algo-rithms. 
+
+4.4. Efficiency 
+
+Sample efficiency. We compare the training success curves of OSCP and GRPO on ScienceWorld with Qwen2.5-7B-Instruct (Fig. 4). Both methods collect 128 rollouts per update. We apply an 11-update trailing moving average to each run, average across runs, and count a training success threshold as reached at the first update where the averaged curve has stayed at or above it for five consecutive updates. At 40%, OSCP reaches it at update 79 and GRPO at update 133, i.e ., 10,112 vs . 17,024 collected rollouts, 40.6% fewer samples for OSCP. The gap holds at 30% (64 vs . 99 updates, 6Table 1. Performance Comparison across Benchmarks. ALFWorld: success rates (%) on 134 unseen tasks. ScienceWorld and WebShop: mean scores and success rates (%). ScienceWorld scores retain their original range of [−100 , 100] . Results are grouped by base model; bold marks the best value in each column within a group. 
+
+Type Method ALFWorld ↑ ScienceWorld ↑ WebShop ↑
+
+Pick Look Clean Heat Cool Pick2 Overall Score Succ. Score Succ. Base: Qwen2.5-7B-Instruct 
+
+Prompting Direct Prompt 29.2 22.2 3.2 8.7 4.8 17.6 13.4 −31 .3 4.0 0.1 0.0 Prompting ReAct 75.0 72.2 58.1 43.5 61.9 0.0 53.7 −9.3 6.0 3.4 0.6 Prompting Reflexion 87.5 61.1 58.1 47.8 52.4 5.9 54.5 −2.9 9.5 0.6 0.6 RL Training GRPO 79.2 63.0 73.1 78.3 81.0 74.5 75.1 40.0 54.0 78.5 68.1 RL Training GRPO + PaW 79.2 81.5 83.9 75.4 77.8 66.7 78.1 40.4 61.7 84.5 70.5 RL Training GRPO + OSCP (Ours) 80.6 88.9 91.4 81.2 92.1 68.6 84 .6 43.9 64.3 85.1 73.9 Base: Qwen3-8B 
+
+Prompting Direct Prompt 8.3 22.2 9.7 4.3 0.0 11.8 9.0 −14 .9 7.0 32.1 9.6 Prompting ReAct 4.2 16.7 0.0 4.3 0.0 5.9 4.5 0.6 1.5 22.0 3.0 Prompting Reflexion 25.0 44.4 41.9 34.8 38.1 23.5 35.1 −1.4 6.0 21.9 10.8 RL Training GRPO 95.8 100.0 94.6 97.1 96.8 98.0 96.8 49.8 61.2 81.9 73.9 RL Training GRPO + PaW 95.8 100.0 98.9 97.1 93.7 98.0 97.3 54.9 64.0 83.1 77.1 RL Training GRPO + OSCP (Ours) 95.8 100.0 98.9 94.2 100.0 96.1 97.5 62.1 71.8 87.8 79.3 Table 2. Comparison across RL Algorithms. ALFWorld success rates (%) with Qwen2.5-7B-Instruct. Bold marks the best result per row. 
+
+RL Algorithm Base + PaW + OSCP 
+
+GRPO 75.1 78.1 84 .6
+
+GiGPO 90.3 91.8 92.5 
+
+PPO 66.4 71.6 76.9 
+
+35.4% fewer) and 50% (97 vs . 156 updates, 37.8% fewer). Over updates 1–150, the mean unsmoothed training success, a normalized area under the curve, is 0.392 for OSCP and 0.245 for GRPO. ScienceWorld OSCP (ours) GRPO     
+
+> Task success rate (train)
+> 0.0 0.3 0.6 0.9 050 100 150
+> Training steps
+> success 0.3 / 0.4 / 0.5
+> 79 133 1.68×
+
+Figure 4. Training Sample Efficiency on ScienceWorld. Training success of OSCP and GRPO, averaged over three seeds. Dark and light curves show smoothed and unsmoothed means, respectively; markers indicate threshold attainment. WebShop Qwen2.5-7B-Instruct | 8 H100 GPUs  
+
+> (a) Training iteration
+> Time (s/step) 14.4% lower
+> 0100 200 GRPO
+> 178.9 OSCP 153.2
+> (b) OSCP auxiliary stages
+> Time (s/call)
+> 02468Batch construction
+> 4.91
+> Auxiliary update
+> 6.04
+> 3 seeds × 160 updates per run. Markers show individual seeds. Iteration time excludes startup and final evaluation.
+
+Figure 5. Training-Time Overhead on WebShop. (a) Mean iteration time. (b) Auxiliary batch-construction and update times. Markers show individual seed means. 
+
+Table 3. Prediction-Target and Trajectory-Source Ablations. 
+
+ALFWorld success rates (%). Traj. is the trajectory source of the auxiliary targets; RL uses all rollouts in every setting. 
+
+Setting Auxiliary Target Traj. Succ. 
+
+GRPO (base) — — 75.1 GRPO + PaW Next observation All 78.1 GRPO + FullStates Full future snapshots Success 74.6 GRPO + Failures Ordered changes All 76.1 GRPO + OSCP Ordered changes Success 84.6 Table 4. State-Change Ordering Ablation. ALFWorld success rates (%). All variants use successful trajectories; only the auxiliary target and its instruction vary. 
+
+Setting Auxiliary Target Succ. 
+
+GRPO (base) — 75.1 GRPO + Net Net change from Ft to FT 76.4 GRPO + Canon Per-step changes, text order 79.1 GRPO + OSCP Per-step changes, temporal order 84.6 Prediction horizon Qwen2.5-7B-Instruct | ALFWorld 
+
+> Success rate (%)
+> 60 70 80 90 H=1
+> 71.4
+> H=3
+> 76.9
+> H=5
+> 79.1 Full 84.6
+> OSCP default
+
+Figure 6. Effect of Prediction Horizon. ALFWorld success rates (%) with Qwen2.5-7B-Instruct. The prediction horizon H is measured in environment steps; Full extends to successful trajectory termination. 
+
+Training cost. On WebShop with Qwen2.5-7B-Instruct and 8 H100 GPUs, auxiliary batch construction and the auxiliary update take 4.91 s and 6.04 s per recorded call on average, about 7% of the mean iteration time of OSCP 7(153.2 s). Even so, the mean OSCP iteration is 14.4% shorter than that of GRPO (178.9 s; Fig. 5). Rollout takes most of each iteration, and episodes that fail by exhausting the step limit are the longest to roll out. After the same number of updates, OSCP solves more training tasks and has fewer such episodes, so its rollout phase is shorter on average, and the saving more than covers the auxiliary cost. 
+
+4.5. Ablation Studies 
+
+All ablations use Qwen2.5-7B-Instruct on ALFWorld. Each variant changes only the auxiliary target with its instruction, or the trajectories the target is built from; the RL branch always uses all rollouts. The sensitivity to the auxiliary weight λ is analyzed in Sec. E. 
+
+Prediction target. We replace the ordered state-change target with FullStates, which predicts the complete snapshot sequence [Ft+1 , . . . , F T ] in the same task-relevant represen-tation and from the same successful trajectories. As shown in Tab. 3, GRPO + FullStates reaches 74.6%, below both GRPO (75.1%) and PaW (78.1%), while OSCP reaches 84.6%. An action changes only a few task-relevant facts, so consecu-tive snapshots largely overlap, much of a FullStates target copies the previous snapshot, and the changed facts make up a small part of the loss. Long continuations also give long snapshot sequences that can exceed the 1,024-token target limit and drop out of the auxiliary batch. OSCP writes only the changed facts and covers the whole continuation within the same budget. 
+
+Ordering of state changes. We build two variants of the OSCP target from the same successful trajectories and train each with GRPO in the same way as OSCP. GRPO + Canon keeps every per-step change record of OSCP, each with its added and removed facts, but sorts the records by their serialized text, so the target contains the same changes and no longer says which change happens first. GRPO + Net replaces the sequence with a single record: the facts that hold in the final state FT but not in the current state Ft,and the facts that hold in Ft but not in FT . A change that is later undone cancels out. If the agent opens a fridge, takes out an apple, and closes the fridge again, Net records only that the apple is no longer in the fridge and that the agent holds it; the opening and closing disappear. As shown in Tab. 4, both variants beat GRPO, Canon by 4.0 points (79.1%) and Net by 1.3 points (76.4%), so information about future state changes helps the policy even without temporal order. Removing the order still costs accuracy: with the same change records, GRPO + Canon trails GRPO + OSCP by 5.5 points. ALFWorld subgoals depend on each other: an object must be held before it is cleaned, heated, or cooled, and transformed before it is placed. The temporal order says which change comes next, which Canon leaves the policy to infer. GRPO + Net loses the order and the intermediate changes and gains the least. 
+
+Prediction horizon. We compare predicting the state changes within the next H ∈ { 1, 3, 5} environment steps with the Full setting, keeping the instruction and sample eli-gibility fixed. H counts environment steps, including steps without a recorded change. As shown in Fig. 6, success rises with the horizon, from 71.4% at H = 1 to 76.9% at H = 3 ,79.1% at H = 5 , and 84.6% under Full. H = 1 is 3.7 points below GRPO. Steps that move the agent between locations change no tracked fact, so a one-step target often says little about how the task proceeds. Longer horizons reach the steps that pick up, transform, and place the object, and only Full always includes the final step that completes the task. The gain does not level off at H = 5 : extending to Full adds another 5.5 points. 
+
+Success filtering. Adding failed trajectories to the auxil-iary supervision, with targets that run to the observed end of each trajectory, (GRPO + Failures in Tab. 3) gives 76.1%, 8.5 points below success-only OSCP and 2.0 points below PaW. Because the RL branch is the same in both variants, the difference comes from the auxiliary targets. Failed continua-tions record repeated actions, wrong objects, and wandering until the step limit. Predicting them trains the shared pa-rameters to anticipate continuations that do not complete the task. In groups with mixed outcomes, GRPO gives these trajectories negative advantages, while the auxiliary loss still trains the shared parameters to predict how they unfold. The variant still stays 1.0 point above GRPO, which suggests that failed continuations carry some useful information, but less than they cost. 
+
+## 5. Conclusion 
+
+We presented OSCP, which supervises RL of foundation model agents by predicting the ordered task-relevant state changes from the observed history until successful termi-nation. OSCP builds its targets from the environment-side structured states and interaction records of successful roll-outs and trains them jointly with the policy through shared parameters, without additional environment interaction or inference-time computation. With GRPO, it improves over GRPO and PaW on ALFWorld, WebShop, and ScienceWorld for both base models. It also improves GiGPO and PPO, and on ScienceWorld it reaches target training success rates with fewer samples. 
+
+Limitations and future work. OSCP relies on an environment-specific projection ϕe that turns the environ-ment’s structured state into task-relevant facts. In our experi-ments, these projections read TextWorld facts (ALFWorld), 8the shopping session (WebShop), and the object tree together with the native goal objects and acknowledged events (Sci-enceWorld). Writing a projection requires knowledge of the environment’s state interface, and the method does not apply directly to environments that expose no structured state. In future work, we will extend OSCP to more agent environ-ments, such as agentic coding and open-ended web browsing, and to more base models. We will also study projections that are learned, or extracted from observations by a language model, so that a hand-written state interface is no longer needed. 
+
+## References 
+
+[1] Ashutosh Adhikari, Xingdi Yuan, Marc-Alexandre Côté, Mikuláš Zelinka, Marc-Antoine Rondeau, Romain Laroche, Pascal Poupart, Jian Tang, Adam Trischler, and Will Hamil-ton. Learning Dynamic Belief Graphs to Generalize on Text-Based Games. In Advances in Neural Information Processing Systems , pages 3045–3057. Curran Associates, Inc., 2020. [2] Arash Ahmadian, Chris Cremer, Matthias Gallé, Marzieh Fadaee, Julia Kreutzer, Olivier Pietquin, Ahmet Üstün, and Sara Hooker. Back to Basics: Revisiting REINFORCE-Style Optimization for Learning from Human Feedback in LLMs. In Proceedings of the 62nd Annual Meeting of the Associa-tion for Computational Linguistics (Volume 1: Long Papers) ,pages 12248–12267, Bangkok, Thailand, 2024. Association for Computational Linguistics. [3] Prithviraj Ammanabrolu and Mark Riedl. Learning Knowl-edge Graph-based World Models of Textual Environments. In 
+
+Advances in Neural Information Processing Systems , pages 3720–3731. Curran Associates, Inc., 2021. [4] Guangfeng Cai, Kaibing Yang, Shuo He, Yu Li, Shengtian Yang, Jiaqi Lv, and Lei Feng. Beyond Next-Observation Prediction: Agent-Authored World Modeling for Sequen-tial Decision Making. In Proceedings of the 2026 Confer-ence on Empirical Methods in Natural Language Processing ,pages 13781–13800, Budapest, Hungary, 2026. Association for Computational Linguistics. [5] Hyungjoo Chae, Namyoung Kim, Kai Ong, Minju Gwak, Gwanwoo Song, Jihoon Kim, Sunghwan Kim, Dongha Lee, and Jinyoung Yeo. Web Agents with World Models: Learning and Leveraging Environment Dynamics in Web Navigation. In International Conference on Learning Representations ,pages 63707–63738, 2025. [6] Baian Chen, Chang Shu, Ehsan Shareghi, Nigel Collier, Karthik Narasimhan, and Shunyu Yao. FireAct: Toward Language Agent Fine-tuning, 2023. arXiv:2310.05915. [7] Lili Chen, Kevin Lu, Aravind Rajeswaran, Kimin Lee, Aditya Grover, Misha Laskin, Pieter Abbeel, Aravind Srinivas, and Igor Mordatch. Decision Transformer: Reinforcement Learn-ing via Sequence Modeling. In Advances in Neural Informa-tion Processing Systems , pages 15084–15097. Curran Asso-ciates, Inc., 2021. [8] Zhaorun Chen, Zhuokai Zhao, Kai Zhang, Bo Liu, Qi Qi, Yifan Wu, Tarun Kalluri, Xuefei Cao, Yuanhao Xiong, Haibo Tong, Huaxiu Yao, Hengduo Li, Jiacheng Zhu, Xian Li, Dawn Song, Bo Li, Jason E Weston, and Dat Huynh. Scaling Agent Learning via Experience Synthesis. In International Confer-ence on Learning Representations , pages 121394–121420, 2026. [9] Wei Cheng, Ruixiang Chen, Wanqi Yin, Siming Fan, Keyu Chen, Honglin He, Huiwen Luo, Zhongang Cai, Jingbo Wang, Yang Gao, Zhengming Yu, Zhengyu Lin, Daxuan Ren, Lei Yang, Ziwei Liu, Chen Change Loy, Chen Qian, Wayne Wu, Dahua Lin, Bo Dai, and Kwan-Yee Lin. DNA-Rendering: A Diverse Neural Actor Repository for High-Fidelity Human-Centric Rendering. In Proceedings of the IEEE/CVF Interna-tional Conference on Computer Vision (ICCV) , 2023. [10] Wei Cheng, Juncheng Mu, Xianfang Zeng, Xin Chen, Anqi Pang, Chi Zhang, Zhibin Wang, Bin Fu, Gang Yu, Ziwei Liu, and Liang Pan. MVPaint: Synchronized Multi-View Diffusion for Painting Anything 3D. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2025. [11] Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin CM Burchfiel, and Shuran Song. Dif-fusion Policy: Visuomotor Policy Learning via Action Dif-fusion. In Proceedings of Robotics: Science and Systems ,Daegu, Republic of Korea, 2023. [12] Sanjiban Choudhury. Process Reward Models for LLM Agents: Practical Framework and Directions, 2025. arXiv:2502.10325. [13] Marc-Alexandre Côté, Ákos Kádár, Xingdi Yuan, Ben Ky-bartas, Tavian Barnes, Emery Fine, James Moore, Matthew Hausknecht, Layla El Asri, Mahmoud Adada, Wendy Tay, and Adam Trischler. TextWorld: A Learning Environment for Text-Based Games. In Computer Games: 7th Workshop, CGW 2018, Held in Conjunction with IJCAI 2018 , pages 41–75. Springer, 2019. [14] Xiang Deng, Yu Gu, Boyuan Zheng, Shijie Chen, Sam Stevens, Boshi Wang, Huan Sun, and Yu Su. Mind2Web: Towards a Generalist Agent for the Web. In Advances in Neural Information Processing Systems , pages 28091–28114. Curran Associates, Inc., 2023. [15] Hang Ding, Peidong Liu, Junqiao Wang, Ziwei Ji, Meng Cao, Rongzhao Zhang, Lynn Ai, Eric Yang, Tianyu Shi, and Lei Yu. DynaWeb: Model-Based Reinforcement Learning of Web Agents. In Proceedings of the 2026 Conference on Empiri-cal Methods in Natural Language Processing , pages 54628– 54642, Budapest, Hungary, 2026. Association for Computa-tional Linguistics. [16] Tianqing Fang, Hongming Zhang, Zhisong Zhang, Kaixin Ma, Wenhao Yu, Haitao Mi, and Dong Yu. WebEvolver: Enhancing Web Agent Self-Improvement with Co-evolving World Model. In Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing , pages 8959–8975, Suzhou, China, 2025. Association for Computa-tional Linguistics. [17] Yangyi Fang, Jiaye Lin, Xiaoliang Fu, Cong Qin, Haolin Shi, and Chang Liu. Proximity-Based Multi-Turn Optimization: Practical Credit Assignment for LLM Agent Training. In 
+
+Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 6: Industry Track) , pages 
+
+9285–307, San Diego, California, USA, 2026. Association for Computational Linguistics. [18] Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-Group Policy Optimization for LLM Agent Training. In 
+
+Advances in Neural Information Processing Systems , pages 46375–46408. Curran Associates, Inc., 2025. [19] Fabian Gloeckle, Badr Youbi Idrissi, Baptiste Roziere, David Lopez-Paz, and Gabriel Synnaeve. Better & Faster Large Language Models via Multi-token Prediction. In Proceedings of the 41st International Conference on Machine Learning ,pages 15706–15734. PMLR, 2024. [20] Yu Gu, Kai Zhang, Yuting Ning, Boyuan Zheng, Boyu Gou, Tianci Xue, Cheng Chang, Sanjari Srivastava, Yanan Xie, Peng Qi, Huan Sun, and Yu Su. Is Your LLM Secretly a World Model of the Internet? Model-Based Planning for Web Agents. Transactions on Machine Learning Research , 2025. [21] Shangmin Guo, Omar Darwiche Domingues, Raphaël Ava-los, Aaron Courville, and Florian Strub. World Modelling Improves Language Model Agents, 2025. arXiv:2506.02918. [22] David Ha and Jürgen Schmidhuber. World Models, 2018. arXiv:1803.10122. [23] Danijar Hafner, Timothy Lillicrap, Jimmy Ba, and Moham-mad Norouzi. Dream to Control: Learning Behaviors by Latent Imagination. In International Conference on Learning Representations , 2020. [24] Danijar Hafner, Timothy Lillicrap, Mohammad Norouzi, and Jimmy Ba. Mastering Atari with Discrete World Models. In 
+
+International Conference on Learning Representations , 2021. [25] Shibo Hao, Yi Gu, Haodi Ma, Joshua Hong, Zhen Wang, Daisy Wang, and Zhiting Hu. Reasoning with Language Model is Planning with World Model. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , pages 8154–8173, Singapore, 2023. Association for Computational Linguistics. [26] Anna Harutyunyan, Will Dabney, Thomas Mesnard, Moham-mad Gheshlaghi Azar, Bilal Piot, Nicolas Heess, Hado van Hasselt, Gregory Wayne, Satinder Singh, Doina Precup, and Remi Munos. Hindsight Credit Assignment. In Advances in Neural Information Processing Systems . Curran Associates, Inc., 2019. [27] Sirui Hong, Mingchen Zhuge, Jonathan Chen, Xiawu Zheng, Yuheng Cheng, Jinlin Wang, Ceyao Zhang, Zili Wang, Steven Yau, Zijuan Lin, Liyang Zhou, Chenyu Ran, Lingfeng Xiao, Chenglin Wu, and Jürgen Schmidhuber. MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework. In International Conference on Learning Representations ,pages 23247–23275, 2024. [28] Michael Y. Hu, Benjamin Van Durme, Jacob Andreas, and Harsh Jhamtani. Sample-Efficient Online Learning in LM Agents via Hindsight Trajectory Rewriting, 2026. arXiv:2510.10304v2. [29] Max Jaderberg, Volodymyr Mnih, Wojciech Marian Czar-necki, Tom Schaul, Joel Z. Leibo, David Silver, and Koray Kavukcuoglu. Reinforcement Learning with Unsupervised Auxiliary Tasks. In International Conference on Learning Representations , 2017. [30] Jiabao Ji, Yujian Liu, Li An, Rohit Jain, Gungor Polatkan, Siyu Zhu, and Shiyu Chang. Speculate While You Reason: Teaching Agents to Predict Their Next Tool Call via Joint Agent–Speculator RL. In Findings of the Association for Computational Linguistics: EMNLP 2026 , pages 9627–9642, Budapest, Hungary, 2026. Association for Computational Linguistics. [31] Bowen Jin, Hansi Zeng, Zhenrui Yue, Jinsung Yoon, Sercan O Arik, Dong Wang, Hamed Zamani, and Jiawei Han. Search-R1: Training LLMs to Reason and Leverage Search Engines with Reinforcement Learning. In Conference on Language Modeling , 2025. [32] Bilal Kartal, Pablo Hernandez-Leal, and Matthew E. Taylor. Terminal Prediction as an Auxiliary Task for Deep Reinforce-ment Learning. In Proceedings of the AAAI Conference on Artificial Intelligence and Interactive Digital Entertainment ,pages 38–44. AAAI Press, 2019. [33] Fanqi Kong, Jiayi Zhang, Mingyi Deng, Chenglin Wu, Yuyu Luo, and Bang Liu. InfoPO: Information-Driven Policy Op-timization for User-Centric Agents. In Proceedings of the 43rd International Conference on Machine Learning , pages 60135–60165. PMLR, 2026. [34] Jessy Lin, Yuqing Du, Olivia Watkins, Danijar Hafner, Pieter Abbeel, Dan Klein, and Anca Dragan. Learning to Model the World With Language. In Proceedings of the 41st Interna-tional Conference on Machine Learning , pages 29992–30017. PMLR, 2024. [35] Youwei Liu, Jian Wang, Hanlin Wang, Beichen Guo, and Wenjie Li. Imagine-then-Plan: Agent Learning from Adap-tive Lookahead with World Models. In Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing , pages 27427–27445, Budapest, Hungary, 2026. Association for Computational Linguistics. [36] Chris Lu, Cong Lu, Robert Tjarko Lange, Jakob Foerster, Jeff Clune, and David Ha. The AI Scientist: Towards Fully Automated Open-Ended Scientific Discovery, 2024. arXiv:2408.06292. [37] Ning Lu, Baijiong Lin, Shengcai Liu, Jiahao Wu, Haoze Lv, Yanbin Wei, Lingting Zhu, Shengju Qian, Xin Wang, Ying-Cong Chen, Qi Wang, and Ke Tang. Policy and World Modeling Co-Training for Language Agents. In Proceedings of the 2026 Conference on Empirical Methods in Natural Lan-guage Processing , pages 42962–42979, Budapest, Hungary, 2026. Association for Computational Linguistics. [38] Zhengxi Lu, Zhiyuan Yao, Zhuowen Han, Zi-Han Wang, Jinyang Wu, Qi Gu, Xunliang Cai, Weiming Lu, Jun Xiao, Yueting Zhuang, and Yongliang Shen. Self-Distilled Agentic Reinforcement Learning, 2026. arXiv:2605.15155. [39] Xufang Luo, Yuge Zhang, Zhiyuan He, Zilong Wang, Siyun Zhao, Dongsheng Li, Luna K. Qiu, and Yuqing Yang. Agent Lightning: Train ANY AI Agents with Reinforcement Learn-ing, 2025. arXiv:2508.03680. [40] Junhyuk Oh, Yijie Guo, Satinder Singh, and Honglak Lee. Self-Imitation Learning. In Proceedings of the 35th Interna-tional Conference on Machine Learning , pages 3878–3887. PMLR, 2018. [41] Qwen, An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan Li, Dayiheng Liu, Fei Huang, Haoran Wei, Huan Lin, Jian Yang, Jianhong Tu, 
+
+10 Jianwei Zhang, Jianxin Yang, Jiaxi Yang, Jingren Zhou, Jun-yang Lin, Kai Dang, Keming Lu, Keqin Bao, Kexin Yang, Le Yu, Mei Li, Mingfeng Xue, Pei Zhang, Qin Zhu, Rui Men, Runji Lin, Tianhao Li, Tianyi Tang, Tingyu Xia, Xingzhang Ren, Xuancheng Ren, Yang Fan, Yang Su, Yichang Zhang, Yu Wan, Yuqiong Liu, Zeyu Cui, Zhenru Zhang, and Zihan Qiu. Qwen2.5 Technical Report, 2025. arXiv:2412.15115v2. [42] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-ford, and Oleg Klimov. Proximal Policy Optimization Algo-rithms, 2017. arXiv:1707.06347. [43] Max Schwarzer, Ankesh Anand, Rishab Goel, R Devon Hjelm, Aaron Courville, and Philip Bachman. Data-Efficient Reinforcement Learning with Self-Predictive Representations. In International Conference on Learning Representations ,2021. [44] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models, 2024. arXiv:2402.03300. [45] Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflexion: language agents with verbal reinforcement learning. In Advances in Neural Information Processing Systems , pages 8634–8652. Curran Associates, Inc., 2023. [46] Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew Hausknecht. ALFWorld: Aligning Text and Embodied Environments for Interactive Learning. In Proceedings of the International Conference on Learning Representations (ICLR) , 2021. [47] Vaishnavi Shrivastava, Ahmed Awadallah, and Dimitris Pa-pailiopoulos. ECHO: Terminal Agents Learn World Models for Free. In Advances in Neural Information Processing Sys-tems , 2026. [48] Hao Sun, Zile Qiao, Jiayan Guo, Xuanbo Fan, Yingyan Hou, Yong Jiang, Pengjun Xie, Yan Zhang, Fei Huang, and Jingren Zhou. ZeroSearch: Incentivize the Search Capability of LLMs without Searching, 2026. arXiv:2505.04588v3. [49] Chongjun Tu, Lin Zhang, Pengtao Chen, Peng Ye, Xianfang Zeng, Wei Cheng, Gang Yu, and Tao Chen. FAVOR-Bench: A Comprehensive Benchmark for Fine-Grained Video Motion Understanding. In Advances in Neural Information Process-ing Systems , 2025. [50] Jiawei Wang, Jiacai Liu, Yuqian Fu, Yingru Li, Xintao Wang, Yuan Lin, Yu Yue, Lin Zhang, Yang Wang, and Ke Wang. Harnessing Uncertainty: Entropy-Modulated Policy Gradi-ents for Long-Horizon LLM Agents. In Proceedings of the 43rd International Conference on Machine Learning , pages 128207–128228. PMLR, 2026. [51] Lei Wang, Chen Ma, Xueyang Feng, Zeyu Zhang, Hao Yang, Jingsen Zhang, Zhiyuan Chen, Jiakai Tang, Xu Chen, Yankai Lin, Wayne Xin Zhao, Zhewei Wei, and Jirong Wen. A survey on large language model based autonomous agents. Frontiers of Computer Science , 18(6):186345, 2024. [52] Ruoyao Wang, Peter Jansen, Marc-Alexandre Côté, and Prithviraj Ammanabrolu. ScienceWorld: Is your Agent Smarter than a 5th Grader? In Proceedings of the 2022 Con-ference on Empirical Methods in Natural Language Process-ing , pages 11279–11298, Abu Dhabi, United Arab Emirates, 2022. Association for Computational Linguistics. [53] Zhitong Wang, Songze Li, Hao Peng, Shuzheng Si, Yi Wang, Maosong Sun, and Juanzi Li. EnvRL: Learn from Environ-ment Dynamics in Agentic Reinforcement Learning, 2026. arXiv:2606.17680. [54] Zixuan Wang, Yuchen Yan, Hongxing Li, Teng Pan, Ding-ming Li, Ruiqing Zhang, Weiming Lu, Jun Xiao, Yueting Zhuang, and Yongliang Shen. Milestone-Guided Policy Learning for Long-Horizon Language Agents. In Proceedings of the 43rd International Conference on Machine Learning ,pages 131595–131609. PMLR, 2026. [55] Jinyang Wu, Shuo Yang, Zhengxi Lu, Fan Zhang, Yuhao Shen, Lang Feng, Haoran Luo, Zheng Lian, Shuai Zhang, Zhengqi Wen, and Jianhua Tao. SEED: Self-Evolving On-Policy Distillation for Agentic Reinforcement Learning, 2026. arXiv:2607.14777. [56] Zhiheng Xi, Yiwen Ding, Wenxiang Chen, Boyang Hong, Honglin Guo, Junzhe Wang, Xin Guo, Dingwen Yang, Chenyang Liao, Wei He, Songyang Gao, Lu Chen, Rui Zheng, Yicheng Zou, Tao Gui, Qi Zhang, Xipeng Qiu, Xuanjing Huang, Zuxuan Wu, and Yu-Gang Jiang. AgentGym: Eval-uating and Training Large Language Model-based Agents across Diverse Environments. In Proceedings of the 63rd Annual Meeting of the Association for Computational Linguis-tics (Volume 1: Long Papers) , pages 27914–27961, Vienna, Austria, 2025. Association for Computational Linguistics. [57] Zhiheng Xi, Chenyang Liao, Guanyu Li, Zhihao Zhang, Wenxiang Chen, Binghai Wang, Senjie Jin, Yuhao Zhou, Jian Guan, Wei Wu, Tao Ji, Tao Gui, Qi Zhang, and Xu-anjing Huang. AgentPRM: Process Reward Models for LLM Agents via Step-Wise Promise and Progress. In Proceedings of the ACM Web Conference 2026 , pages 4184–4195. ACM, 2026. [58] Hengyuan Xu, Wei Cheng, Yumeng Ji, Xuanyang Zhang, Xi-anfang Zeng, Gang Yu, and Xingjun Ma. Aphanta: Diagnos-ing Task-Aligned Image-Edited Intermediates for Multimodal Reasoning, 2026. [59] Yutaro Yamada, Robert Tjarko Lange, Cong Lu, Shengran Hu, Chris Lu, Jakob Foerster, Jeff Clune, and David Ha. The AI Scientist-v2: Workshop-Level Automated Scientific Discovery via Agentic Tree Search, 2025. arXiv:2504.08066. [60] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, Chujie Zheng, Dayiheng Liu, Fan Zhou, Fei Huang, Feng Hu, Hao Ge, Haoran Wei, Huan Lin, Jialong Tang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Yang, Jiaxi Yang, Jing Zhou, Jingren Zhou, Junyang Lin, Kai Dang, Keqin Bao, Kexin Yang, Le Yu, Lianghao Deng, Mei Li, Mingfeng Xue, Mingze Li, Pei Zhang, Peng Wang, Qin Zhu, Rui Men, Ruize Gao, Shixuan Liu, Shuang Luo, Tianhao Li, Tianyi Tang, Wenbiao Yin, Xingzhang Ren, Xinyu Wang, Xinyu Zhang, Xuancheng Ren, Yang Fan, Yang Su, Yichang Zhang, Yinger Zhang, Yu Wan, Yuqiong Liu, Zekun Wang, Zeyu Cui, Zhenru Zhang, Zhipeng Zhou, and Zihan Qiu. Qwen3 Technical Report, 2025. arXiv:2505.09388. 
+
+11 [61] John Yang, Carlos Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao, Karthik Narasimhan, and Ofir Press. SWE-agent: Agent-Computer Interfaces Enable Automated Software En-gineering. In Advances in Neural Information Processing Systems , pages 50528–50652. Curran Associates, Inc., 2024. [62] Shuo Yang, Jinyang Wu, Zhengxi Lu, Yuhao Shen, Fan Zhang, Lang Feng, Shuai Zhang, Haoran Luo, Zheng Lian, Zhengqi Wen, and Jianhua Tao. OPID: On-Policy Skill Distillation for Agentic Reinforcement Learning, 2026. arXiv:2606.26790. [63] Yiying Yang, Wei Cheng, Sijin Chen, Xianfang Zeng, Fukun Yin, Jiaxu Zhang, Liao Wang, Gang Yu, Xingjun Ma, and Yu-Gang Jiang. OmniSVG: A Unified Scalable Vector Graph-ics Generation Model. In Advances in Neural Information Processing Systems , 2025. [64] Yiying Yang, Wei Cheng, Sijin Chen, Honghao Fu, Xianfang Zeng, Yujun Cai, Gang Yu, and Xingjun Ma. OmniLot-tie: Generating Vector Animations via Parameterized Lottie Tokens. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2026. [65] Shunyu Yao, Howard Chen, John Yang, and Karthik Narasimhan. WebShop: Towards Scalable Real-World Web Interaction with Grounded Language Agents. In Advances in Neural Information Processing Systems , pages 20744–20757. Curran Associates, Inc., 2022. [66] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao. ReAct: Synergizing Reasoning and Acting in Language Models. In International Conference on Learning Representations , 2023. [67] Xiao Yu, Baolin Peng, Ruize Xu, Yelong Shen, Pengcheng He, Suman Nath, Nikhil Singh, Jianfeng Gao, and Zhou Yu. Reinforcement World Model Learning for LLM-based Agents. In Advances in Neural Information Processing Systems , 2026. [68] Aohan Zeng, Mingdao Liu, Rui Lu, Bowen Wang, Xiao Liu, Yuxiao Dong, and Jie Tang. AgentTuning: Enabling General-ized Agent Abilities for LLMs. In Findings of the Association for Computational Linguistics: ACL 2024 , pages 3053–3077, Bangkok, Thailand, 2024. Association for Computational Linguistics. [69] Bo-Wen Zhang, Junwei He, Maoqi Liu, Feiran Li, Song-Lin Lv, Wentao Ma, Rongyi Lin, Shuhan Zhong, and Lan-Zhe Guo. T2SPO: Trajectory-to-Step Policy Optimization for Agentic Reinforcement Learning, 2026. arXiv:2610.00388. [70] Kai Zhang, Xiangchao Chen, Bo Liu, Tianci Xue, Zeyi Liao, Zhihan Liu, Xiyao Wang, Yuting Ning, Zhaorun Chen, Xi-aohan Fu, Jian Xie, Yuxuan Sun, Boyu Gou, Qi Qi, Zihang Meng, Jianwei Yang, Ning Zhang, Xian Li, Ashish Shah, Dat Huynh, Hengduo Li, Zi Yang, Xuefei Cao, Lawrence Ke-unho Jang, Shuyan Zhou, Jiacheng Zhu, Huan Sun, Jason E Weston, Yu Su, and Yifan Wu. Agent Learning via Early Experience. In Proceedings of the 43rd International Confer-ence on Machine Learning , pages 154443–154475. PMLR, 2026. [71] Xuan Zhang, Zhijian Zhou, Lingfeng Qiao, Yulei Qin, Ke Li, Xing Sun, Xiaoyu Tan, Chao Qu, and Yuan Qi. Internalizing the Future: A Unified Agentic Training Paradigm for World Model Planning, 2026. arXiv:2606.27483. [72] Yao Zhang, Zijian Ma, Yunpu Ma, Zhen Han, Yu Wu, and Volker Tresp. WebPilot: A Versatile and Autonomous Multi-Agent System for Web Task Execution with Strategic Ex-ploration. Proceedings of the AAAI Conference on Artificial Intelligence , 39(22):23378–23386, 2025. [73] Tony Z. Zhao, Vikash Kumar, Sergey Levine, and Chelsea Finn. Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware. In Proceedings of Robotics: Science and Systems , Daegu, Republic of Korea, 2023. 
+
+12 OSCP: Ordered State-Change Prediction for Reinforcement Learning of Agents 
+
+## Appendix 
+
+Overview. We detail training and sample construction (Sec. A; Secs. 3.3 and 3.4), implementation settings (Sec. B; Sec. 4.1), state-change projections, prompts, and batch statistics (Sec. C; Sec. 3.2), three-run benchmark and ablation results with incomplete-supervision robustness (Sec. D; Secs. 4.2 to 4.5), auxiliary weight λ sensitivity (Sec. E; Sec. 4.5), per-seed ScienceWorld efficiency (Sec. F; Sec. 4.4), evaluation protocols (Sec. G; Sec. 4.1), and quali-tative targets (Sec. H). 
+
+## A. Training Procedure 
+
+OSCP trains one policy with two objectives. The RL objec-tive uses all on-policy rollouts. The auxiliary objective uses successful trajectories to predict subsequent state changes. Only the label builder reads structured environment state; the policy acts on observations at inference. 
+
+Action prompts and auxiliary queries. In ALFWorld and WebShop, the action prompt contains the task, current observation, admissible actions, and at most two preceding steps of interaction history (Fig. S1). The auxiliary query combines the task instruction, the full observed interaction prefix, and the prediction instruction. 
+
+Auxiliary sample construction. Each nonterminal step in a successful trajectory defines a candidate prefix. We discard the entire sample when the query exceeds 8,192 tokens or the target exceeds 1,024 tokens including EOS. We compute the loss weights in Eq. (9) over the eligible pool, then draw up to M = 128 samples uniformly without replacement. The weights apply only to supervised target tokens, including EOS. 
+
+## B. Implementation Details 
+
+Training configuration. GRPO normalizes advantages by the within-group standard deviation and trains the policy without a learned critic. We use a policy clip ratio of 0.2 and a separate KL loss with a low-variance estimator. Rollout and evaluation temperatures are 1.0 and 0.4 on ALFWorld and WebShop. Table S1 gives the settings for Qwen2.5-7B-Instruct; the ScienceWorld column applies to the main GRPO, PaW, and OSCP runs. The environment determines which trajectories qualify for OSCP supervision. Science-World requires task completion with a raw score of 100.                                                 
+
+> Table S1. Training configuration for Qwen2.5-7B-Instruct. ALFWorld WebShop ScienceWorld
+> Groups ×group size 16 ×816 ×816 ×8
+> Rollouts per update 128 128 128 Evaluated checkpoint 155 160 150 Max steps per episode 50 15 20 Max prompt tokens 2048 4096 2048 Actor learning rate 10 −610 −610 −6
+> KL loss coefficient 0.001 0.01 0.001 Entropy coefficient 0.001 0.001 0.001 Hardware 8×H100 8×H100 4×H100 Auxiliary weight λ0.01 0.01 0.01 Auxiliary sample cap M128 128 128 Max query/target tokens 8192/1024 8192/1024 8192/1024
+
+Environment-specific settings. In ALFWorld and Web-Shop, the actor mini-/micro-batch settings are 256/32 and 64/8, respectively, and their OSCP auxiliary micro-batch size is 8. ALFWorld caps responses at 512 tokens and assigns a reward of −0.1 for an invalid action. In ScienceWorld, the actor uses one PPO epoch, a mini-batch of eight task groups, and a micro-batch of one per GPU. Each training rollout retains the full conversation for up to 20 turns. The model may generate up to 512 tokens per turn. The 4,096-token trajectory response budget includes environment feedback and template tokens. 
+
+Baselines. PaW [37] adds same-policy next-observation prediction with the CMAE loss, threshold 0.2, coefficient 1.0, reward-adaptive weighting, and selection ratio 0.75. For the ALFWorld comparison, the official four-GPU, 160-update recipe was adapted to eight GPUs and 155 updates. Re-flexion [45] allows up to three attempts, stops at the first success, and reports the outcome of the last attempt made. Direct Prompt, ReAct [66], and Reflexion are training-free baselines. 
+
+## C. State-Change Targets 
+
+ALFWorld. The symbolic PDDL goal identifies the rel-evant entity classes. At reset, all instances of those classes form the fixed set of goal entities for that episode. The pro-jection keeps facts about holding, receptacle membership, clean, hot, cool, opened, and toggled-on states if the fact involves at least one goal entity. The projection excludes agent location. If no projected fact changes after the query, 13 (a) ALFWorld (b) WebShop                                                                                                                                                                                                    
+
+> Task and observed interaction
+> You are an expert agent operating in the ALFRED Embodied Environment. Your task is to: {task_description} Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding actions you took: {action_history} You are now at step {current_step} and your current observation is: {current_observation} Your admissible actions of the current situation are: [{admissible_actions}]. You are an expert autonomous agent operating in the WebShop e-commerce environment. Your task is to: {task_description}. Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding actions you took: {action_history} You are now at step {current_step} and your current observation is: {current_observation}. Your admissible actions of the current situation are: [{available_actions}].
+> Action request
+> Now it’s your turn to take an action. You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags. Once you’ve finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags. Now it’s your turn to take one action for the current step. You should first reason step-by-step about the current situation, then think carefully which admissible action best advances the shopping goal. This reasoning process MUST be enclosed within <think> </think> tags. Once you’ve finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+
+Figure S1. Action-policy prompts. Read each column from top to bottom. Braced placeholders are filled at each decision step; sans-serif labels are not part of the prompt. 
+
+the empty list [] is valid supervision. 
+
+WebShop. The projection reads the active product and selected options from the session. A purchase adds facts for the purchased product and its options. These session fields supply the full projection; each eligible successful suffix contains a purchase. 
+
+ScienceWorld. Native goals identify the relevant entities. We retain a changed fact only when each entity name is unique among the captured facts and has appeared in a public observation by that step. The target also records acknowl-edged events: focus, reading, temperature measurement, opening, closing, activation, and deactivation. We omit re-peated reports of unchanged states and keep reversals. 
+
+Serialization. For a state transition, additions are Ft+1 \Ft
+
+and removals are Ft \ Ft+1 . The facts in each list are sorted lexicographically; the ordering of transitions is chronolog-ical. In ScienceWorld, the label builder interleaves public event records with the filtered physical changes. It serializes each target as compact JSON followed by EOS. Figure S2 shows the prediction instructions. 
+
+Auxiliary batch statistics. Table S2 shows the per-run ranges for ALFWorld and WebShop. ALFWorld uses the full 128-sample budget at every logged update. Mean target lengths are 103–119 tokens across these runs, and fewer than 3% of the candidates in any run are discarded for length. 
+
+Table S2. Auxiliary batches per update. Ranges cover three Qwen2.5-7B-Instruct runs with 128 rollouts per update. Each run contributes an update average, except for the empty-batch row, which reports counts. 
+
+ALFWorld WebShop 
+
+Successful trajectories 78.5–82.8 66.2–71.8 Candidates built 1015–1245 363–386 Samples used |Q| 128 118–122 Candidates discarded for length 1.2–2.9% 0.1–0.2% Updates with Q = ∅ 0 / 155 1–2 / 160 Mean target tokens 103–110 115–119 Mean query tokens 2.5k–2.7k 2.5k–2.6k 
+
+## D. Additional Results 
+
+Main comparisons. Table S3 reports the three-run results for each benchmark and ALFWorld task type. On unseen ALFWorld games, OSCP has the highest mean success rate with GRPO, GiGPO, and PPO. GiGPO has the smallest gap between OSCP and PaW (Tab. S4). 
+
+FullStates. Both methods observe ht through ot, before action ut. FullStates predicts every task-projected snapshot 
+
+[Ft+1 , . . . , F T ] after ut, including unchanged, repeated, and empty snapshots. OSCP predicts changes from Ft onward. Both use the same token limits, auxiliary coefficient (0.01), and sample cap (128). Their instructions and targets differ, so different prefixes may pass length screening. 14 OSCP instructions ALFWorld / WebShop 
+
+Predict the ordered realized state changes after the observed history through the successful end of this trajectory. Return a JSON list of transitions, each with added and removed facts. Omit transitions with no change. These are observed changes, not necessarily required or optimal changes. 
+
+ALFWorld suffix Facts are grounded physical predicates for task-goal entity classes. 
+
+WebShop suffix Facts describe the active product, selected options, and actual purchase commitment, not physical inventory or delivery. 
+
+ScienceWorld Return an ordered JSON list of the subsequent publicly identifiable subset of physical changes and acknowledged public events after this history, not all physical changes. Exclude hidden or ambiguous entity facts. Use {"kind":"physical_delta","add":[facts], "remove":[facts]} for physical changes and {"kind":"observed_event","event":event_type, "subject":public_name,"response":exact_returned_text} for newly acknowledged public focus, reading, temperature measurement, or enabling events. Measurement events also include "property":"temperature_c" and "value":reported_number. Use public names. Omit unchanged last-reported measurement, focus, or enabling states and already read identical text; retain reversals. Return [] if there is no represented change. 
+
+ALFWorld ablations FullStates Predict the complete task-goal-projected physical fact sets at every strictly future post-action state, in chronological order through the successful end of this trajectory. The observed history already includes the current action and its feedback. Start with the state after the NEXT action, not the current state. Index the initial pre-action state as 0. Return a JSON list with state_index and facts for every future state, including unchanged, repeated and empty fact sets. These are complete states within the task-goal entity projection, NOT all facts in the global world. Do not return fact additions/removals or future actions. 
+
+Net change Predict the net realized state difference between the end of the observed history and the successful end of this trajectory. Return JSON with added and removed facts. Omit changes that are later undone. This is an endpoint difference, not a minimal plan or aset of necessary goal conditions. 
+
+Canonical order Predict the realized state changes after the observed history through the successful end of this trajectory. Return a JSON list of transitions, each with added and removed facts, listed in a fixed canonical order (sorted by their JSON text) rather than the order in which they occurred. Omit transitions with no change. These are observed changes, not necessarily required or optimal changes. 
+
+Failures Use the ALFWorld OSCP instruction with “successful end” replaced by “observed end or cutoff”. Eligible rollouts may contribute regardless of outcome. 
+
+Figure S2. Auxiliary prediction instructions. ALFWorld and WebShop append the indicated environment-specific sentence to the shared instruction. In FullStates, “current action” denotes the last observed action ut−1; “next action” denotes ut.
+
+Failures. Failures takes eligible trajectories of any out-come and predicts changes through the observed end, in-cluding a terminal failure or a collector cutoff. Eligibility requires complete records, continuous states, an unambigu-ous outcome, and a query and target within the token limits. In Eq. (9), mk counts trajectories in group k with at least one eligible candidate. We assign each candidate weight 1/m k,normalize the weights to mean one over all candidates, and uniformly sample up to 128 candidates. Groups containing only failures can contribute; groups with no eligible candi-dates contribute no auxiliary loss. Failures averages 76.12% success across three runs, com-pared with 84.58% for default OSCP (Tab. S5). These set-tings differ in both trajectory eligibility and prediction in-struction. 
+
+Ordering ablation. Net predicts the change between the current and final states. Canon predicts the same transitions as OSCP, sorted by their JSON text. Both variants had higher mean success than GRPO and lower mean success than chronological OSCP (Tab. S6). 
+
+Prediction horizon. The target covers the next H envi-ronment steps or, for the full horizon, all remaining steps through successful termination. All horizons use the same instruction and sample eligibility rules. Mean success at checkpoint 155 increased from 71.39% for H = 1 to 84.58% for the full horizon (Tab. S7). 
+
+D.1. Robustness to Incomplete State-Change Super-vision 
+
+Setup. During training, we independently retain each add 
+
+or remove fact in an auxiliary target with probability 0.5.We drop transitions with no retained facts and preserve the order of the rest. A deterministic hash of the auxiliary seed, episode, prefix step, transition step, fact type, and fact selects which facts to keep without drawing from the global train-ing random number streams. Policy inputs, environment, 15 Table S3. Task performance across three environments. Entries give the mean ± sample standard deviation over three training runs. ALFWorld columns report success rates (%) for 134 unseen games, by task and overall. ScienceWorld (200 tasks) and WebShop (500 goals) report average score and success rate (%). Bold marks the best value in each column within a base-model group. 
+
+Method ALFWorld ↑ ScienceWorld ↑ WebShop ↑
+
+Pick Look Clean Heat Cool Pick2 Overall Score Succ. Score Succ. Base: Qwen2.5-7B-Instruct 
+
+GRPO 79.2 ±4.2 63.0 ±26.3 73.1 ±3.7 78.3 ±8.7 81.0 ±12.6 74.5 ±3.4 75.1 ±3.1 40.0 ±3.0 54.0 ±6.6 78.5 ±2.5 68.1 ±2.9 
+
+GRPO + PaW 79.2 ±4.2 81.5 ±11.6 83.9 ±3.2 75.4 ±16.5 77.8 ±9.9 66.7 ±26.5 78.1 ±6.3 40.4 ±5.5 61.7 ±5.9 84.5 ±2.3 70.5 ±2.9 
+
+GRPO + OSCP 80.6 ±6.4 88.9 ±11.1 91.4 ±3.7 81.2 ±17.6 92.1 ±5.5 68.6 ±18.9 84.6 ±4.4 43.9 ±8.1 64.3 ±6.0 85.1 ±2.3 73.9 ±3.8 
+
+Base: Qwen3-8B 
+
+GRPO 95.8 ±0.0 100.0 ±0.0 94.6 ±4.9 97.1 ±2.5 96.8 ±2.7 98.0 ±3.4 96.8 ±1.7 49.8 ±4.8 61.2 ±7.2 81.9 ±6.3 73.9 ±6.1 
+
+GRPO + PaW 95.8 ±0.0 100.0 ±0.0 98.9 ±1.9 97.1 ±5.0 93.7 ±7.3 98.0 ±3.4 97.3 ±1.6 54.9 ±4.3 64.0 ±4.4 83.1 ±1.0 77.1 ±1.3 
+
+GRPO + OSCP 95.8 ±0.0 100.0 ±0.0 98.9 ±1.9 94.2 ±6.6 100.0 ±0.0 96.1 ±3.4 97.5 ±1.6 62.1 ±3.3 71.8 ±2.5 87.8 ±2.1 79.3 ±1.7 ScienceWorld Qwen2.5-7B-Instruct 
+
+Task success rate (train) GRPO OSCP (ours) 
+
+(a) Seed 1701 
+
+0.0 0.3 0.6 0.9 0 50 100 150 Training steps 
+
+(b) Seed 2903 
+
+0.0 0.3 0.6 0.9 0 50 100 150 Training steps 
+
+(c) Seed 4709 
+
+0.0 0.3 0.6 0.9 0 50 100 150 Training steps 
+
+Figure S3. Per-seed training success on ScienceWorld. Each panel follows Qwen2.5-7B-Instruct for 150 updates with one seed. Dashed and solid lines show the training-rollout success rates of GRPO and GRPO + OSCP, respectively. Each point averages the current update and up to ten preceding updates. 
+
+Table S4. Success by RL algorithm. Qwen2.5-7B-Instruct on unseen ALFWorld games. Entries give mean success (%) ± sample standard deviation over three runs. 
+
+RL Algorithm Base + PaW + OSCP 
+
+GRPO 75 .1 ± 3.1 78 .1 ± 6.3 84 .6 ± 4.4
+
+GiGPO 90 .3 ± 2.0 91 .8 ± 0.7 92 .5 ± 0.0
+
+PPO 66 .4 ± 1.5 71 .6 ± 1.5 76 .9 ± 0.7
+
+rewards, auxiliary eligibility and gating rules, and GRPO settings ( λ = 0 .01 , 155 updates) remain fixed. We evaluate without corruption. 
+
+Results. With random deletion, OSCP achieved 81.34% mean success on unseen ALFWorld games (Tab. S8), 6.22 percentage points above GRPO and 3.23 points below OSCP with uncorrupted targets. 
+
+## E. Auxiliary Loss Weight 
+
+Among the six auxiliary weights tested on ALFWorld, the de-fault λ = 0 .01 gave the highest mean success rate (84.58%), 
+
+Table S5. Prediction-target and trajectory-source ablations. 
+
+Success on 134 unseen ALFWorld games at checkpoint 155 (Qwen2.5-7B-Instruct; mean ± sample standard deviation over three training runs). Traj. identifies the rollouts eligible for auxil-iary targets. GRPO uses all rollouts in every setting. 
+
+Setting Traj. Success (%) 
+
+GRPO (base) — 75 .12 ± 3.11 
+
+GRPO + PaW All 78 .11 ± 6.35 
+
+GRPO + FullStates Success 74 .63 ± 2.24 
+
+GRPO + Failures Any outcome 76 .12 ± 15 .42 
+
+GRPO + OSCP Success 84 .58 ± 4.37 
+
+followed by λ = 0 .02 (79.35%; Fig. S4 and Tab. S9). 
+
+## F. ScienceWorld Sample Efficiency 
+
+For each method, we average the three smoothed training curves in Fig. S3. We confirm a threshold at the fifth consec-utive update for which the mean meets or exceeds it. Each update collects 128 rollouts. OSCP reaches 40% training success at update 79 and 16 Table S6. State-change ordering on unseen ALFWorld games. 
+
+Qwen2.5-7B-Instruct with GRPO on 134 unseen games. Entries report success rate (%) as mean ± sample standard deviation over three training runs, evaluated at checkpoint 155. 
+
+Setting Success (%) 
+
+GRPO (base) 75 .12 ± 3.11 
+
+GRPO + Net 76 .37 ± 3.02 
+
+GRPO + Canon 79 .10 ± 3.95 
+
+GRPO + OSCP 84 .58 ± 4.37 
+
+Table S7. Effect of prediction horizon. Qwen2.5-7B-Instruct with GRPO + OSCP on 134 unseen ALFWorld games. Entries report success rate (%) as mean ± sample standard deviation over three training runs. 
+
+Horizon Success (%) 
+
+H = 1 71 .39 ± 14 .59 
+
+H = 3 76 .87 ± 4.54 
+
+H = 5 79 .10 ± 6.51 
+
+Full (default) 84 .58 ± 4.37 
+
+GRPO at update 133. OSCP therefore uses 40.6% fewer rollouts to reach this threshold (Tab. S10). Across the first 150 updates, the unsmoothed training success rates average 0.392 for OSCP and 0.245 for GRPO. We evaluate both methods at checkpoint 150. We use subsequent GRPO up-dates only to locate the 50% training threshold, which the mean curve confirms at update 156. 
+
+## G. Evaluation Protocol 
+
+ALFWorld is evaluated on 134 unseen games, WebShop on 500 goals, and ScienceWorld on a fixed set of 200 entries. We evaluate the Qwen2.5-7B-Instruct GRPO comparisons at updates 155, 160, and 150, respectively. 
+
+Ablation evaluation. We evaluate each ALFWorld abla-tion at checkpoint 155 using three runs per setting. Full-States uses groups of eight rollouts, auxiliary micro-batches of eight samples, and a 50-step episode limit. 
+
+Table S8. Random deletion of auxiliary target facts. Qwen2.5-7B-Instruct on 134 unseen ALFWorld games. Entries report success rate as mean ± sample standard deviation over three training runs. “Facts kept” is the expected fraction of add /remove facts retained in each auxiliary target. ∆ is the gain in mean success over GRPO (percentage points). Differences are computed from unrounded means. GRPO and uncorrupted OSCP are the reference results from Tab. S5. 
+
+Variant Facts kept Success (%) ∆
+
+GRPO — 75 .12 ± 3.11 —OSCP 100% 84 .58 ± 4.37 +9 .45 
+
+OSCP, random deletion 50% 81 .34 ± 2.69 +6 .22 Auxiliary loss weight Qwen2.57BInstruct | ALFWorld  
+
+> Success rate (%)
+> 60 70 80 90
+> GRPO (75.1)
+> 72.6
+> 0.001
+> 71.6
+> 0.003
+> 76.4
+> 0.005
+> 84.6
+> 0.01
+> OSCP default
+> 79.4
+> 0.02
+> 76.6
+> 0.03
+> λ(log scale)
+
+Figure S4. Effect of Auxiliary Loss Weight. ALFWorld success rates (%) with Qwen2.5-7B-Instruct and GRPO + OSCP across three training runs. 
+
+Table S9. Sensitivity to the Auxiliary Loss Weight. ALFWorld success on 134 unseen tasks with Qwen2.5-7B-Instruct and GRPO + OSCP. Entries report success rate (%) as mean ± sample standard deviation across three training runs. 
+
+λ Success (%) 
+
+0.001 72 .64 ± 6.52 
+
+0.003 71 .64 ± 2.99 
+
+0.005 76 .37 ± 9.71 
+
+0.01 (default) 84 .58 ± 4.37 
+
+0.02 79 .35 ± 1.88 
+
+0.03 76 .62 ± 4.80 
+
+Table S10. Training-success thresholds on ScienceWorld. En-tries give the confirmation update and cumulative rollout count (in parentheses). Reduction is relative to GRPO. 
+
+Threshold GRPO OSCP Reduction 
+
+30% 99 (12,672) 64 (8,192) 35.4% 40% 133 (17,024) 79 (10,112) 40.6% 50% 156 (19,968) 97 (12,416) 37.8% 
+
+17 H. Qualitative Examples of OSCP Targets 
+
+Each example pairs a task and its observed prefix with the complete supervision target for the remaining trajectory. The labels come from training previews (ALFWorld), scripted validation (WebShop), and environment replay (Science-World). We paraphrase the task and prefix and add line breaks to the JSON. 
+
+ALFWorld Case 1 
+
+Reversible book placement 
+
+To inspect a book under a desk lamp, the agent places it on the desk, then picks it up again. The endpoint difference is 
+
+{"add": [], "remove": []} , but OSCP retains both transitions. 
+
+[{"add": [["inreceptacle", "object", "book 1", "receptacle", "desk 1"]], "remove": [["holds", "agent", "agent1", "object", "book 1"]]}, {"add": [["holds", "agent", "agent1", "object", "book 1"]], "remove": [["inreceptacle", "object", "book 1", "receptacle", "desk 1"]]} ]
+
+ALFWorld Case 2 
+
+A valid empty target 
+
+The agent finishes inspecting an alarm clock under a desk lamp. No projected fact changes during the suffix, so the complete target is [] , although the agent takes actions. 
+
+WebShop Case 3 
+
+Leaving and revisiting a product 
+
+The task is to find a blue bag under $40. From the search results, the agent opens a product, returns to the results, and opens the same product again before selecting blue and purchasing it. 
+
+[{"add": [["active_product", "B09JJ5W1N4"]], "remove": []}, {"add": [], "remove": [["active_product", "B09JJ5W1N4"]]}, {"add": [["active_product", "B09JJ5W1N4"]], "remove": []}, {"add": [["selected_option", "B09JJ5W1N4", "color", "blue"]], "remove": []}, {"add": [["purchased", "B09JJ5W1N4"], ["purchased_option", "B09JJ5W1N4", "color", "blue"]], "remove": []} ]
+
+ScienceWorld Case 4 
+
+Physical changes and public events 
+
+The task is to focus on a non-living object and put it in the red box in the kitchen. The prefix ends when the environment confirms focus on the picture. The suffix records the picture’s physical changes and the door-opening response. Two location changes for an ambiguously named orange are excluded. 
+
+[{"add": [["inContainer", "entity", "picture", "container", "inventory"], ["inInventory", "entity", "picture", "true"]], "kind": "physical_delta", "remove": [["inContainer", "entity", "picture", "container", "hallway"]]}, {"event": "opened", "kind": "observed_event", "response": "The door is now open.", "subject": "door to kitchen"}, {"add": [["inLocation", "entity", "picture", "location", "kitchen"]], "kind": "physical_delta", "remove": [["inLocation", "entity", "picture", "location", "hallway"]]}, {"add": [["inContainer", "entity", "picture", "container", "red box"]], "kind": "physical_delta", "remove": [["inContainer", "entity", "picture", "container", "inventory"], ["inInventory", "entity", "picture", "true"]]} ]
+
+18
