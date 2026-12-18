@@ -51,14 +51,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-17</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 32 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>18</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-17 00:12:49 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-18 00:08:11 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日完成21篇多智能体方向论文筛选，精读8篇、速读13篇，重点覆盖LLM协作与自适应跟踪。最值得看的是两篇9.0分精读：量子—经典混合多智能体强化学习用于自适应多源跟踪，以及LLM多智能体系统从“漂移”中学习协调。普通读者可先读这两篇精读，再按兴趣浏览速读中的递归集体智能与多智能体干扰修复方向。</p>
+<p>今日精选32篇（精读14、速读18），重点集中在搜索智能体的自我改进机制，以及多智能体协作中的漂移与协调问题。最值得关注《Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement》（9.0/10）和《Learning Coordination from Drift in LLM-Based Multi-Agent Systems》（9.0/10）；此外，关于递归集体智能和用帕累托前沿通信拓扑减少错误、保留真实性的两篇速读文章（均为8.0/10），也是很好的补充。普通读者可以先精读这两篇高分论文，再选读上述两篇速读文章，重点体会“不依赖权重、靠外部框架和拓扑设计”提升智能体能力的思路。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">8 篇</strong>
+    <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Communication-Aware Hybrid Quantum--Classical Multi-Agent RL for Self-Adaptive Multi-Source Tracking">Communication-Aware Hybrid Quantum--Classical Multi-Agent RL for Self-Adaptive Multi-Source Tracking</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Coordination from Drift in LLM-Based Multi-Agent Systems">Learning Coordination from Drift in LLM-Based Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?">RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement">Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Coordination from Drift in LLM-Based Multi-Agent Systems">Learning Coordination from Drift in LLM-Based Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?">RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>4</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">13 篇</strong>
+    <strong class="dpr-home-dashboard-count">18 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Preserving Task Principles in Recursive Self-Play">Preserving Task Principles in Recursive Self-Play</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups">Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups</span></li><li><span class="dpr-home-dashboard-paper-title" title="Jamming in Multi-agent Systems: A Necessary and Sufficient Condition and Minimum Repair">Jamming in Multi-agent Systems: A Necessary and Sufficient Condition and Minimum Repair</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups">Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups</span></li><li><span class="dpr-home-dashboard-paper-title" title="On the science of autonomous research and discovery I">On the science of autonomous research and discovery I</span></li><li><span class="dpr-home-dashboard-paper-title" title="Retaining Truth while Correcting Errors: Pareto-Frontier Communication Topologies for LLM-Based Multi-Agent Systems">Retaining Truth while Correcting Errors: Pareto-Frontier Communication Topologies for LLM-Based Multi-Agent Systems</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>7</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span></div>
 </section>
 </div>
 

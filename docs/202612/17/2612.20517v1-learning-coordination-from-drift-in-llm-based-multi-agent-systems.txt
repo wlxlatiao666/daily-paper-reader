@@ -1,0 +1,1538 @@
+Title: Learning Coordination from Drift in LLM-Based Multi-Agent Systems
+
+URL Source: https://arxiv.org/pdf/2612.20517v1
+
+Published Time: Wed, 16 Dec 2026 18:25:27 GMT
+
+Number of Pages: 34
+
+Markdown Content:
+# Learning Coordination from Drift in LLM-Based Multi-Agent Systems 
+
+# Sangeun Park ∗, Guhyeon Kang ∗, Minhae Kwon †
+
+Department of Electrical and Computer Engineering, Sungkyunkwan University, Republic of Korea {sangeun.park, guhyeon.kang, minhae.kwon †}@skku.edu 
+
+Abstract 
+
+Large language model (LLM)-based multi-agent systems have shown strong collaborative capabilities through communica-tion, planning, and role specialization. However, improving individual decisions does not necessarily ensure stable team behavior over long-horizon interactions. Under partial ob-servability, locally plausible decisions can become mutually incompatible over time, resulting in conflicting sub-goals, re-dundant work, and progress-free execution loops. We refer to these recurring failures as coordination drift . We propose 
+
+DriCo , which uses coordination drift to learn and revise a shared team-level context. DriCo trains a coordinator to prefer contexts that induce compatible and non-redundant sub-goals. During execution, it selectively updates the con-text and affected agents’ sub-goals when drift emerges. The resulting context guides LLM-based planners and Q-guided actors for hierarchical agent-level execution. We further in-troduce LLM-Overcooked with diverse layouts and recipes for evaluating long-horizon coordination. Experiments show that DriCo improves performance while reducing unresolved conflicts, redundant sub-goals, and execution loops. These results demonstrate the benefit of learning and revising shared coordination context from observable coordination failures. 
+
+Project Page — https://9hyeon1225.github.io/DriCo 
+
+# 1 Introduction 
+
+Recent advances in LLMs have enabled multi-agent systems in which multiple agents collaborate through natural language to solve complex tasks [1; 30; 46]. Natural language provides a flexible interface for exchanging observations, communi-cating intentions, and coordinating decisions [17; 12; 33; 28]. However, improving the reasoning or planning quality of individual agents does not necessarily guarantee that their de-cisions remain mutually compatible throughout long-horizon interactions. This limitation becomes pronounced under partial observ-ability, where each agent observes only part of the evolving task state. Coordination unfolds through interdependent plan-ning and execution steps, such that an earlier decision can af-fect the feasibility of subsequent decisions [35; 39; 34; 37; 44]. 
+
+> ∗
+
+These authors contributed equally. 
+
+> †
+
+Corresponding author. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. 
+
+Figure 1: Illustration of coordination drift: (a) Conflict, (b) Redundancy, (c) Loop, and (d) DriCo (Proposed). As task progress and agent states change, locally reasonable plans may become outdated or inconsistent with the intentions of other agents. These inconsistencies can propagate over time, causing agents to pursue incompatible sub-goals, per-form redundant work, or repeatedly execute recovery actions without making progress [3; 20; 22]. Thus, successful collab-oration at an individual planning step does not necessarily translate into stable coordination over the entire task. We refer to this gradual loss of team-level consistency as 
+
+coordination drift . Coordination drift arises when decisions that are plausible under individual agents’ partial observations become inconsistent with the current team state or with one another [18; 27; 36]. In this work, we characterize coordi-nation drift through three recurring manifestations: conflict between agent sub-goals, unnecessary redundancy in task allocation, and progress-free execution loops. These mani-festations provide observable signals for identifying when team-level alignment has degraded [32; 13]. As illustrated in Figure 1, coordination failures can emerge at different stages of interaction. Conflicting or redundant sub-goals often emerge during planning, whereas execu-tion failures may cause agents to repeatedly revisit inef-arXiv:2612.20517v1 [cs.MA] 13 Dec 2026 fective behaviors. Existing LLM-based multi-agent systems improve collaboration through repeated communication, pre-defined workflows, agent routing, and structured orchestra-tion [4; 5; 7; 21; 44]. Although these approaches improve information exchange and organize agent interactions, observ-able coordination failures are generally treated as outcomes to be corrected rather than as supervision for learning which shared team context should guide future decisions. More-over, individual agents cannot reliably reconstruct team-level intent and progress from local observations alone. This moti-vates a mechanism that aggregates distributed information, constructs shared context, and updates that context as coor-dination conditions evolve [31]. This observation raises the following question: 
+
+How can observable coordination failures be leveraged to improve long-horizon multi-agent coordination? 
+
+We propose DriCo , a drift-aware coordination framework that uses general coordination drift signals for shared-context learning and execution-time intervention. During training, DriCo compares candidate contexts based on the conflict and unnecessary redundancy of their induced joint sub-goals and trains a Coordinator to prefer lower-drift contexts. Dur-ing execution, it selectively intervenes when drift emerges. The resulting shared context guides LLM-based Planners in generating agent-specific sub-goals and Q-guided Actors in executing them, connecting team-level coordination with value-aware hierarchical execution. We further introduce LLM-Overcooked , an LLM-oriented extension of Overcooked-AI [2] with diverse layouts, struc-tured recipes, disjoint training and evaluation recipe sets, and reference trajectories for learning coordination policies. Compared with prior Overcooked-style benchmarks [35], LLM-Overcooked supports systematic evaluation of in-layout coordination generalization to held-out recipe compositions. Experiments show that DriCo improves performance while reducing unresolved conflicts, redundant sub-goals, and exe-cution loops. In summary, our contributions are as follows: (1) We char-acterize long-horizon coordination drift through three general failure conditions—conflict, unnecessary redundancy, and progress-free loops—providing an operational representation of team-level failures under partial observability. (2) We pro-pose DriCo, which learns shared contexts from drift-derived preferences and selectively revises the context and affected agents’ sub-goals. Context-aware Planner and Q-guided Actor further connect team-level coordination with reliable hier-archical execution. (3) We introduce LLM-Overcooked for evaluating coordination across diverse layouts with disjoint training and evaluation recipe sets. 
+
+# 2 Related Work 
+
+Recent LLM-based multi-agent systems support collabo-rative problem solving through natural-language interac-tion [1; 9; 46]. Prior work can be grouped by its primary opti-mization target. Communication- and orchestration-centric approaches structure agent interactions through debate, cen-tralized coordination, and predefined workflows [17; 33; 39]. They primarily improve information routing, communica-tion efficiency, or workflow organization, with coordination emerging from the resulting interaction structure [44; 4; 5; 7]. Planning-centric approaches employ strategic deliberation, task decomposition, and revision [35; 34]. These methods improve plan quality and feasibility, while persistent compat-ibility among successive agent sub-goals remains an indirect outcome [37; 42]. Learning-based approaches optimize task return, value estimates, or preference signals [30; 14; 11; 10]. Although such objectives can induce cooperation, they may not distinguish whether poor long-horizon performance re-sults from conflicting sub-goals, unnecessary redundancy, or progress-free loops. DriCo instead learns shared context from drift-derived preferences, directly optimizing which team-level context should guide subsequent agent decisions. Further discussion is provided in Appendix A. 
+
+# 3 Problem Formulation 
+
+3.1 Cooperative Sequential Decision-Making 
+
+We consider a cooperative multi-agent setting with N
+
+environment-interacting agents that share a common task objective. Environment actions are selected by agent-level policies under partial observability, while an additional non-acting Coordinator aggregates agent-level infor-mation and broadcasts shared context. We formalize this sequential decision-making problem as a decentralized partially observable Markov decision process, defined as 
+
+M = ⟨I , S, {O i}i∈I , {A i}i∈I , T , {Ωi}i∈I , R, γ ⟩, where 
+
+I = {1, . . . , N } denotes the set of agents, st ∈ S de-notes the global state at timestep t, ot,i ∈ Oi denotes the observation of agent i, and at,i ∈ A i denotes its ac-tion. Each agent has its own action space Ai, which is not necessarily shared across agents. The joint observation and joint action are denoted by ot = ( ot, 1, . . . , o t,N ) and 
+
+at = ( at, 1, . . . , a t,N ), respectively, with the joint action space defined as A = A1 × · · · × A N . The state transition function is given by T : S × A → ∆( S), the observation function for agent i is given by Ωi : S → ∆( Oi), R : S × A × S → R
+
+denotes the reward, and γ ∈ [0 , 1) is the discount factor. Notation details are provided in Appendix J. 
+
+3.2 Model Structures 
+
+We consider shared context as the interface between team-level coordination and agent-level decision-making. 
+
+Coordinator constructs this context from distributed agent information, while hierarchical Planner and Actor 
+
+modules translate it into agent-specific sub-goals and envi-ronment actions. 
+
+Team-Level Coordination. We introduce Coordinator 
+
+πθcrd that supports team-level coordination without directly executing actions in the environment. At each planning step ℓ,agents send their local observations and sub-goals to a com-munication buffer C, from which Coordinator constructs a shared context cℓ summarizing the team state and role-specific responsibilities. The shared context cℓ and the fixed agent role ρi are then provided to agent i’s Planner . We model coordination as a sequential decision-making process over planning steps. Figure 2: Overview of DriCo. (a) DriCo Framework: Coordination Drift-Based Multi-Agent Cooperation. Coordinator 
+
+constructs a shared context, evaluates coordination drift, and selectively revises the context and affected agents’ sub-goals. (b) Drift-Derived Policy Optimization. Candidate contexts are ranked by the planning drift of their induced joint sub-goals. (c) Value-Aware Hierarchical Execution. Planner generates coordinated sub-goals and Actor executes low-level actions. 
+
+Hierarchical Decision-Making. Each agent follows a hier-archical policy consisting of a high-level Planner πψi and a low-level Actor πθi . At planning step ℓ, Planner gen-erates an agent-specific sub-goal gℓ,i ∼ πψi (· | ρi, o τℓ,i , cℓ).During the execution segment following planning step ℓ,
+
+Actor executes actions at,i ∼ πθi (· | ot,i , g ℓ,i ). Actor 
+
+is trained with an agent-specific reward ragent  
+
+> t,i
+
+to optimize sub-goal execution max θi J act  
+
+> i
+
+= E[︁∑︁ t γtragent 
+
+> t,i
+
+]︁ .
+
+3.3 Coordination Drift as an Operational Signal 
+
+We introduce coordination drift as an operational signal for detecting team-level failures and comparing the shared contexts that induce agent sub-goals. Such failures commonly appear as conflict, redundancy, and loops. 
+
+Definition 1 (Coordination Drift) . Coordination drift repre-sents observable deviations from mutually compatible sub-goals and progress-making execution during a sequential interaction. Let πθcrd denote Coordinator policy, and let 
+
+{πψi }Ni=1 and {πθi }Ni=1 denote the agent-level Planner and 
+
+Actor policies, respectively. At planning step ℓ, let τℓ denote the environment timestep at which the ℓ-th planning decision is made. Coordination drift is computed from the candidate sub-goals gℓ = ( gℓ, 1, . . . , g ℓ,N ), the shared context cℓ, and the previously executed action history up to τℓ.We define the coordination drift vector as dℓ =(dconf  
+
+> ℓ
+
+, d red  
+
+> ℓ
+
+, d loop  
+
+> ℓ
+
+) with its components given as follows. 
+
+dconf  
+
+> ℓ
+
+=∑︂ 
+
+> i<j
+
+ϕg (gℓ,i , g ℓ,j , cℓ),dred  
+
+> ℓ
+
+=∑︂ 
+
+> i<j
+
+1[κ(gℓ,i ) = κ(gℓ,j )] ϕr (gℓ,i , g ℓ,j , cℓ),dloop  
+
+> ℓ
+
+=
+
+> N
+
+∑︂ 
+
+> i=1
+
+1[Loop( aτℓ−k:τℓ−1,i )] .
+
+The scalar trigger drift used to invoke intervention is 
+
+Dtrig  
+
+> ℓ
+
+= λcdconf  
+
+> ℓ
+
++ λr dred  
+
+> ℓ
+
++ λldloop  
+
+> ℓ
+
+, where λc, λ r , λ l ≥ 0.For within-step revision, we define the planning drift as 
+
+Dplan  
+
+> ℓ
+
+= λcdconf  
+
+> ℓ
+
++ λr dred  
+
+> ℓ
+
+.Here, dconf  
+
+> ℓ
+
+, dred  
+
+> ℓ
+
+, and dloop  
+
+> ℓ
+
+measure incompatible sub-goals, unnecessary duplicate work, and progress-free execu-tion loops, respectively. The function ϕg detects incompatible sub-goal pairs, while κ(·) maps sub-goals to canonical task intents and ϕr excludes duplicates required for joint execution or distinct task instances. Dtrig  
+
+> ℓ
+
+triggers intervention, whereas 
+
+Dplan  
+
+> ℓ
+
+evaluates within-step revisions. These drift functions can be instantiated from domain-relevant constraints and progress signals. Further details are provided in Appendix B. 
+
+# 4 DriCo: Learning Drift-Aware Coordination 
+
+DriCo uses coordination drift in two complementary ways: as preference supervision for learning shared contexts and as a trigger for selective intervention during execution. As illus-trated in Figure 2(a), agents send local information to a com-munication buffer, from which Coordinator constructs a shared context containing team progress and agent-specific responsibilities. Conditioned on the shared context, role, and local observation, each Planner generates an agent-specific Algorithm 1: DriCo : Drift-Aware Intervention 
+
+1: Require: C, π θcrd , {πψi }Ni=1 , {ρi}Ni=1 , T plan , δ, δ plan , K 
+
+2: for τℓ ∈ Tplan do 
+
+3: Collect {oτℓ,i }Ni=1 and update C
+
+4: Form xℓ ← ({oτℓ,i }Ni=1 , {gℓ−1,i }Ni=1 )
+
+5: Sample cℓ ∼ πθcrd (· | xℓ) and gℓ,i ∼ πψi (· |
+
+oτℓ,i , cℓ, ρ i) for all i
+
+6: Compute (Dtrig  
+
+> ℓ
+
+, D plan  
+
+> ℓ
+
+, Mℓ, Iaff  
+
+> ℓ
+
+); set j ← 0
+
+7: if Dtrig  
+
+> ℓ
+
+> δ then 
+
+8: while j < K ∧(︂ j = 0 ∨ Dplan  
+
+> ℓ
+
+> δ plan )︂ do 
+
+9: Regenerate cℓ and {gℓ,i }i∈I aff 
+
+> ℓ
+
+10: Recompute (Dplan  
+
+> ℓ
+
+, Mℓ, Iaff  
+
+> ℓ
+
+)
+
+11: j ← j + 1 
+
+12: end while 
+
+13: end if 
+
+14: Execute the resulting sub-goals {gℓ,i }Ni=1 
+
+15: end for 
+
+sub-goal, which Actor executes through low-level actions. Upon sub-goal termination, DriCo updates the shared context using the latest agent information and proceeds to the next planning step. 
+
+4.1 Drift-Aware Shared-Context Learning and Intervention 
+
+Shared Context Construction. At planning step ℓ, each agent sends its local information, including the current local observation and the previous sub-goal, to the communication buffer C. Coordinator aggregates this information, xℓ =({oτℓ,i }Ni=1 , {gℓ−1,i }Ni=1 ), and transforms it into a structured shared context cℓ ∼ πθcrd (· | xℓ). This context summarizes team-level task progress, each agent’s current state, the team’s intended direction, and role-specific responsibilities. The shared context is then provided to each agent’s Planner to guide the generation of candidate sub-goals. 
+
+Drift-Derived Policy Optimization. We train 
+
+Coordinator to select shared contexts that induce compatible and non-redundant joint sub-goals (Figure 2(b)). A coordination state does not generally admit a unique ground-truth shared context. Multiple contexts may be plausible, but they can induce joint sub-goals with different levels of compatibility. We therefore learn Coordinator 
+
+comparatively by preferring contexts that induce lower coordination drift. Given a set of candidate contexts, we define the coordination score s(cℓ) = −Dplan  
+
+> ℓ
+
+(cℓ), where 
+
+Dplan  
+
+> ℓ
+
+(cℓ) is defined in Definition 1, evaluated using the sub-goals generated under the candidate context cℓ. The loop component remains identical across candidate contexts at the same planning step because it is computed from previously executed actions. We construct a pairwise preference (cwℓ , clℓ)
+
+whenever s(cwℓ ) > s (clℓ), such that the context inducing lower coordination drift is preferred. We then optimize 
+
+Coordinator as follows. 
+
+Lcrd (θcrd ) = −E[︂ log σ(︂ β log πθcrd (cwℓ | xℓ)
+
+πref  
+
+> θcrd
+
+(cwℓ | xℓ)
+
+− β log πθcrd (clℓ | xℓ)
+
+πref  
+
+> θcrd
+
+(clℓ | xℓ))︂]︂ (1) In (1), πref  
+
+> θcrd
+
+denotes the reference Coordinator policy, β
+
+controls the strength of preference optimization, and Dcrd is the coordinator preference dataset. Accordingly, the objective encourages Coordinator to generate shared contexts that lead the agents to produce mutually compatible and non-redundant sub-goals. 
+
+Intervention. During execution, given candidate sub-goals from Planner , Coordinator evaluates the trigger drift 
+
+Dtrig  
+
+> ℓ
+
+defined in Definition 1. If Dtrig  
+
+> ℓ
+
+≤ δ, where δ denotes the intervention threshold, the candidates {gℓ,i }Ni=1 are ac-cepted. Otherwise, Coordinator identifies the affected agents Iaff  
+
+> ℓ
+
+associated with the active drift components. At each revision iteration, Coordinator autoregressively re-generates the shared context cℓ and asks only agents in Iaff  
+
+> ℓ
+
+to regenerate their sub-goals. The revision loop repeats this pro-cess until Dplan  
+
+> ℓ
+
+≤ δplan or the maximum number of revisions 
+
+K is reached. If loop drift is active, it enforces one recovery revision because the loop indicator cannot be re-evaluated as resolved within the current planning step. Additional re-visions are performed only when the regenerated sub-goals still exceed the planning-drift threshold (Algorithm 1). 
+
+4.2 Hierarchical Agent Planning and Execution 
+
+Planner : Context-Aware Planning. Let τℓ denote the environment timestep at which the ℓ-th planning decision is made. At planning step ℓ, given the assigned role ρi, shared context cℓ, and local observation oτℓ,i , Planner generates an agent-specific sub-goal gℓ,i ∼ πψi (· | ρi, cℓ, o τℓ,i ). As illustrated in Figure 2(c), Planner leverages cℓ to produce sub-goals that are consistent with team-level coordination, while respecting the assigned role and local task constraints. The generated sub-goals are provided to Coordinator ,which performs drift-aware validation and may request revi-sion when coordination quality degrades. 
+
+Planner is trained via supervised fine-tuning on agent-specific sub-goals, providing a stable prior for context-aware planning. Given an offline dataset Dplan , where each exam-ple consists of (ρi, cℓ, o τℓ,i , g ℓ,i ), we optimize the following negative log-likelihood objective. 
+
+Lplan (ψi) = −E [log πψi (gℓ,i | ρi, cℓ, o τℓ,i )] (2) In (2), this objective trains Planner to imitate coordinated reference sub-goals in Dplan .
+
+Theorem 2 (Non-Increase of Sub-Goal Perplexity via Shared Context) . Let g⋆ℓ, −i denote the reference sub-goals of agents other than agent i. Then conditioning on the shared context 
+
+cℓ cannot increase the perplexity (PPL) of g⋆ℓ, −i, i.e., 
+
+PPL( g⋆ℓ, −i | oτℓ,i , cℓ) ≤ PPL( g⋆ℓ, −i | oτℓ,i ).
+
+Herein, the conditional perplexity is defined as PPL( g⋆ℓ, −i |
+
+y) = exp (︂ H(g⋆ℓ, −i | y))︂ .This result establishes a non-increase in conditional entropy under the underlying joint distribution when shared context is included as an additional conditioning variable. When 
+
+cℓ contains coordination-relevant information, it can reduce uncertainty about teammates’ intended sub-goals and help 
+
+Planner generate more team-compatible sub-goals. 
+
+Proof. See Appendix B. 
+
+Actor : Q-Guided Preference Optimization. Given the local observation ot,i and the accepted sub-goal gℓ,i , Actor 
+
+executes actions according to at,i ∼ πθi (· | ot,i , g ℓ,i ), adapt-ing to fine-grained environmental dynamics (Figure 2(c)). Here, at,i includes an environment action and a <done> 
+
+signal indicating whether the current sub-goal has been com-pleted or has become infeasible. When the <done> signal is active, or when the maximum horizon is reached, execution of the current sub-goal terminates. To train Actor , we introduce a sub-goal-conditioned Q-guided preference optimization objective. Let ζt,i =(ot,i , g ℓ,i ) denote the actor input, and let Qωi (ζt,i , a t,i ) denote the corresponding action-value function, which estimates the long-term return of executing action at,i under the current observation and assigned sub-goal. For training, multiple can-didate actions are sampled from Actor for the same ζt,i and scored by Qωi . The highest-valued candidate is treated as the preferred action awt,i , while a lower-valued candidate is used as the less-preferred action alt,i . These pairs are collected to construct Dpref act . Actor is then optimized on this preference dataset using the following objective. 
+
+Lact (θi) = −E[︂ log σ(︂ β log πθi (awt,i | ζt,i )
+
+πref  
+
+> θi
+
+(awt,i | ζt,i )
+
+− β log πθi (alt,i | ζt,i )
+
+πref  
+
+> θi
+
+(alt,i | ζt,i ))︂]︂ (3) In (3), this objective encourages Actor to favor actions with higher sub-goal-conditioned value estimates, thereby improv-ing the consistency between high-level planning and low-level execution. Details on critic learning, candidate sampling, and agent-specific rewards are provided in Appendix C. 
+
+4.3 Communication Cost Analysis 
+
+DriCo replaces dense pairwise discussion with sparse coordinator-mediated updates. Let Kdisc , Kup , and Kcoor 
+
+denote the maximum pairwise, agent-to-coordinator, and coordinator-to-agent message sizes, respectively. Over hori-zon T , dense discussion costs Cdisc = O(T N 2Kdisc ),whereas DriCo costs Ccoor = O(HN (Kup + Kcoor )) for 
+
+H coordinator invocations. This comparison shows that DriCo replaces repeated quadratic pairwise exchange with coordinator-mediated communication that is linear in the number of agent-message transmissions per invocation and occurs only at coordinator invocation steps rather than at every primitive timestep. Therefore, its communication ad-vantage depends on the invocation ratio H/T and the relative message sizes, and becomes larger as coordinator updates become less frequent. The detailed derivation and empirical invocation-frequency analysis are provided in Appendix D. 
+
+Figure 3: Example layouts in LLM-Overcooked. 
+
+# 5 Experiments 
+
+We evaluate whether DriCo maintains stable coordination over long horizons in multi-agent interactions. Accordingly, our experiments address three questions: (1) Does DriCo improve long-horizon task performance? (2) Does DriCo re-duce coordination drift? (3) Which components contribute to performance? Additional results are provided in Appendix K. 
+
+5.1 Experimental Setups 
+
+Benchmark. We evaluate DriCo primarily on LLM-Overcooked , a new LLM-oriented benchmark for long-horizon multi-agent coordination. Built on Overcooked-AI [2], it introduces language-conditioned goals, structured recipes, diverse layouts, and disjoint training and evaluation recipe sets (Figure 3). We additionally evaluate DriCo on Ro-CoBench [25] to assess generalization beyond our proposed benchmark. Additional benchmark details and comparisons are provided in Appendix E. 
+
+Dataset and Backbones. We train Coordinator ,
+
+Planner , and Actor on trajectories generated from a unified simulation pipeline, and release the datasets for fair comparison. Our framework uses the instruction-tuned open-source models Qwen-2.5 7B [41] and Llama-3.1 8B [26], trained on an NVIDIA RTX PRO 6000 Blackwell GPU. Details are provided in Appendix F and Appendix G. 
+
+Metrics. We evaluate performance with success rate (SR) and progress completeness (PC) over three random seeds, measuring episode completion and partial recipe progress, respectively. Details are provided in Appendix H. 
+
+5.2 Baselines 
+
+We compare DriCo with representative baselines. All base-lines are evaluated using the same episode horizons and backbone models. Additional details are provided in Ap-pendix I. 
+
+• RoCo [25]: A dialogue-based joint-planning baseline in which agents refine plans using centralized environment feedback and plan validation, providing a comparison with repeated replanning. 
+
+• ProAgent [43]: A teammate-aware planning baseline that infers intentions, maintains memory, and updates beliefs from observed behavior, enabling comparison with team-mate modeling. 
+
+• Collab-Overcooked [35]: A domain-specific in-context coordination baseline using the original agent prompts, enabling comparison with prompt-based coordination. Table 1: Performance across benchmarks. For LLM-Overcooked, each entry reports Success Rate (SR) and Progress Completeness (PC), both in percent, formatted as SR [%] | PC [%]; for RoCoBench, each entry reports only SR [%].                                                                                                                                                                                                                                                                                                           
+
+> Benchmarks Backbones Methods Success Rate (SR) [%] | Progress Completeness (PC) [%] L1 L2 L3 L4 L5 L6 Avg.
+> LLM-Overcooked Qwen-2.5 7B RoCo [25] 20 |43 0|62 0|37 0|31 0|26 0|14 3|36
+> ProAgent [43] 17 |77 17 |45 0|29 0|25 0|17 0|23 6|36
+> Collab-Overcooked [35] 60 |87 0|31 0|19 0|32 0|28 0|18 10 |36
+> CoELA [45] 40 |95 0|47 0|23 0|28 0|13 0|13 7|37
+> DriCo (Proposed) 80 |91 93 |95 40 |61 46 |62 7|36 0|24 44 |62
+> Llama-3.1 8B RoCo [25] 20 |80 0|47 0|50 0|47 0|36 0|24 3|47
+> ProAgent [43] 17 |81 0|51 0|50 0|47 0|23 0|21 3|46
+> Collab-Overcooked [35] 0|91 0|25 0|36 0|34 0|11 0|20 0|36
+> CoELA [45] 0|75 20 |71 0|45 0|36 0|35 0|19 3|47
+> DriCo (Proposed) 73 |82 10 |43 50 |62 70 |77 0|24 0|33 34 |54
+> Benchmarks Backbones Methods Success Rate (SR) [%] Sweep Sort Cabinet Sandwich Rope Pack Avg.
+> RoCoBench  Qwen-2.5 7B RoCo [25] 0000000
+> ProAgent [43] 0000000
+> Collab-Overcooked [35] 0017 0003
+> CoELA [45] 97 70 33 23 70 049
+> DriCo (Proposed) 97 83 33 70 80 061
+> Llama-3.1 8B RoCo [25] 0000000
+> ProAgent [43] 0000000
+> Collab-Overcooked [35] 0000000
+> CoELA [45] 93 57 33 33 53 045
+> DriCo (Proposed) 97 63 33 97 47 357
+
+Figure 4: Qualitative case study on Baked Eggplant task. Box colors indicate coordination-status categories: gray denotes valid execution, green denotes conflict, blue denotes redundancy, and red denotes loop behavior. 
+
+• CoELA [45]: A learned modular embodied agent integrat-ing perception, memory, communication, planning, and execution. We use a fine-tuned model trained on agent-generated trajectories to compare DriCo with learned coop-eration without an explicit team-level drift objective. 
+
+• DriCo (Proposed): DriCo learns a drift-aware coordinator that constructs a shared context and reduces conflicts, redun-dant sub-goals, and looping behaviors over long horizons. 
+
+5.3 Overall Performance Analysis 
+
+On LLM-Overcooked, DriCo achieves the highest average SR and PC across both backbone models in Table 1, with the largest gains on L1–L4. Although complete success remains limited on L5–L6, DriCo generally preserves more interme-diate recipe progress than the baselines. On RoCoBench [25], DriCo further improves the average SR for the strongest baseline, supporting its applicability beyond our proposed benchmark. Additional results for other layouts and detailed analyses are provided in Appendix K. 
+
+5.4 Qualitative Case Studies 
+
+We analyze representative coordination failures and recovery behaviors in the Baked Eggplant task. Figure 4 compares baseline drift patterns with DriCo’s recovery process. DriCo Figure 5: Coordination drift across task levels. Solid bars show detected conflict, redundancy, and loop drift; hatched bars show unresolved drift after Coordinator intervention. Table 2: Ablation results on the Forced Coordination environ-ment across task difficulty levels. Each entry reports Success Rate (SR) [%] | Progress Completeness (PC) [%].                               
+
+> Variant L1 L2 L3 L4 L5 L6
+> w/o Shared Context 70 |75 51 |60 45 |51 20 |42 0|31 0|27
+> w/o Intervention 92 |96 83 |90 60 |90 58 |72 0|24 0|40
+> w/o Optimization 100 |100 92 |96 60 |80 60 |65 0|20 0|30
+> DriCo (Proposed) 100 |100 100 |100 62 |90 82 |86 0|32 0|39
+
+detects the loop state and triggers Coordinator interven-tion. In contrast, RoCo [25] produces conflicting actions, while ProAgent [43] generates redundant ingredient-handling actions. Collab-Overcooked [35] and CoELA [45] fall into repeated wait-and-place behaviors caused by unresolved task dependencies. In DriCo, Coordinator reconstructs the shared context, allowing one agent to retrieve the eggplant from the counter while the other waits for the handoff. This case shows that DriCo provides an explicit recovery mecha-nism that mitigates coordination drift. 
+
+5.5 Coordination Drift Analysis 
+
+To evaluate coordination quality, we measure detected and unresolved coordination drift across task-difficulty levels. Figure 5 decomposes detected drift into conflict dconf  
+
+> ℓ
+
+, re-dundancy dred  
+
+> ℓ
+
+, and loop behavior dloop  
+
+> ℓ
+
+, and reports unre-solved drift after Coordinator intervention. This analysis serves as a diagnostic of whether Coordinator corrects the intended failure modes. Detected drift increases with task difficulty, but unresolved drift remains much lower. This suggests that shared context and intervention resolve many long-horizon coordination failures before they propagate. 
+
+5.6 Ablation Studies 
+
+Coordinator Components. To assess the contribution of 
+
+Coordinator ’s components, we ablate shared context con-struction, intervention, and preference-based model training in the Forced Coordination environment. As shown in Table 2, removing a component degrades performance. The largest drop occurs without shared context, confirming its importance for maintaining team-level alignment. Removing intervention reduces recovery from emerging drift during long-horizon execution, while removing preference-based optimization Table 3: Effect of Q-guided Actor .                  
+
+> Variant L1 L2 L3 L4 L5 L6
+> w/o Q-guided 100 |100 60 |73 40 |85 40 |40 0|28 0|37
+> DriCo (Proposed) 100 |100 100 |100 62 |90 82 |86 0|32 0|39
+
+Figure 6: Effect of drift-aware intervention. Red solid and green dashed lines denote DriCo with and without interven-tion; red dashed vertical lines mark intervention triggers. degrades performance on harder tasks, where coordinated context selection and drift-aware optimization become more critical. Overall, these results show that the components are complementary and jointly enable robust coordination. 
+
+Q-Guided Preference Optimization. We further examine the effect of Q-guided optimization for Actor . Table 3 shows that removing Q-guided optimization degrades average performance, particularly on easy and medium tasks. These results indicate that sub-goal-conditioned value estimates help Actor produce more efficient action sequences for completing the assigned sub-goal. 
+
+5.7 Intervention Effect Analysis 
+
+We further analyze whether intervention helps recover from coordination failures. Figure 6 shows progress completeness over the episode horizon, reporting the mean across three random seeds, with shading indicating one standard deviation. DriCo improves more steadily after intervention-triggered points, whereas the no-intervention variant plateaus earlier, indicating that Coordinator restores progress by updating the shared context in high-drift states. 
+
+# 6 Conclusions 
+
+We propose DriCo , a drift-aware coordination framework that learns shared contexts from drift-derived preferences and selectively intervenes when coordination failures emerge. DriCo combines context-aware planning with Q-guided Ac-tor optimization to translate team-level coordination into agent-level actions. We also introduce LLM-Overcooked for evaluating long-horizon language-based coordination across diverse layouts with disjoint training and evaluation recipe sets. Experiments show that DriCo improves performance while reducing unresolved conflicts, redundant sub-goals, and execution loops. These results demonstrate the value of using coordination drift to learn shared context and guide intervention in long-horizon LLM-based multi-agent systems. Acknowledgments 
+
+This work was partly supported by the Institute of Information & Communications Technology Planning & Evaluation (IITP) grant (No. RS-2026-25519475) and the National Research Foundation of Korea (NRF) grants (RS-2023-00278812, RS-2025-02214082, and RS-2026-25522801), funded by the Korean government (MSIT). The computing resources were partly supported by the Institute of Information & Com-munications Technology Planning & Evaluation (IITP, AI Computing Support Project for R&D) grant funded by the Korean government (MSIT) (RS-2026-25505492). 
+
+# References 
+
+[1] Bo, X.; Zhang, Z.; Dai, Q.; Feng, X.; Wang, L.; Li, R.; Chen, X.; and Wen, J. 2024. Reflective Multi-Agent Collaboration based on Large Language Models. In 
+
+Advances in Neural Information Processing Systems .[2] Carroll, M.; Shah, R.; Ho, M.; Griffiths, T.; Seshia, S.; Abbeel, P.; and Dragan, A. 2019. On the utility of learning about humans for human-AI coordination. In 
+
+Advances in Neural Information Processing Systems .[3] Chen, B.; Li, G.; Lin, X.; Wang, Z.; and Li, J. 2024. BlockAgents: Towards Byzantine-Robust LLM-Based Multi-Agent Coordination via Blockchain. In ACM Turing Award Celebration Conference .[4] Chen, Y.; Arkin, J.; Zhang, Y.; Roy, N.; and Fan, C. 2024. Scalable Multi-Robot Collaboration with Large Language Models: Centralized or Decentralized Sys-tems? In IEEE International Conference on Robotics and Automation .[5] Dang, Y.; Qian, C.; Luo, X.; Fan, J.; Xie, Z.; Shi, R.; Chen, W.; Yang, C.; Che, X.; Tian, Y.; Xiong, X.; Han, L.; Liu, Z.; and Sun, M. 2025. Multi-Agent Collaboration via Evolving Orchestration. In Advances in Neural Information Processing Systems .[6] Feng, P.; He, Y.; Huang, G.; Lin, Y.; Zhang, H.; Zhang, Y.; and Li, H. 2024. AGILE: A Novel Reinforcement Learning Framework of LLM Agents. In Advances in Neural Information Processing Systems .[7] Hong, S.; Zhuge, M.; Chen, J.; Zheng, X.; Cheng, Y.; Wang, J.; Zhang, C.; Wang, Z.; Yau, S.; Lin, Z.; Zhou, L.; Ran, C.; Xiao, L.; Wu, C.; and Schmidhuber, J. 2024. MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework. In International Conference on Learning Representations .[8] Hu, E.; Shen, Y.; Wallis, P.; Allen, Z.; Li, Y.; Wang, S.; Wang, L.; and Chen, W. 2022. LoRA: Low-Rank Adaptation of Large Language Models. In International Conference on Learning Representations .[9] Im, K.; Kim, M.; Eom, C.; and Kwon, M. 2026. Post-Hoc Merging is Not Enough: Many-Shot Model Merging with Loss-Gap Balancing. In International Conference on Machine Learning .[10] Kang, G.; and Kwon, M. 2026. Variance-Averse n-Step Offline Reinforcement Learning for Sparse Long-Horizon Environments. In Conference on Neural Infor-mation Processing Systems .[11] Kang, G.; Lee, J.; and Kwon, M. 2026. Simple Actors and Deep Critics for Scalable Reinforcement Learning. In ACM International Conference on Information and Knowledge Management .[12] Kang, G.; Shin, O.; Shin, Y.; Lee, J.; and Kwon, M. 2026. A Survey on AI Technologies for UAV Swarms: Advancement of AI and the Evolution of Multi-Agent Architecture. Journal of Korean Institute of Communi-cations and Information Sciences , 51(8): 1677–1691. [13] Kou, Q.; Li, M.; Liu, Z.; Qian, L.; Chen, Z.; Wan, L.; Chen, X.; and Lan, X. 2025. Offline Multi-Agent Preference-based Reinforcement Learning with Agent-aware Direct Preference Optimization. In Autonomous Agents and Multiagent Systems .[14] Lee, D.; and Kwon, M. 2024. Episodic future thinking mechanism for multi-agent reinforcement learning. In 
+
+Advances in Neural Information Processing Systems .[15] Lee, D.; and Kwon, M. 2025. Temporal Distance-aware Transition Augmentation for Offline Model-based Reinforcement Learning. In International Conference on Machine Learning .[16] Lee, J.; Eom, C.; Kim, C.; Kim, K.; Lee, H.; Kang, H.; and Kwon, M. 2026. AI Fire Support Officer: Military Decision Support System Based on Reward Adaptive Reinforcement Learning. Journal of Korean Institute of Communications and Information Sciences , 51(1): 209–222. [17] Leong, H.; Li, Y.; Wu, Y.; Ouyang, W.; Zhu, W.; Gao, J.; and Han, W. 2025. AMAS: Adaptively Determining Communication Topology for LLM-based Multi-agent System. In Empirical Methods in Natural Language Processing .[18] Li, C.; Bao, B.; and Gao, Y. 2025. In-Context Fully Decentralized Cooperative Multi-Agent Reinforcement Learning. In Advances in Neural Information Processing Systems .[19] Li, H.; Mahjoub, H.; Chalaki, B.; Tadiparthi, V.; Lee, K.; Moradi-Pari, E.; Lewis, M.; and Sycara, K. 2024. Lan-guage Grounded Multi-agent Reinforcement Learning with Human-interpretable Communication. In Advances in Neural Information Processing Systems .[20] Li, L.; Yuan, L.; Liu, P.; Jiang, T.; and Yu, Y. 2025. LLM-Assisted Semantically Diverse Teammate Generation for Efficient Multi-agent Coordination. In International Conference on Machine Learning .[21] Liu, D.; Kato, S.; Gu, W.; Ren, F.; Yan, J.; and Su, G. 2024. Integrating Suboptimal Human Knowledge with Hierarchical Reinforcement Learning for Large-Scale Multiagent Systems. In Advances in Neural Information Processing Systems .[22] Liu, H.; Chen, L.; Qiao, Y.; Lv, C.; and Li, H. 2024. Reasoning Multi-Agent Behavioral Topology for Inter-active Autonomous Driving. In Advances in Neural Information Processing Systems .[23] Liu, Y.; Xu, C.; Liu, L.; Wang, Y.; Chen, F.; Jia, Q.; Zhao, Y.; Wang, Z.; and Li, X. 2025. DeMAC: Enhancing Multi-Agent Coordination with Dynamic DAG and Manager-Player Feedback. In Findings of Empirical Methods in Natural Language Processing .[24] Ma, H.; Hu, T.; Pu, Z.; Liu, B.; Ai, X.; Liang, Y.; and Chen, M. 2024. Coevolving with the Other You: Fine-Tuning LLM with Sequential Cooperative Multi-Agent Reinforcement Learning. In Advances in Neural Information Processing Systems .[25] Mandi, Z.; Jain, S.; and Song, S. 2024. RoCo: Dialectic Multi-Robot Collaboration with Large Language Mod-els. In IEEE International Conference on Robotics and Automation .[26] Meta AI. 2024. Introducing Meta Llama 3: The most capable openly available LLM to date. https://ai.meta. com/blog/meta-llama-3/. Accessed: 2026-01-04. [27] Nayak, S.; Orozco, A.; Have, M.; Zhang, J.; Thirumalai, V.; Chen, D.; Kapoor, A.; Robinson, E.; Gopalakrishnan, K.; Harrison, J.; Mahajan, A.; Ichtar, B.; and Balakrish-nan, H. 2024. Long-Horizon Planning for Multi-Agent Robots in Partially Observable Environments. In Ad-vances in Neural Information Processing Systems .[28] Park, H.; Im, S.; and Kwon, M. 2026. Selective Cri-tique for Cost-Aware LLM Agents in Long-Horizon Decision Making. In Conference on Neural Information Processing Systems .[29] Park, H.; Joe, M.; Kim, M.; Im, K.; and Kwon, M. 2026. Fed-ADE: Adaptive Learning Rate for Federated Post-adaptation under Distribution Shift. In IEEE/CVF Conference on Computer Vision and Pattern Recogni-tion .[30] Park, S.; and Kwon, M. 2026. Multi 2: Hierarchical Multi-Agent Decision-Making with LLM-Based Agents in Interactive Environments. In International Conference on Machine Learning .[31] Qiu, D.; Xu, D.; and Yue, L. 2025. Reinforcement Learning-Augmented LLM Agents for Collaborative Decision Making and Performance Optimization. In 
+
+International Conference on Frontier Technologies of Information and Computer .[32] Rath, A. 2026. Agent Drift: Quantifying Behavioral Degradation in Multi-Agent LLM Systems Over Ex-tended Interactions. arXiv preprint arXiv:2601.04170 .[33] Shen, X.; Liu, Y.; Dai, Y.; Wang, Y.; Miao, R.; Tan, Y.; Pan, S.; and Wang, X. 2025. Understanding the Information Propagation Effects of Communication Topologies in LLM-based Multi-Agent Systems. In 
+
+Empirical Methods in Natural Language Processing .[34] Smit, A.; Grinsztajn, N.; Duckworth, P.; Barrett, T.; and Pretorius, A. 2024. Should we be going MAD? a look at multi-agent debate strategies for LLMs. In International Conference on Machine Learning .[35] Sun, H.; Zhang, S.; Niu, L.; Ren, L.; Xu, H.; Fu, H.; Zhao, F.; Yuan, C.; and Wang, X. 2025. Collab-Overcooked: Benchmarking and Evaluating Large Language Models as Collaborative Agents. In Empirical Methods in Natural Language Processing .[36] Sun, L.; Jha, D.; Hori, C.; Jain, S.; Corcodel, R.; Zhu, X.; Tomizuka, M.; and Romeres, D. 2024. Interactive Planning Using Large Language Models for Partially Observable Robotic Tasks. In IEEE International Con-ference on Robotics and Automation .[37] Wang, H.; Zhao, S.; Wang, J.; Qiang, Z.; Qin, B.; and Liu, T. 2025. Beyond Frameworks: Unpacking Collaboration Strategies in Multi-Agent Systems. In Association for Computational Linguistics .[38] Wang, Y.; Lucas, G.; Becerik-Gerber, B.; and Ustun, V. 2025. Implicit Behavioral Alignment of Language Agents in High-Stakes Crowd Simulations. In Empirical Methods in Natural Language Processing .[39] Wang, Z.; Wang, Y.; Liu, X.; Ding, L.; Zhang, M.; Liu, J.; and Zhang, M. 2025. AgentDropout: Dynamic Agent Elimination for Token-Efficient and High-Performance LLM-Based Multi-Agent Collaboration. In Association for Computational Linguistics .[40] Wu, Z.; and Ito, T. 2025. The Hidden Strength of Dis-agreement: Unraveling the Consensus-Diversity Trade-off in Adaptive Multi-Agent Systems. In Empirical Methods in Natural Language Processing .[41] Yang, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.; Yu, B.; Li, C.; Liu, D.; Huang, F.; Wei, H.; Lin, H.; Yang, J.; Tu, J.; Zhang, J.; Yang, J.; Yang, J.; Zhou, J.; Lin, J.; Dang, K.; Lu, K.; Bao, K.; Yang, K.; Yu, L.; Li, M.; Xue, M.; Zhang, P.; Zhu, Q.; Men, R.; Lin, R.; Li, T.; Tang, T.; Xia, T.; Ren, X.; Ren, X.; Fan, Y.; Su, Y.; Zhang, Y.; Wan, Y.; Liu, Y.; Cui, Z.; Zhang, Z.; and Qiu, Z. 2025. Qwen2.5 Technical Report. arXiv preprint arXiv:2412.15115 .[42] Yao, J.; Wang, K.; Hsieh, R.; Zhou, H.; Zou, T.; Cheng, Z.; Wang, Z.; and Viswanath, P. 2025. SPIN-Bench: How Well Do LLMs Plan Strategically and Reason Socially? In Conference on Language Modeling .[43] Zhang, C.; Yang, K.; Hu, S.; Wang, Z.; Li, G.; Sun, Y.; Zhang, C.; Zhang, Z.; Liu, A.; Zhu, S.-C.; Chang, X.; Zhang, J.; Yin, F.; Liang, Y.; and Yang, Y. 2024. ProA-gent: Building proactive cooperative agents with large language models. In Association for the Advancement of Artificial Intelligence .[44] Zhang, G.; Yue, Y.; Li, Z.; Yun, S.; Wan, G.; Wang, K.; Cheng, D.; Yu, J.; and Chen, T. 2025. Cut the Crap: An Economical Communication Pipeline for LLM-based Multi-Agent Systems. In International Conference on Learning Representations .[45] Zhang, H.; Du, W.; Shan, J.; Zhou, Q.; Du, Y.; Tenen-baum, J. B.; Shu, T.; and Gan, C. 2024. Building cooperative embodied agents modularly with large lan-guage models. In International Conference on Learning Representations .[46] Zhou, W.; Mesgar, M.; Friedrich, A.; and Adel, H. 2025. Efficient Multi-Agent Collaboration with Tool Use for Online Planning in Complex Table Question Answering. In Findings of the Nations of the Americas Chapter of the Association for Computational Linguistics .[Supplementary Material] 
+
+# Learning Coordination from Drift in LLM-Based Multi-Agent Systems 
+
+Sangeun Park*, Guhyeon Kang*, Minhae Kwon 
+
+# Appendix A: Related Work 
+
+Communication- and Orchestration-Centric Multi-Agent Systems A major line of work improves multi-agent collaboration by structuring how agents exchange information and organize their interactions [3; 20; 22]. LLM-based agents communicate observations, intentions, intermediate reasoning, and role-specific information through natural language [1; 9; 46]. Communication-centric methods further determine which agents should communicate, how information should propagate, and which messages should be retained [17; 33; 39; 44]. These methods primarily improve information routing and communication efficiency, particularly when repeated dialogue becomes costly over long horizons [35; 39; 44]. A related direction organizes collaboration through centralized coordination, predefined role-based workflows, modular agent components, or dynamically evolving orchestration [4; 5; 7; 45; 18; 27; 36]. Their primary targets are typically agent routing, communication topology, message relevance, or workflow organization, with coordination expected to emerge from the resulting interaction structure. DriCo also employs coordinator-mediated information aggregation and learns the content of the shared context by comparing the coordination failures induced by alternative contexts, thereby providing direct supervision for generating mutually compatible and non-redundant sub-goals. 
+
+Planning-Centric Coordination Planning-centric approaches improve collaboration through strategic deliberation, teammate modeling, task decomposition, plan validation, and execution-time revision [35; 34; 37; 46; 29]. Related benchmarks evaluate whether agents can anticipate teammates, reason strategically, and construct effective long-horizon plans [42]. These methods primarily target plan correctness, sub-task feasibility, strategic decision quality, or final task completion. Improved planning can induce effective coordination, but locally plausible plans may still assign incompatible responsibilities, duplicate unnecessary work, or repeatedly revisit ineffective behaviors as task and agent states evolve. Thus, persistent compatibility across successive agent sub-goals generally remains an indirect consequence of planning quality. DriCo complements planning-centric methods by evaluating the joint sub-goals induced by each shared context. Its Planners generate agent-specific sub-goals from local observations, roles, and shared context, while conflict and unnecessary redundancy provide explicit feedback for training Coordinator . The distinction is therefore between improving individual plans and learning which shared context makes the resulting collection of plans mutually compatible. 
+
+Learning and Reinforcement Learning for Multi-Agent Coordination Learning-based agent frameworks and cooperative reinforcement learning optimize agent or team behavior using environment rewards, task success, value estimates, or preference signals [30; 14; 16; 15; 11; 10]. Team-level rewards and centralized training can encourage cooperative behavior because conflicts, inefficient actions, and coordination failures often reduce accumulated task return. Value- or preference-based optimization can also improve individual planning and execution decisions [6; 24; 19; 23; 40]. Despite these advances, task return and coordination quality are not identical learning targets [38]. Low return may result from environmental difficulty, poor low-level execution, planning errors, or team-level misalignment, while conflicts and redundant assignments can emerge before their consequences appear in delayed task rewards. Task-return supervision can therefore be sparse or ambiguous for identifying which shared context should guide agents at a particular planning step. DriCo does not replace task-return or value-based optimization. Its low-level Actor uses sub-goal-conditioned value estimates to improve action execution, while its team-level Coordinator is trained with a separate coordination objective. For the same coordination input, DriCo compares candidate shared contexts according to the conflict and unnecessary redundancy of their induced joint sub-goals. These observable failures provide downstream-grounded preferences over shared contexts rather than ranking complete trajectories solely by accumulated environment return. During execution, the full coordination drift signal additionally incorporates progress-free loops and determines when the shared context and affected agents’ sub-goals should be selectively revised. Appendix B: Additional Theoretical Analysis and Proofs 
+
+B.1 Coordinator-Based Operationalization of Coordination Drift 
+
+Coordination drift captures recurring failures that arise when agent-level decisions no longer support mutually compatible and progress-making team behavior. We characterize coordination drift through three components: conflict, unnecessary redundancy, and progress-free execution loops. These components are not restricted to LLM-Overcooked; they represent general coordination failures that can arise in long-horizon multi-agent interaction. 
+
+Coordinator critique mode. In addition to generating the shared context, Coordinator evaluates candidate joint sub-goals through a critique mode. The critique mode uses the same Coordinator model and parameters πθcrd , but applies a distinct instruction that requests a structured assessment of the current coordination state. At planning step ℓ, let gℓ = ( gℓ, 1, . . . , g ℓ,N ) denote the candidate joint sub-goals, let cℓ denote the current shared context, and let hℓ denote the recent execution history up to environment timestep τℓ. The critique output is written as (︁ 
+
+dconf  
+
+> ℓ
+
+, d red  
+
+> ℓ
+
+, d loop 
+
+> ℓ
+
+)︁ = πcrit 
+
+> θcrd
+
+(︁ gℓ, cℓ, hℓ)︁ , (4) where πcrit  
+
+> θcrd
+
+denotes the critique mode of the same Coordinator policy. During preference construction, Coordinator evaluates the joint sub-goals induced by each candidate shared context. During execution, it applies the same critique procedure to determine whether intervention is required and which agents should regenerate their sub-goals. 
+
+Domain-adaptable drift components. Conflict captures candidate sub-goals that cannot be jointly carried out under the current team state, task dependencies, or resource conditions. Redundancy captures semantically equivalent sub-goals whose simultaneous execution provides no additional task progress. Loop captures repeated execution patterns that do not advance a task milestone over a recent history window. In LLM-Overcooked, Coordinator assesses these conditions from the agents’ proposed sub-goals, the shared summary of object and station states, recipe dependencies, role responsibilities, and recent action histories. In another domain, the same critique structure can be applied to domain-relevant resources, dependencies, and progress conditions without changing the coordination objective or intervention procedure. Table 4: Domain-adaptable interpretation of coordination drift components.           
+
+> Component Domain-independent condition LLM-Overcooked assessment Conflict Candidate sub-goals are not jointly feasible because of incompatible resource use, temporal dependencies, or mutually blocking intentions.
+> Coordinator determines whether the pro-posed object, station, or recipe-dependent op-erations can be jointly executed. Redundancy Multiple agents pursue semantically equivalent sub-goals for which one execution is sufficient to make progress.
+> Coordinator compares normalized action– object–target intentions and determines whether duplicate execution is unnecessary. Loop Recent execution repeatedly follows similar action pat-terns without advancing a task milestone.
+> Coordinator identifies repeated waiting, failed pickup, pick–place, or handoff patterns without recipe progress.
+
+Trigger and planning drift. Following Definition 1, the trigger drift is defined as 
+
+Dtrig  
+
+> ℓ
+
+= λcdconf  
+
+> ℓ
+
++ λr dred  
+
+> ℓ
+
++ λldloop  
+
+> ℓ
+
+, (5) where λc, λ r , λ l ≥ 0 determine the relative contribution of the three components. Intervention is triggered when Dtrig  
+
+> ℓ
+
+> δ .For revision within the current planning step, we use 
+
+Dplan  
+
+> ℓ
+
+= λcdconf  
+
+> ℓ
+
++ λr dred  
+
+> ℓ
+
+. (6) The planning drift excludes loop drift because the loop component depends on actions executed before τℓ and therefore cannot be observed as resolved merely by resampling the current candidate sub-goals. Instead, loop drift triggers at least one recovery revision and is evaluated again after subsequent actions advance the execution history. 
+
+Conflict. Conflict drift measures pairwise incompatibility between candidate sub-goals under the current shared context: 
+
+dconf  
+
+> ℓ
+
+=∑︂ 
+
+> i<j
+
+ϕg(︁ gℓ,i , g ℓ,j , cℓ)︁ . (7) Here, ϕg (gℓ,i , g ℓ,j , cℓ) = 1 when Coordinator ’s critique determines that the two sub-goals cannot be jointly executed under the current coordination state, and it is zero otherwise. Examples include agents proposing incompatible operations on the same object or station, one agent requiring a resource currently held or blocked by another agent, mutually inconsistent handoff directions, or sub-goals that violate the current recipe dependency order. The critique output identifies both the conflicting pair and the agents whose responsibilities should be revised. 
+
+Redundancy. Redundancy drift measures unnecessary duplication among the candidate sub-goals: 
+
+dred  
+
+> ℓ
+
+=∑︂ 
+
+> i<j
+
+1 [κ(gℓ,i ) = κ(gℓ,j )] ϕr(︁ gℓ,i , g ℓ,j , cℓ)︁ . (8) The function κ(·) denotes the canonical task intention assigned by Coordinator during critique. In LLM-Overcooked, the canonical intention summarizes the action, object, source, and target expressed by a natural-language sub-goal. For example, “pick up an eggplant from the counter” and “retrieve the eggplant placed on the counter” may both correspond to the same canonical intention. Matching canonical intentions alone are insufficient to establish unnecessary redundancy. The term ϕr (gℓ,i , g ℓ,j , cℓ) equals one only when Coordinator determines that a single execution is sufficient for the current task progress. Therefore, similar sub-goals are not counted as redundant when they refer to distinct task instances, multiple required ingredients, or an operation that genuinely requires simultaneous participation by multiple agents. When a sub-goal is too ambiguous to assign a reliable canonical intention, Coordinator marks it as unknown . Such a sub-goal is not counted as redundant unless the critique explicitly identifies the same recoverable action–object–target intention in both proposals. This conservative criterion prevents underspecified language from being automatically treated as duplication. 
+
+Loop. Loop drift captures repeated low-level execution that fails to advance the task. For each agent, Coordinator examines a recent history window of length k:
+
+dloop  
+
+> ℓ
+
+=
+
+> N
+
+∑︂ 
+
+> i=1
+
+1[︁ Loop (︁ aτℓ−k:τℓ−1,i )︁]︁ . (9) When fewer than k actions are available, the window is truncated to the executed history. Although the shared context and progress summary are omitted from the notation for brevity, they are also provided to Coordinator when the loop judgment is produced. The predicate Loop( ·) represents the structured loop judgment returned by Coordinator . It equals one when the recent execution contains a repeated action or recurring action pattern without completion of a new task milestone. Representative examples include repeated waiting, repeated failed pickup attempts, and pick–place cycles that leave the relevant task state unchanged. Repeated behavior is not classified as a loop when it corresponds to a valid dependency wait or a pending environment process represented in the shared context. This distinction prevents necessary waiting, such as waiting for another agent’s handoff or for a cooking process to finish, from being treated as coordination failure. 
+
+Active drift types and affected agents. The active drift-type set is defined by 
+
+Mℓ = {m ∈ { conf , red , loop } | dmℓ > 0} . (10) The affected-agent set Iaff  
+
+> ℓ
+
+contains the agents whose sub-goals or responsibilities are identified by Coordinator as contributing to the active failure modes. For conflict, this generally includes the agents involved in an incompatible pair. For redundancy, 
+
+Coordinator determines which duplicated assignment should be revised while retaining a necessary assignment. For loop, it identifies the looping agent and, when appropriate, the teammate whose unresolved dependency is preventing progress. After each revision, Coordinator re-evaluates Dplan  
+
+> ℓ
+
+, Mℓ, and Iaff  
+
+> ℓ
+
+, because the regenerated sub-goals may resolve the original failure or introduce a different incompatibility. The revision process terminates when Dplan  
+
+> ℓ
+
+≤ δplan or when the maximum number of revisions K is reached. If the planning-drift threshold is not satisfied within K revisions, DriCo proceeds with the final revised sub-goals. 
+
+B.2 Proof of Theorem 2 
+
+Let g⋆ℓ, −i denote the reference sub-goals of agents other than agent i at planning step ℓ. By the chain rule of conditional entropy, 
+
+H(g⋆ℓ, −i, cℓ | oτℓ,i ) = H(cℓ | oτℓ,i ) + H(g⋆ℓ, −i | oτℓ,i , cℓ), (11) and equivalently, 
+
+H(g⋆ℓ, −i, cℓ | oτℓ,i ) = H(g⋆ℓ, −i | oτℓ,i ) + H(cℓ | g⋆ℓ, −i, o τℓ,i ). (12) Equating the two expressions gives 
+
+H(g⋆ℓ, −i | oτℓ,i , cℓ) = H(g⋆ℓ, −i | oτℓ,i ) −(︂ H(cℓ | oτℓ,i ) − H(cℓ | g⋆ℓ, −i, o τℓ,i ))︂ . (13) The term in parentheses is the conditional mutual information. 
+
+I(g⋆ℓ, −i; cℓ | oτℓ,i ) = H(cℓ | oτℓ,i ) − H(cℓ | g⋆ℓ, −i, o τℓ,i ) (14) Since conditional mutual information is nonnegative, we have 
+
+H(g⋆ℓ, −i | oτℓ,i , cℓ) = H(g⋆ℓ, −i | oτℓ,i ) − I(g⋆ℓ, −i; cℓ | oτℓ,i ) (15) 
+
+≤ H(g⋆ℓ, −i | oτℓ,i ). (16) Because exp( ·) is monotonically increasing, exponentiating both sides yields 
+
+PPL( g⋆ℓ, −i | oτℓ,i , cℓ) ≤ PPL( g⋆ℓ, −i | oτℓ,i ). (17) Thus, conditioning on the shared context cannot increase the perplexity over teammates’ reference sub-goals. The inequality is strict when I(g⋆ℓ, −i; cℓ | oτℓ,i ) > 0.
+
+Remark. This result should be interpreted as an information-theoretic motivation for using shared context, rather than a framework-specific guarantee. Under partial observability, an agent’s local observation alone may be insufficient to infer the reference sub-goals of its teammates. When the shared context contains coordination-relevant information aggregated from multiple agents, conditioning on cℓ can reduce uncertainty over g⋆ℓ, −i. The amount of reduction is characterized by the conditional mutual information I(g⋆ℓ, −i; cℓ | oτℓ,i ).Appendix C: Model Training Process 
+
+We provide additional details on Coordinator preference construction, actor-side critic learning, agent-specific reward, and 
+
+Actor preference construction. 
+
+Coordinator Preference Construction. For each coordination state xℓ = ( {oτℓ,i }Ni=1 , {gℓ−1,i }Ni=1 ), we construct a candidate shared-context set Bcrd  
+
+> ℓ
+
+= {c(m) 
+
+> ℓ
+
+}Mcrd  
+
+> m=1
+
+. The candidate set contains the reference context from successful trajectories, contexts sampled from Coordinator policy, and controlled counterfactual variants. These variants modify coordination-relevant information, including task-progress summaries, dependency status, and responsibility or resource allocation. They are designed to expose Coordinator to plausible misalignment patterns that may arise during long-horizon interaction, such as stale progress information, ambiguous responsibilities, duplicated assignments, resource contention, or outdated recovery information. Importantly, the source of a candidate context is not used as its preference label. A reference context is not automatically treated as preferred, and a counterfactual variant is not automatically treated as dispreferred. Instead, each candidate is evaluated according to its downstream effect on planning. Specifically, for each candidate context c(m) 
+
+> ℓ
+
+, we condition Planner on c(m)
+
+> ℓ
+
+and generate the corresponding joint sub-goals. We then compute the induced planning drift Dplan  
+
+> ℓ
+
+(c(m) 
+
+> ℓ
+
+) from these sub-goals and define 
+
+s(c(m) 
+
+> ℓ
+
+) = −Dplan  
+
+> ℓ
+
+(c(m) 
+
+> ℓ
+
+).
+
+The loop component is excluded from candidate-context ranking because it is determined by previously executed actions and is therefore identical across candidate contexts at the same planning step. We rank candidate contexts by s(c(m) 
+
+> ℓ
+
+) and construct pairwise preferences (cwℓ , clℓ) such that s(cwℓ ) > s (clℓ). The policy-sampled candidates are generated by the SFT-initialized Coordinator , and all preference pairs are constructed offline before preference optimization. The resulting tuples (xℓ, cwℓ , clℓ) form Dcrd . Thus, Coordinator is optimized to select shared contexts that induce coordinated downstream sub-goals. 
+
+Actor Input and Valid Action Set. At planning step ℓ, Planner produces an accepted sub-goal gℓ,i for agent i. During the execution segment following planning step ℓ, Actor receives the local observation and active sub-goal as input, ζt,i = ( ot,i , g ℓ,i ),where t denotes the environment timestep. At execution time, Actor generates an action: at,i ∼ πθi (· | ζt,i ). We use Avalid  
+
+> t,i
+
+to denote the set of primitive actions that are executable in the environment at timestep t. This set is used to judge whether the generated action is valid, rather than as an explicit action menu given to the model. If the generated action is not in Avalid  
+
+> t,i
+
+, it is treated as an invalid action and penalized by the agent-specific reward. 
+
+Agent-Specific Reward. The agent-specific reward ragent  
+
+> t,i
+
+is designed to train Actor to execute valid actions and emit the termination signal when the assigned sub-goal is completed or detected as infeasible. At each environment timestep, the actor output is categorized as a normal action, a valid termination signal, an invalid termination signal, or an invalid action. We define the reward as follows. 
+
+ragent  
+
+> t,i
+
+=
+
+⎧⎪⎪⎨⎪⎪⎩
+
+0, correct <done> after sub-goal completion or detected infeasibility ,
+
+−10 , incorrect <done> before sub-goal completion ,
+
+−3, invalid action ,
+
+−1, valid primitive action .
+
+This reward encourages the actor to complete the assigned sub-goal with valid actions, avoid invalid commands, and emit 
+
+<done> only after completion or detected infeasibility. A sub-goal is considered infeasible when it is invalid under the action interface, already resolved, delegated to another agent, or no longer executable under the updated observation. 
+
+Critic Learning. Each agent maintains a sub-goal-conditioned action-value function Qωi (ζt,i , a t,i ), which estimates the utility of executing primitive action at,i under the current observation and active sub-goal. Here, Avalid  
+
+> t,i
+
+denotes the finite set of environment-executable actions available to agent i at timestep t. This set is determined by the simulator state, such as the agent’s position, held object, accessible objects, and station states. Although Actor is implemented as an LLM, the critic is defined over this finite symbolic action interface rather than over the unconstrained natural-language generation space. For each transition (ζt,i , a t,i , r agent  
+
+> t,i
+
+, ζ t+1 ,i , d t,i ) ∈ D act , where dt,i indicates whether the current sub-goal terminates, we train the critic with a Bellman regression loss. Using a target critic ¯Qωi , the target value is 
+
+yt,i = ragent  
+
+> t,i
+
++ γ(1 − dt,i ) max 
+
+> a′∈A valid
+> t+1 ,i
+
+¯Qωi (ζt+1 ,i , a ′). (18) The maximization in (18) is tractable because Avalid  
+
+> t+1 ,i
+
+is an enumerable finite set of environment-executable actions. At execution time, the LLM-generated action is parsed into this symbolic interface; outputs that cannot be parsed as valid actions are treated as invalid actions and penalized through ragent  
+
+> t,i
+
+.The critic is optimized by minimizing 
+
+LQ(ωi) = EDact [︂ (Qωi (ζt,i , a t,i ) − yt,i )2]︂ . (19) The target critic is updated by Polyak averaging 
+
+¯ωi ← τQωi + (1 − τQ)¯ ωi, (20) where τQ is the target update coefficient. 
+
+Actor Preference Construction. During training, we sample Mcand candidate outputs from the actor policy for each input 
+
+ζt,i .
+
+Bt,i = {a(1)  
+
+> t,i
+
+, . . . , a (Mcand ) 
+
+> t,i
+
+}, a(m) 
+
+> t,i
+
+∼ πθi (· | ζt,i )
+
+Each candidate is parsed into the environment action interface and checked against Avalid  
+
+> t,i
+
+. Invalid candidates receive the invalid-action penalty. We then use the critic to select the preferred and less-preferred candidates. 
+
+awt,i = arg max 
+
+> a∈B t,i
+
+Qωi (ζt,i , a ), alt,i = arg min 
+
+> a∈B t,i
+
+Qωi (ζt,i , a )
+
+The resulting pair (awt,i , a lt,i ) is used as an action preference for Eq. (3). At execution time, no candidate comparison is performed; 
+
+Actor generates a single action conditioned on ζt,i .Appendix D: Communication Cost Analysis 
+
+D.1 Derivation of Communication Cost Analysis 
+
+We analyze the communication complexity over one episode. Let T denote the episode horizon, N the number of environment-interacting agents, and H the number of Coordinator invocations per episode. Let Kdisc be the maximum pairwise message size, Kup the maximum agent-to-coordinator message size, and Kcoor the maximum coordinator-to-agent shared-context message size. For dense pairwise discussion, we suppose that every pair of agents exchanges messages at each timestep. This induces a complete pairwise communication graph with (︃ 
+
+N
+
+2)︃ = N (N − 1) 2 (21) unordered communicating pairs per timestep. Since each pairwise message has size at most Kdisc , the per-timestep communication cost is 
+
+O(N 2Kdisc ). (22) Over T timesteps, the total communication cost is 
+
+Cdisc = O(T N 2Kdisc ). (23) For coordinator-mediated communication, Coordinator is invoked only during sub-goal planning or Actor -triggered recovery. At each invocation, each agent sends local information to Coordinator , incurring an uplink cost of 
+
+O(N K up ). (24) Then, Coordinator sends the shared context or agent-specific coordination information back to the agents, incurring a downlink cost of 
+
+O(N K coor ). (25) Thus, the per-invocation communication cost is 
+
+O(N (Kup + Kcoor )) . (26) Aggregating over H invocations gives 
+
+Ccoor = O(HN (Kup + Kcoor )) . (27) This analysis does not require Kcoor to be independent of N ; if the shared-context message grows with the number of agents, that dependence is captured through Kcoor . Therefore, DriCo should be interpreted as reducing repeated dense pairwise exchange through sparse coordinator-mediated communication rather than as unconditionally changing the asymptotic dependence on N .In practice, when H ≪ T , DriCo reduces communication relative to discussion-based coordination that performs dense pairwise exchange at every timestep. 
+
+D.2 Analysis of Coordinator Invocation Frequency 
+
+To empirically quantify the invocation factor H in the coordinator-mediated communication cost Ccoor = O(HN (Kup + Kcoor )) 
+
+derived in Section 4.3, we measure the number of Coordinator invocations per episode. Here, H denotes the number of 
+
+Coordinator invocations, while T denotes the episode horizon. Because dense communication incurs communication at every timestep, the ratio H/T indicates how frequently DriCo performs coordinator-mediated communication relative to per-timestep exchange. Table 5: Coordinator invocation frequency in the Forced Coordination using Qwen-2.5 7B.                   
+
+> Metric Easy Medium Hard
+> Coordinator invocations H43 .2±9.647 .9±27 .759 .7±8.7
+> Invocation ratio H/T 0.36 0.40 0.50
+
+Table 5 reports the average Coordinator invocation count across task difficulty levels. Given the episode horizon 
+
+T = 120 , the mean normalized invocation counts H/T are approximately 0.36 , 0.40 , and 0.50 for the easy, medium, and hard tasks, respectively. These ratios indicate that the total number of Coordinator invocations remains below the number of primitive timesteps. The invocation frequency increases with task difficulty because longer dependency chains and more frequent recovery events require additional shared-context updates. Nevertheless, H < T across all difficulty levels, empirically supporting the temporal sparsity underlying the communication cost O(HN (Kup + Kcoor )) compared with the per-timestep dense communication cost O(T N 2Kdisc ). This analysis quantifies the reduction in communication frequency, while the total communication cost additionally depends on the relative message sizes Kup , Kcoor , and Kdisc .Appendix E: Benchmark: LLM-Overcooked 
+
+E.1 Benchmark Overview 
+
+LLM-Overcooked extends Overcooked-AI [2] for training and evaluating LLM-based multi-agent systems in long-horizon collaborative tasks. Unlike the original Overcooked-AI [2] setting, which is primarily designed for low-level policy learning, LLM-Overcooked exposes task goals, recipes, observations, and coordination-relevant information through natural language or structured textual descriptions. LLM-Overcooked uses two environment-interacting agents. The two agents are assigned the roles of Chef and Assistant ; the assigned roles remain fixed throughout an episode. 
+
+Figure 7: Example layouts in LLM-Overcooked. (a) Cramped Room, (b) Forced Coordination, and (c) Counter Circuit. As shown in Figure 7, we design diverse layouts that induce different coordination patterns and failure modes in long-horizon interaction. 
+
+(a) Cramped Room. In this layout, key objects such as ingredients, cooking stations, and delivery locations are densely placed within a limited space. Multiple agents have overlapping access to most objects, meaning that action capabilities are largely shared rather than strictly separated. While this flexibility allows agents to substitute for each other, it also increases the likelihood of redundant work and interference, such as multiple agents attempting to pick up the same ingredient or blocking each other’s paths. This layout primarily evaluates the ability to avoid redundancy and resolve conflicts under high spatial contention. 
+
+(b) Forced Coordination. In contrast, this layout enforces a clear division of labor by spatially separating key resources. For example, ingredient sources, preparation areas, and delivery points are distributed across different regions, requiring agents to perform complementary roles. Individual agents cannot complete tasks independently, and successful execution requires explicit handoffs (e.g., one agent prepares ingredients while another delivers dishes). This setting evaluates inter-agent dependency handling, and the ability to maintain consistent coordination over multi-step workflows. 
+
+(c) Counter Circuit. This layout introduces a central counter that acts as an intermediate buffer for coordination. Agents must place and retrieve items through this shared counter, which mediates indirect interaction between agents. Unlike (a), where agents can directly access most objects, or (b), where roles are spatially separated, the counter enforces structured interaction through a shared bottleneck. This design tests whether agents can use shared intermediate states effectively, manage asynchronous coordination, and avoid deadlocks or inefficient waiting behaviors. Across all layouts, agents operate under partial observability and must coordinate through sequential decision-making. The environments differ in whether action spaces are shared or role-specialized, and in how coordination dependencies are structured (implicit vs. enforced vs. mediated). This diversity enables systematic evaluation of coordination stability, role-conditioned coordination, and failure recovery in long-horizon multi-agent systems. 
+
+E.2 Recipe Design and Task Diversity 
+
+To support systematic evaluation of long-horizon coordination, we construct a diverse set of recipes that vary in complexity, dependency structure, and coordination requirements. Each recipe defines a sequence of sub-tasks, such as ingredient collection, preparation, cooking, and delivery, with different levels of inter-agent dependency. We design recipes to capture varying coordination patterns. Simple recipes require minimal coordination and can be completed by a single agent, while more complex recipes involve multiple ingredients, intermediate preparation steps, and strict ordering constraints. These complex recipes require agents to coordinate temporally extended actions, perform role specialization, and maintain consistent task allocation over multiple steps. In addition, some recipes introduce shared intermediate objects (e.g., partially prepared ingredients or dishes), requiring agents to coordinate through handoffs and shared workspace usage. This enables evaluation of coordination behaviors such as division of labor, dependency handling, and recovery from coordination failures. Table 6: Representative recipes across difficulty levels in LLM-Overcooked. Higher-level recipes require longer dependency chains and more coordinated preparation. 
+
+Difficulty Level Recipe Procedure 
+
+Easy 1 Baked Mushroom Mushroom → Bake → Serve 2 Boiled Onion Slices Onion → Slice → Boil → Serve Medium 3 Baked Tomato Soup Tomato → Slice → Bake → Cook soup → Serve 4 Sliced Broccoli and Mashed Tofu Stew Slice broccoli + Mash tofu → Cook stew → Serve Hard 5 Mashed Sweet Potato and Chickpea Patty 
+
+Slice sweet potato → Boil → Mash; Chickpea + mashed sweet potato → Bake → Serve 6 Cauliflower, Spinach, and Tomato Patty 
+
+Slice cauliflower → Cook → Mash; Slice tomato → Bake with spinach → Serve To illustrate the increasing task complexity, Table 6 shows representative recipes from all six difficulty levels. Lower-level recipes involve a single ingredient and a short preparation sequence, while higher-level recipes introduce additional ingredients, intermediate objects, and longer dependency chains. As the level increases, agents must coordinate across more structured preparation steps, handoffs, and final composition, making the tasks progressively more demanding for long-horizon coordination. Example: Level-6 Recipe. 
+
+TASK NAME: 
+
+Cauliflower Spinach and Tomato Patty 
+
+INGREDIENTS: 
+
+Cauliflower(1) Spinach(1) Tomato(1) 
+
+COOKING STEPS: 
+
+1. Cut the cauliflower into slices. 2. Place the cauliflower slices in a pot and cook for 3 timesteps. 3. Transfer the boiled cauliflower slices to a blender and stir for 3 timesteps. 4. Cut the tomato into slices. 5. Place the spinach, mashed cauliflower, and tomato slices in the oven and bake for 3 timesteps. 6. Transfer the patty to a dish and serve. We additionally provide a representative recipe specification to illustrate how task goals, ingredients, and cooking dependencies are defined in LLM-Overcooked. 
+
+E.3 Training and Evaluation Environments 
+
+To evaluate DriCo in long-horizon coordination, LLM-Overcooked provides separate training and evaluation recipe sets across multiple coordination layouts. In the main protocol, training and evaluation use disjoint recipe sets, thereby evaluating in-layout generalization to unseen recipe compositions. Table 7: Recipe splits for training and evaluation in LLM-Overcooked. 
+
+Split # Recipes Description 
+
+Training 80 Diverse recipes across complexity levels Test 30 Held-out recipes with unseen ingredient combinations As summarized in Table 7, LLM-Overcooked contains 80 training recipes and 30 test recipes. The training recipes span varying complexity levels and ingredient combinations, while the test recipes are not used during training. This split prevents agents from relying on memorized recipe-specific strategies. Instead, agents must learn general coordination behaviors that transfer across ingredient combinations, dependency structures, and task lengths. In the main in-layout protocol, because the layouts are shared across training and evaluation, performance differences more directly reflect whether agents can generalize coordination policies to unseen recipes rather than to unseen map geometries. 
+
+E.4 Benchmark Comparison 
+
+LLM-Overcooked is designed as an LLM-oriented extension of Overcooked-AI [2] for studying long-horizon multi-agent coordination. Table 8 summarizes the main differences between Overcooked-AI [2], Collab-Overcooked [35], and the proposed LLM-Overcooked benchmark. Table 8: Comparison between Overcooked-AI, Collab-Overcooked, and the proposed LLM-Overcooked benchmark. Check marks indicate that the benchmark explicitly supports the corresponding feature. 
+
+Benchmark Feature Overcooked-AI [2] Collab-Overcooked [35] LLM-Overcooked (Proposed) 
+
+Grid-based cooperative cooking ✓ ✓ ✓
+
+Multiple coordination layouts ✓ ✓ ✓
+
+LLM-oriented language interface ✗ ✓ ✓
+
+Structured recipe compositions ✗ ✗ ✓
+
+Disjoint train–test recipe sets ✗ ✗ ✓
+
+Reference trajectory datasets ✗ ✗ ✓
+
+As shown in Table 8, LLM-Overcooked retains the cooperative cooking structure of Overcooked-AI while adapting it to LLM-based multi-agent coordination. Compared with Collab-Overcooked, it adds structured recipes, disjoint train–evaluation configurations, held-out recipe compositions, and reference trajectory datasets, enabling controlled evaluation of long-horizon coordination generalization. Appendix F: Dataset Construction 
+
+We construct module-specific datasets from trajectories collected in LLM-Overcooked. Each trajectory is first parsed into timestep-level records containing the environment state, agent identity, recipe information, current sub-goals, executed actions, and transition outcomes. From these records, we derive training instances for the three modules in our framework: Coordinator ,
+
+Planner , and Actor . The examples below show the resulting dataset formats using a baked_eggplant trajectory, with intermediate timesteps omitted for readability. 
+
+Coordinator Dataset Format 
+
+{"Task": "Baked_eggplant.", "Role Assignment": {"Chef": ["oven0", "pot0", "delivery"], "Assistant": ["blender0", "chopping_board0", "ingredient_dispenser", "dish_dispenser"] }, "Coordinator Samples": [{"t": 0, "Chef space": pot0 oven0 counter "Assistant space": chopping_board0 blender0 dish_dispenser ingredient_dispenser "Subgoal_started_at": scene 0. "Kitchen_text": {"<Chef> holds nothing; <Assistant> holds nothing; <pot0> is empty; <chopping_board0> is empty; <oven0> is empty; <blender0> is empty; 3 counters can be visited by <Chef>. Their states are as follows: counters have nothing.\n" }, "Shared_context": {"The team is preparing an order of baked_eggplant.\n Right now, Chef has not started any subgoal yet, while Assistant has not started any subgoal yet.\n Role assignment: Chef handles oven0, pot0, and delivery; Assistant handles blender0, chopping_board0, ingredient_dispenser, and dish_dispenser.\n COOKING STEPS:\n 1. Pick up an eggplant.\n 2. Place the eggplant in the oven and bake for 3 timesteps.\n 3. Take the baked eggplant out of the oven and serve it." }, }, "...", {"t": 15, "Shared_context": {"The team is preparing an order of baked_eggplant.\n Right now, Chef is working to pick up baked_eggplant from oven0 and deliver it, while Assistant is waiting until the dish is delivered.\nCOOKING STEPS:\n1. Pick up an eggplant.\n 2. Place the eggplant in the oven and bake for 3 timesteps.\n 3. Take the baked eggplant out of the oven and serve it." }, }]}
+
+The Coordinator dataset trains Coordinator to generate a shared context. Planner Dataset Format 
+
+{"Task": "Baked_eggplant.", "Role Assignment": {"Chef": ["oven0", "pot0", "delivery"], }, "Planner Samples": [{"t": 0, "State": "Chef holds nothing; Assistant holds nothing; oven0 and counters are empty.", "Shared Context": "The team is preparing baked_eggplant. Both agents have not started yet. Chef handles oven0, pot0, and delivery, while Assistant handles ingredient_dispenser and dish_dispenser.", "Recipe": ["pick up eggplant", "bake eggplant in oven0", "serve baked_eggplant" ], "Sub-goal": "Wait for Assistant to place the next required item on the counter.", }, "...", {"t": 14, "State": "Chef holds nothing; Assistant holds nothing; oven0 has baked_eggplant.", "Shared Context": "Chef is waiting for oven0 to finish baking, while Assistant is waiting until the dish is delivered.", "Recipe Progress": "eggplant has been baked; delivery remains", "Sub-goal": "Pick up baked_eggplant from oven0 and deliver it.", }]}
+
+The Planner dataset, Dplan , trains each role-conditioned Planner to predict the next high-level sub-goal from the current state, recipe information, and coordinator-generated shared context. Actor Dataset Format 
+
+{"Task": "Baked_eggplant.", "Recipe": ["pick up eggplant", "bake eggplant in oven0", "serve baked_eggplant" ], "Actor Samples": [{"t": 0, "State": "Chef holds nothing; Assistant holds nothing; oven0 and counters are empty.", "Sub-goal": "Wait for Assistant to place the next required item on the counter.", "Action": "wait(1)", "Done": false, "Next State": "Chef holds nothing; Assistant holds nothing; oven0 and counters remain empty.", "Next Sub-goal": "Wait for Assistant to place the next required item on the counter." }, "...", {"t": 14, "State": "Chef holds nothing; Assistant holds nothing; oven0 has baked_eggplant.", "Sub-goal": "Pick up baked_eggplant from oven0 and deliver it.", "Action": "pickup(baked_eggplant, oven0)", "Done": false, "Next State": "Chef holds a dish with baked_eggplant; oven0 is empty.", "Next Sub-goal": "Pick up baked_eggplant from oven0 and deliver it." }, {"t": 15, "Agent": "Chef", "State": "Chef holds a dish with baked_eggplant; Assistant holds nothing.", "Sub-goal": "Pick up baked_eggplant from oven0 and deliver it.", "Action": "deliver_soup()", "Done": true, "Next State": "Chef holds nothing; Assistant holds nothing; the order is delivered.", "Next Sub-goal": "" }]}
+
+The trajectory records form the transition dataset Dact for critic learning. In summary, our dataset construction pipeline decomposes each multi-agent trajectory into three levels of supervision. This hierarchical decomposition enables the framework to learn coordination, planning, and action execution from the same underlying trajectory data. Appendix G: Model Structure 
+
+G.1 Low-Rank Adaptation 
+
+We adopt low-rank adaptation (LoRA) [8] for parameter-efficient fine-tuning of DriCo. Coordinator , Planner , and Actor 
+
+share the same pretrained backbone and maintain separate LoRA adapters for their distinct functions. Coordinator adapter is optimized for shared context construction and drift-aware intervention; Planner adapter is optimized for generating role- and context-conditioned sub-goals; and Actor adapter is optimized for sub-goal-conditioned low-level action execution. During training and inference, only the adapter corresponding to the active module is enabled, allowing modular specialization without updating the full backbone. 
+
+G.2 Input-Output Examples 
+
+We provide representative input-output examples for the two coordination functions of Coordinator . We illustrate how 
+
+Coordinator constructs a shared context from recipe information, current sub-goals, and the environment state. This example shows only the active redundancy component. 
+
+Input / Output Example: Coordinator Shared-Context Construction Task: Build a shared context by summarizing the recipe and each agent’s sub-goal. 
+
+Input: 
+
+You are the coordinator. Build a shared context by summarizing the recipe and each agent’s sub-goal. 
+
+- Recipe: Tomato Soup requires tomato. Steps: get tomato, cook tomato in pot0, fill dish, deliver. 
+
+- Chef’s sub-goal: Cook tomato in pot0. 
+
+- Assistant’s sub-goal: Pick up tomato from ingredient dispenser and place it on the counter. 
+
+- State: 
+
+Chef space: pot0 oven0 serving_area counter. Assistant space: ingredient_dispenser dish_dispenser chopping_board blender0 counter. Chef holds nothing. Assistant holds nothing. pot0 is empty. counter is empty. 
+
+Instruction: Write ONE concise paragraph with the following structure: 
+
+• Start with: “The team is preparing an order of <dish>.” 
+
+• Then describe current progress: “Right now, Chef <chef_status>, while Assistant <assistant_status>.” 
+
+• If a sub-goal is “(not started)”, phrase it as “has not started any sub-goal yet”. 
+
+• If either sub-goal is “(not started)”, append the role assignment. 
+
+• End with a numbered summary of the recipe steps. 
+
+Output: 
+
+The team is preparing an order of Tomato Soup. Right now, Chef is working to cook tomato in pot0, while Assistant is working to pick up tomato from the ingredient dispenser and place it on the counter. 1. Get tomato. 2. Cook tomato in pot0. 3. Fill dish. 4. Deliver. The second example illustrates the critique mode, where Coordinator evaluates an agent’s proposed sub-goal, detects coordination drift, and provides corrective feedback when the sub-goal is inappropriate. 
+
+Input / Output Example: Coordinator Intervention Task: Evaluate whether an agent’s proposed sub-goal is appropriate for cooperative cooking. 
+
+Input: 
+
+You are the Coordinator. Evaluate whether Chef’s proposed sub-goal is appropriate for cooperative cooking. 
+
+# Recipe 
+
+Tomato Soup requires tomato. Steps: get tomato, cook tomato in pot0, fill dish, deliver. 
+
+# Current State 
+
+Chef space: pot0 oven0 serving_area counter. Assistant space: ingredient_dispenser dish_dispenser chopping_board blender0 counter. Chef holds nothing. Assistant holds nothing. Counter has tomato. pot0 is empty. 
+
+# Roles 
+
+Chef handles: pot0, oven0, serving_area, counter. Assistant handles: ingredient_dispenser, dish_dispenser, chopping_board, blender0, counter. 
+
+# Sub-goal Under Review 
+
+Chef’s sub-goal: “Pick up the tomato from the counter and put it into pot0.” (Assistant’s sub-goal: “Pick up the tomato from the counter and put it into pot0.”) 
+
+# Decision Criteria 
+
+- Approve if the sub-goal aligns with the current state and recipe progress. - Reject if there is a drift. Drift types: * loop: Both agents are waiting for each other. Waiting for an active utensil or for a teammate who has not started is NOT a loop. * redundancy: Both agents are attempting the EXACT same action with the same source, same object, and same target. * conflict: The sub-goal conflicts with the current state, such as a missing prerequisite, role violation, or competing for the same target. 
+
+# Output Format 
+
+If appropriate, respond with: Appropriate sub-goal. <one sentence explaining why> If inappropriate, respond with: Drift: <loop |redundancy |conflict> Feedback: <one or two sentences citing the state, the issue, and what Chef should do instead> 
+
+Output: 
+
+Drift: redundancy Feedback: Chef and Assistant are attempting the exact same tomato pickup sub-goal from the counter to pot0, but only one agent needs to perform this action. Since Chef can access pot0, Chef should proceed with the pot-side step only after one agent is assigned to handle the tomato pickup. We also provide examples of Planner and Actor to illustrate hierarchical decision-making. Input / Output Example 1: Planner 
+
+Task: Generate one sub-goal for the Chef. 
+
+Input: 
+
+You are Chef in LLM-Overcooked. Output exactly one sub-goal sentence. Chef can access: pot, oven, counter, serving area. Chef CANNOT access: ingredient_dispenser, dish_dispenser, chopping_board, blender. 
+
+- Shared context: 
+
+The team is preparing an order of Tomato Soup. Right now, Chef is waiting to cook tomato in pot0, while Assistant is responsible for fetching tomato and placing it on the counter. 1. Get tomato. 2. Cook tomato in pot0. 3. Fill dish. 4. Deliver. 
+
+- Current state: 
+
+Chef space: pot0 oven0 serving_area counter. Assistant space: ingredient_dispenser dish_dispenser chopping_board blender0 counter. counter has tomato. pot0 is empty. Chef holds nothing. sub-goal: 
+
+Output: 
+
+Pick up the tomato from the counter and put it into pot0. Input / Output Example 2: Planner 
+
+Task: Generate one sub-goal for the Assistant. 
+
+Input: 
+
+You are Assistant in LLM-Overcooked. Output exactly one sub-goal sentence. Assistant can access: chopping_board, blender, ingredient_dispenser, dish_dispenser, counter. Assistant CANNOT access: pot, oven, serving area. 
+
+- Shared context: 
+
+The team is preparing an order of Tomato Soup. Right now, Chef is waiting for tomato at pot0, while Assistant is responsible for fetching tomato and placing it on the counter. 1. Get tomato. 2. Cook tomato in pot0. 3. Fill dish. 4. Deliver. 
+
+- Current state: 
+
+Chef space: pot0 oven0 serving_area counter. Assistant space: ingredient_dispenser dish_dispenser chopping_board blender0 counter. counter is empty. pot0 is empty. Assistant holds nothing. sub-goal: 
+
+Output: 
+
+Pick up a tomato from the ingredient dispenser and place it on the counter. Input / Output Example: Actor 
+
+Task: Convert a sub-goal into one executable action. 
+
+Input: 
+
+You are Chef in LLM-Overcooked. Given the sub-goal and current state, output exactly ONE executable action and one completion flag. Output ONLY the two lines below, in this exact format. No explanation, no extra lines. Valid action functions: pickup(item, utensil), place_obj_on_counter(), put_obj_in_utensil(utensil), cook(utensil), · · · .
+
+=== SUB-GOAL === 
+
+Pick up the tomato from the counter and put it into pot0. 
+
+=== CURRENT STATE === 
+
+Chef is at the counter. counter has tomato. pot0 is empty. Chef is holding nothing. 
+
+=== OUTPUT FORMAT === 
+
+action: <one valid action> done: <true |false> 
+
+Output: 
+
+action: pickup(tomato, counter) done: false 
+
+Next Input: === SUB-GOAL === 
+
+Pick up the tomato from the counter and put it into pot0. 
+
+=== CURRENT STATE === 
+
+Chef is at pot0. Chef is holding tomato. pot0 is empty. 
+
+Output: 
+
+action: put_obj_in_utensil(pot0) done: true G.3 Hyperparameters 
+
+Table 9: Hyperparameter configurations for Coordinator , Planner , and Actor training. 
+
+Hyperparameter Coordinator Planner Actor Preference Opt. SFT Preference Opt. 
+
+Backbone / Adaptation 
+
+LoRA rank r 32 32 16 
+
+LoRA αLoRA 64 64 32 
+
+LoRA dropout 0.05 0.05 0.05 
+
+Generation / Decoding 
+
+Max new tokens 128 32 8
+
+Temperature 0.7 0.7 0.7
+
+Top-p 0.9 0.9 0.9
+
+Optimization 
+
+Optimizer AdamW AdamW AdamW Batch size 8 8 8
+
+Training epochs 3 3 3
+
+Learning rate 1 × 10 −5 1 × 10 −5 1 × 10 −5
+
+Critic learning rate – – 1 × 10 −5
+
+Discount factor γ – – 0.99 
+
+Preference Optimization 
+
+Preference scaling factor β 0.5 – 0.5
+
+Clipping value 5 – –Reference policy πref  
+
+> θcrd
+
+– πref 
+
+> θi
+
+Coordinator / Drift Control 
+
+Drift weights (λc, λ r , λ l) (1 .0, 1.0, 1.0) – –Trigger-drift threshold δ 0 – –Planning-drift threshold δplan 0 – –Maximum revision steps K 3 – –Loop detection window 29 – –
+
+Actor Value Learning / Preference Construction 
+
+Actor candidates Mcand – – 4
+
+Target critic update coefficient τQ – – 0.005 
+
+Evaluation 
+
+Evaluation episodes M 30 
+
+Random seeds 3
+
+Maximum episode horizon H 120 Appendix H: Metrics 
+
+We evaluate task performance using SR and PC. For each episode e, success is defined as whether the agents complete and deliver the target recipe within the maximum episode horizon. Given M evaluation episodes, the SR is 
+
+SuccessRate = 1
+
+M
+
+> M
+
+∑︂ 
+
+> e=1
+
+1 [Success( e)] .
+
+To capture partial progress in long-horizon tasks, we additionally compute PC based on recipe-specific milestones. For each recipe r, let Kr denote the ordered set of required milestones, including ingredient acquisition, station placement, cooking or processing, dish filling, and delivery. For an episode e with recipe r(e), PC is defined as 
+
+Progress( e) = 1
+
+|K r(e)|∑︂ k∈K r(e)
+
+1 [k is completed in e] , PC = 1
+
+M
+
+> M
+
+∑︂ 
+
+> e=1
+
+Progress( e).
+
+PC is included because long-horizon tasks may fail near completion despite substantial intermediate progress, which the SR alone cannot capture. 
+
+# Appendix I: Baselines 
+
+All baselines are instantiated with the same backbone LLMs used by DriCo, while preserving their original method-specific coordination mechanisms. The backbone LLM is standardized only to control for base-model capability, not to simplify or remove baseline functionality. All methods are evaluated through the same simulation wrapper. We keep the environment interface, observation format, action parser, valid-action constraints, decoding hyperparameters, episode horizon, and evaluation protocol fixed across methods whenever applicable. Thus, the comparison controls for the LLM backbone and environment interface while allowing each method to use its own native coordination design. This setup is intended to evaluate differences in coordination strategy rather than differences in model scale, prompting infrastructure, or simulator access. 
+
+Prompting- and Reasoning-Based Coordination. These baselines coordinate agents primarily through prompting, dialogue, in-context reasoning, or replanning. While they can adapt coordination decisions online, they do not explicitly learn a team-level coordination policy from coordination failures. In contrast, DriCo models conflict, redundancy, and repetitive loops as coordination drift and uses drift-derived preferences to optimize shared coordination contexts and trigger selective intervention. 
+
+• RoCo [25]: RoCo is a dialogue-based multi-robot collaboration framework in which LLM agents exchange observations, jointly generate sub-task plans, and refine them using centralized environment feedback such as task constraints, inverse-kinematics feasibility, and collision checking. It is therefore our closest baseline in terms of explicit joint planning. However, RoCo resolves coordination issues through iterative dialogue and replanning based on feasibility feedback, whereas DriCo learns which shared coordination contexts lead to lower coordination drift and intervenes selectively when drift emerges. 
+
+• ProAgent [43]: ProAgent is an LLM-based cooperative agent for Overcooked-AI that infers teammate intentions from language-converted states and adapts its own high-level skill accordingly. Its coordination is driven by agent-level reasoning, including planning, verification, memory, control, and belief correction. In contrast, DriCo explicitly optimizes team-level coordination by learning from drift in the jointly induced sub-goals rather than relying only on online reasoning about teammate behavior. 
+
+• Collab-Overcooked [35]: Collab-Overcooked is instantiated as an in-context learning baseline using the agent prompts provided by the original framework for natural-language multi-agent coordination. Its prompts induce responsibility allocation, communication, and task-state-aware action selection without updating model parameters. DriCo instead uses observed coordination drift as a learning signal, allowing the coordination policy to distinguish shared contexts that induce effective cooperation from those that lead to conflict, redundant actions, or repetitive loops. 
+
+Modular Coordination. Unlike prompting-based methods, modular coordination approaches explicitly structure cooperation through specialized components for perception, memory, communication, planning, and execution. However, the modular decomposition itself does not provide an explicit objective for identifying or reducing coordination drift. DriCo instead directly uses drift-related coordination outcomes to optimize how agents form and revise shared coordination contexts. 
+
+• CoELA [45]: CoELA is a modular cooperative embodied language agent integrating perception, memory, communication, planning, and execution for decentralized cooperation under partial observability and costly communication. It provides a strong modular baseline for structured agent interaction. In contrast, DriCo explicitly evaluates the coordination quality induced by shared contexts and uses conflict, redundancy, and loop drift to guide coordination learning and selective intervention. Positioning Relative to Related Directions. DriCo is related to dynamic orchestration of LLM agents [5], long-horizon agent drift analysis [32], and multi-agent preference-based reinforcement learning [13]. These directions address complementary aspects of multi-agent systems, but are not directly transferable to our environment-interacting setting without substantial adaptation. Dynamic orchestration primarily optimizes the routing or sequencing of reasoning agents, whereas DriCo coordinates agents that must generate and execute interdependent sub-goals over evolving environment states. Agent drift analysis characterizes broad behavioral degradation, whereas DriCo defines coordination-specific drift—conflict, redundancy, and loop—and uses it both to train the shared-context policy and to trigger selective intervention. Preference-based multi-agent reinforcement learning learns from trajectory-level preference labels over symbolic policies, whereas DriCo constructs preferences over shared contexts according to the coordination quality of the induced language sub-goals. Accordingly, we treat these methods as related research directions and compare DriCo experimentally against methods that can be instantiated under the same language-conditioned observation, planning, and action interface. 
+
+# Appendix J: Notation 
+
+Table 10: Basic Environment and Hierarchical Decision Notation 
+
+Notation Description Notation Description 
+
+I set of agents i i-th agent 
+
+S state space st environment state at t
+
+Ai action space of agent i at,i primitive action of agent i at t
+
+Avalid  
+
+> t,i
+
+environment-valid primitive action set for agent i at t
+
+at joint primitive action at t
+
+Oi observation space of agent i ot,i local observation of agent i at t
+
+ot joint observation at t Ωi observation function of agent i
+
+T state transition function R reward function 
+
+γ discount factor N number of agents 
+
+ℓ planning step index τℓ environment timestep 
+
+Tplan set of planning steps gℓ,i candidate sub-goal of agent i at ℓ
+
+gℓ tuple of candidate sub-goals at ℓ ρi role assigned to agent i
+
+cℓ shared context at ℓ xℓ coordination state at ℓζt,i actor input, e.g., (ot,i , g ℓ,i ) C communication buffer 
+
+πθcrd coordinator policy πref  
+
+> θcrd
+
+reference coordinator policy 
+
+πψi planner policy of agent i πθi actor policy of agent iπref  
+
+> θi
+
+reference actor policy of agent i Qωi sub-goal-conditioned action-value function 
+
+¯Qωi target action-value function ωi critic parameters of agent i
+
+Table 11: Coordination Drift and Intervention Notation 
+
+Notation Description Notation Description 
+
+dconf  
+
+> ℓ
+
+conflict drift at ℓ dred  
+
+> ℓ
+
+redundancy drift at ℓdloop  
+
+> ℓ
+
+loop drift at ℓ Dtrig  
+
+> ℓ
+
+trigger drift for intervention 
+
+Dplan  
+
+> ℓ
+
+planning drift for within-step revision λc, λ r , λ l drift weighting coefficients 
+
+δ intervention threshold for trigger drift δplan revision threshold for planning drift 
+
+k loop detection window size K maximum number of revision steps 
+
+κ(·) sub-goal normalization function ϕg pairwise sub-goal incompatibility function 
+
+ϕr indicator of unnecessary duplicate work Loop( ·) loop detection predicate 
+
+Ξconf predefined conflict rule set χ individual conflict rule 
+
+Mℓ active drift types at planning step ℓ Iaff  
+
+> ℓ
+
+affected agents at ℓTable 12: Training, Preference, and Communication Notation 
+
+Notation Description Notation Description 
+
+ragent  
+
+> t,i
+
+agent-specific reward for actor training β preference scaling factor 
+
+s(cℓ) coordination score of shared context cℓ H number of Coordinator invocations per episode 
+
+Dcrd coordinator preference dataset Dplan planner SFT dataset 
+
+Dact actor transition dataset Dpref act actor preference dataset 
+
+Bcrd  
+
+> ℓ
+
+candidate shared-context set Mcrd number of coordinator context candidates 
+
+cwℓ preferred shared context clℓ less-preferred shared context 
+
+Bt,i sampled actor candidate outputs for prefer-ence construction 
+
+Mcand number of sampled actor candidate outputs 
+
+awt,i preferred actor output for agent i alt,i less-preferred actor output for agent i
+
+J crd coordinator objective J act  
+
+> i
+
+actor objective of agent i
+
+Lcrd coordinator loss Lplan planner SFT loss 
+
+Lact actor preference loss LQ critic Bellman regression loss 
+
+τQ target critic update coefficient – –
+
+Kdisc maximum pairwise message size Kup maximum agent-to-coordinator message size 
+
+Kcoor maximum coordinator-to-agent message size Cdisc dense pairwise discussion communication cost 
+
+Ccoor coordinator-mediated communication cost – –Appendix K: Additional Results 
+
+K.1 Additional Experiments and Analyses 
+
+This section provides additional evaluation results for the proposed DriCo. These results complement the main experiments by further illustrating the model’s coordination performance across additional layouts and component configurations, including full baseline comparisons on the Forced Coordination and Counter Circuit layouts with both backbone models. 
+
+Full Results on Forced Coordination and Counter Circuit. We further report the full baseline comparison on the Forced Coordination and Counter Circuit layouts. Forced Coordination requires strong role specialization and explicit inter-agent handoffs, whereas in Counter Circuit ingredients and intermediate items must be exchanged through a shared central counter, so agents coordinate indirectly through a spatial bottleneck. Together, they provide a complementary evaluation of coordination under structured dependencies. Table 13: Full performance of LLM-Overcooked. Each entry reports Success Rate (SR) and Progress Completeness (PC) in percent, shown as SR [%] | PC [%]. 
+
+Layout Backbone Method L1 L2 L3 L4 L5 L6 Avg. 
+
+> Cramped  Room
+
+Qwen-2.5 7B RoCo [25] 20 |43 0|62 0|37 0|31 0|26 0|14 3|36 
+
+ProAgent [43] 17 |77 17 |45 0|29 0|25 0|17 0|23 6|36 
+
+Collab-Overcooked [35] 60 |87 0|31 0|19 0|32 0|28 0|18 10 |36 
+
+CoELA [45] 40 |95 0|47 0|23 0|28 0|13 0|13 7|37 
+
+DriCo (Proposed) 80 |91 93 |95 40 |61 46 |62 7|36 0|24 44 |62 
+
+Llama-3.1 8B RoCo [25] 20 |80 0|47 0|50 0|47 0|36 0|24 3|47 
+
+ProAgent [43] 17 |81 0|51 0|50 0|47 0|23 0|21 3|46 
+
+Collab-Overcooked [35] 0|91 0|25 0|36 0|34 0|11 0|20 0|36 
+
+CoELA [45] 0|75 20 |71 0|45 0|36 0|35 0|19 3|47 
+
+DriCo (Proposed) 73 |82 10 |43 50 |62 70 |77 0|24 0|33 34 |54 
+
+> Forced  Coordination
+
+Qwen-2.5 7B RoCo [25] 53 |96 6|51 0|32 0|31 0|30 0|22 10 |44 
+
+ProAgent [43] 50 |83 50 |75 0|58 0|44 0|29 0|24 17 |52 
+
+Collab-Overcooked [35] 8|45 0|13 0|9 0|8 0|6 0|5 1|14 
+
+CoELA [45] 0|53 0|37 0|44 0|21 0|17 0|22 0|32 
+
+DriCo (Proposed) 100 |100 100 |100 62 |90 82 |86 0|32 0|39 57 |75 
+
+Llama-3.1 8B RoCo [25] 26 |93 0|54 0|32 0|31 0|30 0|22 4|44 
+
+ProAgent [43] 50 |78 33 |40 0|32 0|36 0|28 0|21 14 |39 
+
+Collab-Overcooked [35] 4|33 0|15 0|12 0|11 0|9 0|7 1|15 
+
+CoELA [45] 40 |75 0|31 0|29 0|21 0|11 0|10 7|30 
+
+DriCo (Proposed) 86 |91 56 |72 53 |71 53 |64 0|24 0|25 41 |58 
+
+> Counter Circuit
+
+Qwen-2.5 7B RoCo [25] 60 |76 12 |41 0|34 0|34 0|28 0|22 12 |39 
+
+ProAgent [43] 40 |58 0|28 0|32 4|38 0|23 0|21 7|33 
+
+Collab-Overcooked [35] 36 |62 8|41 0|30 0|35 0|28 0|24 7|37 
+
+CoELA [45] 64 |73 36 |51 20 |49 56 |72 4|45 0|25 30 |52 
+
+DriCo (Proposed) 76 |84 100 |100 52 |82 68 |76 0|30 0|29 49 |67 
+
+Llama-3.1 8B RoCo [25] 16 |49 4|37 0|41 0|41 0|27 0|18 3|35 
+
+ProAgent [43] 4|39 0|35 0|32 0|26 0|30 0|19 1|30 
+
+Collab-Overcooked [35] 4|42 4|43 0|33 0|36 0|27 0|20 1|33 
+
+CoELA [45] 4|30 4|28 16 |44 0|26 0|17 0|17 4|27 
+
+DriCo (Proposed) 96 |97 8|41 32 |53 68 |73 0|26 0|17 34 |51 
+
+Across overall layouts and backbone models, DriCo achieves the highest average SR and PC (Table 13). The improvements are particularly pronounced on L1–L4, where successful completion requires agents to maintain consistent role assignments and execute explicit or counter-mediated handoffs over multiple steps. On L5–L6, complete success remains challenging for all methods; DriCo maintains competitive intermediate progress. Agent Scaling. We further evaluate the scalability of DriCo by increasing the number of agents in the Cramped Room layout. Table 14: Performance of DriCo with different numbers of agents on the Cramped Room layout using Qwen-2.5 7B. Each entry reports Success Rate (SR) and Progress Completeness (PC) in percent, shown as SR [%] | PC [%].                                                                       
+
+> # Agents L1 L2 L3 L4 L5 L6 Avg. 2 Agents 80 |91 93 |95 40 |61 46 |62 7|36 0|24 44 |62
+> 3 Agents 80 |80 60 |80 33 |91 13 |63 0|55 0|29 31 |67
+> 4 Agents 73 |100 33 |100 93 |100 0|50 0|68 0|53 33 |79
+
+Table 14 reports performance across task difficulty levels using Qwen-2.5 7B. This evaluation examines whether DriCo maintains effective coordination as the number of interacting agents and potential coordination dependencies increase. As the number of agents increases from two to four, DriCo maintains non-trivial task success despite the increased coordination complexity. The average success rates are 44% , 31% , and 33% for the 2-, 3-, and 4-agent settings, respectively. 
+
+Baseline Drift Count Comparison. We additionally compare coordination drift across methods using the same evaluator. This analysis examines whether DriCo’s reduction in coordination drift extends beyond its own intervention process and corresponds to improved task performance. Table 15: Comparison of coordination drift counts on Counter Circuit L2 using Qwen-2.5 7B. All methods are evaluated using the same drift evaluator.                               
+
+> Method Conflict Redundancy Loop SR [%] PC [%]
+> RoCo [25] 222 51 12 41
+> ProAgent [43] 753 28 028
+> Collab-Overcooked [35] 612 31 841
+> CoELA [45] 3640 36 51
+> DriCo (Proposed) 200100 100
+
+Table 15 reports the numbers of detected conflicts, redundancies, and loops together with SR and PC on the Counter Circuit L2 task using Qwen-2.5 7B. DriCo achieves the lowest redundancy and loop counts while attaining the highest task SR. In particular, it eliminates the observed redundancy and loop failures in this setting, whereas the baselines exhibit substantially more unresolved coordination failures. Because SR and PC are independent task-level metrics rather than the drift-derived training signal, the simultaneous improvement in task success and measured coordination drift indicates that DriCo’s gains are not limited to reducing its own optimization criterion. 
+
+Failure Analysis on L5–L6 Tasks. Although DriCo achieves meaningful intermediate progress on L5–L6 tasks, successful completion remains difficult. A representative failure case is shown below. 
+
+Failure Analysis                                   
+
+> Current state: boiled_zucchini_slices have been removed from pot0 and placed on the counter. The correct next destination is blender0 .
+> Chef sub-goal: Pick up boiled_zucchini_slices from counter and put them into pot0.
+> Assistant sub-goal: Pick up boiled_zucchini_slices from counter and put them into blender0.
+> Observed outcome: The Chef obtains the ingredient first, returns it to pot0 , and executes cook(pot0) . The Assistant subsequently attempts pickup(boiled_zucchini_slices, counter) , although the ingredient is no longer present.
+> Recovery: After detecting the resulting coordination drift, Coordinator updates the shared context and revises the affected sub-goals toward a feasible continuation of the recipe.
+> Failure: The episode therefore reaches the fixed timestep limit before the long-horizon recipe can be completed.
+
+DriCo detects the resulting drift, revises the shared context, and redirects the affected agents toward a feasible continuation of the task. Without this intervention, the outdated sub-goals would likely persist, whereas DriCo restores a feasible execution path. However, because several timesteps have already been consumed by the invalid transition before recovery, the remaining episode horizon may be insufficient for completing the long sequence of dependent operations required by L5–L6 recipes, including ingredient preparation, composition, baking, plating, and delivery. This case indicates that the residual difficulty on L5–L6 arises from the combination of long task dependencies and the limited remaining horizon after an intermediate coordination error. K.2 Case Studies 
+
+Coordinator Rejection of Redundant Sub-Goals. We provide an example showing how Coordinator intervention prevents redundancy. 
+
+Coordinator Intervention Example: Rejecting Redundancy and Refining the Sub-Goal Initial Assistant sub-goal: 
+
+Pick up sweet_potato_slices from chopping_board0 and place them on the counter. 
+
+Coordinator critique: Drift: redundancy 
+
+Feedback: Assistant is working on the same sub-goal as Chef. Assistant should wait for Chef to place the next required item on the counter. 
+
+Decision: Reject 
+
+Refined Assistant sub-goal: 
+
+Wait for Chef to place the next required item on the counter. 
+
+Coordinator critique: Appropriate sub-goal. Explanation: Assistant’s sub-goal is appropriate because Assistant is waiting for Chef to place the next required item on the counter. 
+
+Decision: Pass 
+
+Actor output: 
+
+action: wait(1) 
+
+Interpretation. The first sub-goal is rejected because it duplicates Chef ’s current sweet-potato transfer. After incorporating the feedback, Assistant switches to a dependency-aware waiting sub-goal. This is accepted because waiting for Chef ’s counter handoff is necessary for coordinated progress and is not considered a loop. 
+
+Actor <done> Triggered Replanning. As described in Section 4.2, Actor produces not only primitive actions but also a termination signal, denoted by the <done> tag. When <done> is emitted, the signal is passed to Planner and Coordinator ,which then trigger sub-goal replanning using the latest buffered observations and shared context. This mechanism allows the system to terminate sub-goals that are already resolved, indirectly executable through another agent, or invalid under the current environment state. We provide two representative examples below. Case 1: <done> after a Handoff-Oriented Sub-Goal                       
+
+> Sub-goal. “Pass the item in pot to Assistant”
+> Actor output (Chef).
+> action: pass_item_to(assistant, sweet_potato_slices) done: true
+> Observed behavior. After emitting done=true , Chef loads a fallback queue [wait(1)] , while Assistant proceeds with
+> pickup(sweet_potato_slices, pot) .
+> Interpretation. This case shows that Actor can terminate its own sub-goal once the handoff intent has been established, instead of forcing unnecessary low-level execution. The <done> signal allows the control flow to move back to Planner and Coordinator ,while the partner agent continues the relevant execution under the updated shared context.
+
+Case 2: <done> for an Invalid Sub-Goal                
+
+> Sub-goal. “Eat the sweet_potato_slices”
+> Actor output (Chef).
+> action: eat(sweet_potato_slices) done: true
+> Observed behavior. The proposed action is not part of the valid cooking interface. After emitting done=true , Chef again falls back to
+> [wait(1)] , after which the system transitions to the next sub-goal generation step.
+> Interpretation. This example illustrates how Actor handles an invalid or task-inappropriate sub-goal. Instead of repeatedly executing an infeasible action, Actor emits <done> , which triggers replanning. Coordinator then updates the shared context, and Planner
+> generates a new sub-goal conditioned on the revised team state. This prevents the team from remaining stuck on an invalid execution path.
+
+These examples show that the <done> signal is not merely a sub-goal completion marker. It also functions as a control mechanism for hierarchical recovery: when the current sub-goal is already resolved, indirectly delegated, or invalid, Actor can terminate execution early and hand control back to Planner and Coordinator for replanning. 
+
+# Appendix L: Declaration of LLM Usage 
+
+This work uses LLMs as core components of the proposed multi-agent coordination framework. Specifically, Coordinator ,
+
+Planner , and Actor modules are instantiated with instruction-tuned LLM backbones, including Qwen-2.5 7B [41] and Llama-3.1 8B [26]. The LLMs are adapted using LoRA [8]-based fine-tuning with module-specific adapters. Coordinator is optimized with a preference-based objective using coordination drift as preference signals, Planner is trained with SFT on reference sub-goals, and Actor is trained with a sub-goal-conditioned preference-based actor–critic objective. Thus, LLMs are an essential part of the proposed method, training pipeline, and experimental evaluation. 
+
+# Appendix M: Limitations, Future Directions, and Broader Impact 
+
+The proposed DriCo framework aims to improve the reliability of LLM-based multi-agent systems by addressing coordination drift in long-horizon collaborative tasks. By explicitly modeling conflicts, redundant sub-goals, and looping behaviors, DriCo provides a mechanism for detecting and mitigating coordination failures that can accumulate over time. These capabilities may benefit applications that require persistent team-level alignment, such as collaborative robotics, interactive planning, assistive agents, logistics, and human-agent teaming. Beyond the setting studied in this work, the broader development of reliable multi-agent systems raises several important research directions. 
+
+Decentralized and Peer-to-Peer Coordination. As multi-agent systems grow in scale and diversity, maintaining a consistent team-level understanding without excessive communication becomes increasingly important. Centralized, decentralized, and hybrid coordination structures offer different trade-offs among information aggregation, communication efficiency, robustness, and decision consistency. A broader research direction is to develop peer-to-peer mechanisms in which agents collectively maintain shared context through local message passing, consensus protocols, or gossip-style updates. Game-theoretic reasoning may further support local resolution of coordination conflicts through negotiation, bargaining, and adaptive role allocation. 
+
+Adaptive Communication and Intervention. Determining when agents should communicate, revise plans, or continue independent execution remains a fundamental challenge in long-horizon coordination. Frequent communication may improve shared understanding but incur substantial inference and replanning costs, whereas sparse communication may allow coordination failures to propagate. An important direction is therefore to estimate the value of coordination by comparing the expected improvement in team performance against the cost of communication and intervention. Such mechanisms could support adaptive information exchange, deferring updates in stable states while prioritizing coordination when the anticipated benefit is substantial. 
+
+Toward Physical Multi-Agent Intelligence. A promising direction is to extend drift-aware coordination to physical AI systems, where multiple embodied agents must coordinate perception, planning, communication, and physical execution. In multi-robot collaboration, the general drift-verification interface could incorporate spatial conflicts, resource contention, physical feasibility, safety constraints, and execution progress while preserving shared-context construction and targeted intervention. This extension could support coordinated manipulation, collaborative navigation, logistics, search and rescue, and human–robot teaming. 
+
+Long-Term Safety and Human–Agent Collaboration. Reliable deployment of LLM-based multi-agent systems in human-centric environments requires coordination processes that remain interpretable, controllable, and aligned with human intent. Human-in-the-loop coordination may allow operators to inspect shared context, provide feedback, revise team objectives, or override unsafe responsibility allocation and interventions. More broadly, robust coordination should account for heterogeneous, unreliable, or adversarial participants that may introduce inconsistent information or destabilize team behavior. Developing mechanisms for trust estimation, anomaly detection, accountability, and safe recovery remains essential for multi-agent systems operating in safety-sensitive environments.
