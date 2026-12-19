@@ -1,0 +1,1528 @@
+Title: Reading Space, Learning Regions: Grounding and Policy Optimization for Medical Reasoning Segmentation
+
+URL Source: https://arxiv.org/pdf/2612.19652v1
+
+Published Time: Wed, 16 Dec 2026 18:24:23 GMT
+
+Number of Pages: 25
+
+Markdown Content:
+## Reading Space, Learning Regions: Grounding and Policy Optimization for Medical Reasoning Segmentation 
+
+Yuming Chen 1,2, Tao Zhou 3, Yawen Huang 4, Yi Zhou 1,2*
+
+1School of Computer Science and Engineering, Southeast University, China 
+
+2Key Laboratory of New Generation Artificial Intelligence Technology and Its Interdisciplinary Applications, Ministry of Education, China 
+
+3School of Computer Science and Engineering, Nanjing University of Science and Technology, China 
+
+4Jarvis Research Center, Tencent YouTu Lab, Shenzhen, China 
+
+Abstract 
+
+Medical reasoning segmentation requires interpreting clin-ical queries and delineating corresponding image regions. Our analyses reveal limited linear decodability of spa-tial attributes from segmentation-token representations and show that continuous losses can decrease without chang-ing discrete spatial decisions. We propose AFFIRM-Seg, combining affinity-guided grounding with Counterfac-tual Spatial Policy Optimization (CSPO). AffiConn aligns contextual answer and segmentation-token representations with image features through learned affinities, producing sparse semantic and dense spatial prompts with coarse-mask supervision. CSPO models mask generation as a conditional Bernoulli policy and compares foreground and background Hard Dice rewards at each location while holding other sampled actions fixed. These counterfac-tual differences guide location-specific updates to Affi-Conn and the segmentation decoder, complementing group-relative language-policy optimization without additional segmentation-network evaluations. We further introduce ComLesion++-24K, comprising 24,017 samples from 26 public datasets with expanded coverage of challenging le-sions and anatomical structures. AFFIRM-Seg achieves 47.17% Dice on ComLesion++-24K and 51.46% on U-MRG-14K, surpassing the strongest competing baseline on each dataset by 7.36 and 1.29 percentage points, respec-tively. Ablations support the complementary contributions of spatial grounding and policy optimization. 
+
+1. Introduction 
+
+Medical image segmentation provides the pixel-level de-lineation required for computer-aided diagnosis, treatment 
+
+> *
+
+Corresponding author: yizhou.szcn@gmail.com 1 6 12 18 24 30 36 Language-model layer 30 34 38 42 Spatial probe AP (%)  Linear probe Class prior (38.74%) 
+
+(a) Layerwise spatial decoding Class prior Linear Two-layer MLP 30 34 38 42 Spatial probe AP (%)  38.74 34.20 39.12 (b) Probe capacity −1.0 −0.5 0.0 0.5 1.0 Segmentation loss decrease −60 −30 030 60 90 Hard Dice change (pp)  48.93% (251/513) 95% CI: 43.86–53.63% n = 830 
+
+(c) Loss–mask alignment Stays correct Stays wrong Error corrected New error 0.00 0.02 0.04 Contribution to loss decrease Lower-loss samples (n = 513) Sources of loss reduction (d) Sources of loss reduction 
+
+Figure 1. Spatial decodability and optimization diagnostics in a reasoning-enabled medical segmentation baseline. (a) Layerwise spatial decoding against a class-conditioned prior. (b) Final-layer linear and MLP probes. (c) Loss reduction versus Hard Dice gain from SFT steps 600 to 1000 with fixed generated text; 48.93% of lower-loss samples show no Dice gain (coral crosses). (d) Con-tributions to loss reduction from unchanged (blue) and changed (coral) discrete predictions. 
+
+planning, and quantitative disease assessment [22]. Ded-icated segmentation models, including U-Net [35], nnU-Net [16], and vision Transformers [5], have substantially advanced this task, while the Segment Anything Model (SAM) [17] and its medical adaptations [26, 27] enable seg-mentation through spatial prompts. However, predefined targets and explicit point or box prompts offer limited sup-port for clinical requests that identify a lesion through its ap-pearance, anatomical context, or diagnostic relevance [53]. Addressing such requests requires both interpreting the in-1arXiv:2612.19652v1 [cs.CV] 12 Dec 2026 tended target and delineating its extent. Medical multimodal large language models (MLLMs) provide a foundation for interpreting these requests through visual understanding and medical knowledge [9, 20]. Rea-soning segmentation connects this capability to pixel pre-diction: LISA-style frameworks [18] use the hidden state of a special <seg> token to condition a segmentation de-coder. Recent methods, including MedReasoner [53] and CORE-Seg [51], further incorporate chain-of-thought [47] reasoning to organize clinical evidence and guide localiza-tion. Nevertheless, a clinically plausible explanation does not by itself specify an accurate lesion region. Accurate seg-mentation requires both reading spatial cues from language-conditioned representations and learning how to convert those cues into discrete target regions. These requirements motivate two research questions. 
+
+RQ1 (Reading Space): How can spatial grounding be strengthened when target spatial attributes are weakly decodable from the <seg> representation? We examine this question using controlled probes in a reasoning-enabled medical segmentation baseline. As shown in Fig. 1(a), lay-erwise linear probes for coarse target occupancy remain be-low a class-conditioned spatial prior. At the final layer, a two-layer MLP improves decoding over a linear probe (Fig. 1(b)), indicating that some spatial information is ac-cessible through a more expressive readout. These findings identify a limitation of linear spatial decoding, rather than an absence of spatial information. They motivate an in-terface that combines contextual target representations with image features to make spatial cues more accessible to the segmentation decoder. 
+
+RQ2 (Learning Regions): How can spatial deci-sions be optimized when continuous loss reduction does not consistently improve discrete masks? Supervised fine-tuning optimizes continuous objectives such as binary cross-entropy and Soft Dice, whereas evaluation measures overlap after thresholding [28]. Comparing SFT steps 600 and 1000 while fixing each sample’s generated text, we find that 48.93% of the 513 samples with reduced segmenta-tion loss exhibit no improvement in Hard Dice (Fig. 1(c)). Within this lower-loss subset, pixels remaining correctly classified contribute more to loss reduction than pixels whose errors are corrected (Fig. 1(d)). Thus, continuous loss can decrease through probability adjustments that leave discrete decisions unchanged, motivating learning signals based on the resulting mask quality. However, a single mask-level reward does not distinguish beneficial local de-cisions from harmful ones: a sampled mask can recover missing regions while introducing false positives. Effective optimization therefore also requires assigning global qual-ity feedback to individual spatial decisions. To address these challenges, we propose AFFIRM-Seg 
+
+(AFFI nity-guided grounding and Reinforcement learning for Medical reasoning Seg mentation), a unified framework for spatial grounding and segmentation policy optimiza-tion. For RQ1, we introduce AffiConn , which aggre-gates contextual answer and <seg> representations and es-tablishes their spatial correspondence with image features through learned affinities. The resulting sparse semantic prompts and spatially supervised dense prompts provide complementary guidance for mask prediction. For RQ2, we develop Counterfactual Spatial Policy Optimization (CSPO) . CSPO treats mask generation as a stochastic spa-tial policy and compares the global Dice rewards of fore-ground and background decisions at each location while holding the remaining sampled mask fixed. These coun-terfactual differences provide location-specific learning sig-nals for AffiConn and the segmentation decoder, optimizing expected discrete-mask quality alongside language-policy optimization. Together, AffiConn and CSPO strengthen spatial grounding and improve how segmentation feedback guides local decisions. Our main contributions are threefold: • We propose AffiConn , a language–segmentation con-nector that combines answer-aware semantic aggregation with affinity-guided visual modulation. It produces com-plementary sparse and dense prompts to strengthen the spatial grounding of contextual target representations. • We introduce CSPO , which converts global segmenta-tion rewards into location-specific counterfactual signals. By comparing foreground and background actions within sampled masks, CSPO directly optimizes the spatial pol-icy without additional segmentation-network evaluations. • We extend ComLesion-14K [51] to ComLesion++-24K ,comprising 24,017 samples from 26 public datasets across 11 anatomical regions and 54 target categories, with broader coverage of challenging targets and abnor-mal anatomical settings. AFFIRM-Seg achieves state-of-the-art performance on this benchmark, demonstrating the effectiveness of the proposed grounding and policy optimization framework. 
+
+2. Related Work 
+
+2.1. MLLMs for Medical Image Analysis 
+
+Medical MLLMs advance image interpretation through biomedical image–text training [20, 29], medical instruc-tion data [7], and modeling across modalities and tasks [39, 44, 55], with extensions to volumetric imaging [1, 8, 48]. Recent work incorporates spatial grounding through region-level annotations [50], localization and segmentation tasks [1], and pixel-grounding experts [15]. Nevertheless, perceptual limitations [3] motivate examining spatial infor-mation at the language–segmentation interface. We investi-gate its decodability and develop AffiConn to ground con-textual language representations in image features. 2Segment the pancreas             
+
+> cancer in this CT image of the abdomen. Image I
+> Clinical Query Q
+> Image Decoder ˆMBCE Tversky +MDiceCE
+> </think> <ans> seg </ans>
+> SFT SFT
+> <think>
+> Image Encoder
+> Image Encoder
+> AffiConn MLLM LoRA MLLM LoRA cZ
+> Max Pooling
+> AffiConn Decoder AffiConn Decoder
+> Resize & Bernoulli ˆiM
+> 1. Format Reward
+> <think>*</think><answer>*<seg>*<\answer>
+> Whether the outputs follow the format?
+> 2. Segment Reward seg ˆDice( ,)M M =
+> How accurate is the segment?
+
+GRPO    
+
+> 1. Format Reward
+> <think>*</think><answer>*<seg>*<\answer>
+> Whether the outputs follow the format?
+> 2. Segment Reward seg ˆDice( ,)M M =
+> How accurate is the segment?
+
+GRPO CSPO ( )  
+
+> ˆ ,iR M M()
+
+( )  
+
+> flip ˆ,jiR M Mij 
+
+( )        
+
+> CSPO ,11
+> 1GKij ij ij
+> pG
+> 
+> 
+> ==
+> = − 
+
+ 0ij         
+
+> Foreground is better. 0ij 
+> Background is better. 0ij 
+> Foreground is better. 0ij 
+> Background is better. 0ij 
+> Foreground is better. 0ij 
+> Background is better.
+> RL RL
+> MLLM LoRA LoRA
+> seg seg
+> seg
+> seg
+> Update Update
+> Flip from 0 to 1 Subtract
+
+Figure 2. Overview of AFFIRM-Seg. AffiConn connects contextual language representations with visual features for segmentation. Upper: text and segmentation supervision during SFT. Lower: GRPO updates the text policy using format and segmentation rewards, while CSPO updates AffiConn and the segmentation decoder through counterfactual action flips. Flames and snowflakes indicate trainable and frozen modules, respectively. 
+
+2.2. Language-Guided Semantic Segmentation 
+
+Language-guided segmentation transfers pretrained vision-language representations to dense prediction [19, 24] and improves referring segmentation through multimodal fusion and text-to-pixel alignment [46, 54]. Medical approaches incorporate textual conditioning [21] and support diverse text-prompted targets [57, 58], while promptable segmenta-tion models provide foundations for language-conditioned mask prediction [17, 26]. Reasoning segmentation extends explicit target descrip-tions to queries requiring contextual inference. LISA [18] introduces a segmentation-token interface, followed by ex-tensions to multi-target reasoning, grounded conversations, and generalized segmentation [31, 33, 49, 56]. Opti-mization beyond supervised tuning includes segmentation-specific preference learning [60] and reinforcement learn-ing [14, 23]. In medicine, MedReasoner [53] generates ge-ometric prompts for a segmentation expert, whereas CORE-Seg [51] combines a semantic-guided prompt adapter with supervised and reinforcement learning. AFFIRM-Seg strengthens spatial grounding through AffiConn ’s answer-aware affinity modeling and introduces CSPO to convert global discrete-mask rewards into location-specific updates through counterfactual action comparisons. 
+
+3. AFFIRM-Seg 
+
+3.1. Overall Architecture 
+
+Given a medical image I and a clinical query Q, AFFIRM-Seg generates a textual response and a lesion mask (Fig. 2). For x = (I, Q ), the multimodal large language model (MLLM) produces a sequence T containing a reasoning trace, an answer, and a <seg> token. AffiConn com-bines their contextual answer and <seg> representations 
+
+h = Hϕ(x, T ) with frozen image features V (I) to con-dition the segmentation decoder, producing mask logits 
+
+Zθ = fθ (V (I), h ). Here, ϕ denotes the trainable text-side parameters, and θ comprises those of AffiConn and the segmentation decoder. Training comprises supervised fine-tuning (SFT) followed by reinforcement learning (RL), with GRPO optimizing the text policy and Counterfactual Spatial Policy Optimization (CSPO) optimizing the segmentation branch. Inference directly produces text and masks without counterfactual reward computation. 
+
+3.2. AffiConn 
+
+A single <seg> representation concentrates target seman-tics in one vector and leaves spatial grounding to the de-coder [18]. AffiConn instead aggregates contextual answer information and aligns it with image features to construct sparse semantic and dense spatial prompts (Fig. 3). 
+
+Answer-aware semantic aggregation. Shared normal-ization and linear projection map the answer-token repre-sentations hans and segmentation-token representation hseg 
+
+in h into a semantic memory. This memory interacts with 
+
+N = 4 learnable prompts through two bidirectional atten-tion blocks, each comprising prompt self-attention, prompt-to-answer cross-attention, a MLP, and answer-to-prompt cross-attention. The resulting semantic prompts P ∈ RN ×d
+
+are mapped by an MLP to sparse prompts Es and also guide dense prompt construction. 
+
+Affinity Gating Block. Let X = V (I) ∈ RL×C de-note flattened visual features, where L = Hv Wv , and 
+
+¯X = GN( X) their normalized representations. Each block computes prompt-to-image affinities and spatial conditions: 
+
+A = σ(︃ KP (P )KX ( ¯X)⊤
+
+√da)︃ ,S = 1
+
+N A⊤VP (P ).
+
+(1) Here, KP , KX , and VP are learnable projections, da is the matching dimension, and σ denotes sigmoid. Unlike nor-3MLP Image Decoder 
+
+> Affinity Gating Block
+
+×2  
+
+> GN, Covn1×1 Image Encoder
+> Covn3×3,
+> GELU,
+> Conv1×1
+> Max Pooling
+> Sigmoid, Resize
+> Sparse Prompt
+> Prompt Encoder
+> +
+> Dense Prompt McZsEdE
+> Image Embeds Image Embeds BCE Tversky +
+
+×2 
+
+> Prompt Self-attention
+> Prompt to Answer
+> Cross Attention
+> MLP
+> Answer to Prompt Cross Attention
+
+×2 
+
+> Prompt Self-attention
+> Prompt to Answer
+> Cross Attention
+> MLP
+> Answer to Prompt Cross Attention learnable
+> prompts
+> learnable
+> prompts
+> <answer>
+> seg
+> </answer> <answer>
+> seg
+> </answer>
+> MLP Image Decoder
+> Affinity Gating Block
+
+×2  
+
+> GN, Covn1×1 Image Encoder
+> Covn3×3,
+> GELU,
+> Conv1×1
+> Max Pooling
+> Sigmoid, Resize
+> Sparse Prompt
+> Prompt Encoder
+> +
+> Dense Prompt McZsEdE
+> Image Embeds BCE Tversky +
+
+×2 
+
+> Prompt Self-attention
+> Prompt to Answer
+> Cross Attention
+> MLP
+> Answer to Prompt Cross Attention learnable
+> prompts
+> <answer>
+> seg
+> </answer>
+
+Figure 3. AffiConn generates sparse and dense prompts through answer-aware semantic aggregation and affinity gating, with coarse-mask supervision during SFT. 
+
+malized attention weights, element-wise sigmoid permits multiple prompts to respond to the same region. The condi-tions S modulate visual features through 
+
+X′ = X + γ ⊙ Mix (︁ ¯X ⊙(︁ 1 + tanh S)︁)︁ . (2) The bounded factor 1 + tanh S ∈ (0 , 2) adjusts features, 
+
+Mix applies local convolutional mixing, and γ is a learnable channel-wise residual scale. Two gating blocks update the visual features using the same semantic prompts. 
+
+Spatially supervised dense prompts. Group normaliza-tion and a 1×1 convolution map the modulated features to a dense residual ∆E, from which a local convolutional head predicts coarse mask logits Zc. During SFT, a max-pooled ground-truth mask M supervises Zc, preserving foreground signals from small lesions. The final dense prompt is 
+
+Ed = Eprompt (Resize( σ(Zc))) + ∆ E, (3) where Eprompt is the frozen SAM prompt encoder. The en-coded coarse mask provides a regional prior, complemented by the residual features. Together, Es and Ed condition the decoder to predict ˆM .
+
+3.3. Counterfactual Spatial Policy Optimization 
+
+A global reward cannot distinguish beneficial from harm-ful local decisions within a sampled mask. CSPO assigns location-specific credit by evaluating how individual action flips affect this reward. 
+
+Generation-conditioned spatial policy. Given x =(I, Q ), we sample G textual responses Ti and extract their contextual answer and <seg> representations hi. For each valid response, the segmentation branch computes 
+
+zθ,i = B(fθ (V (I), h i)) ,pθ,ij = σ(zθ,ij ), (4) where B bilinearly resizes and flattens the logits onto an action grid with K = HaWa cells. Conditioned on ci =(V (I), h i), the factorized Bernoulli spatial policy is 
+
+πθ ( ˆMi | ci) = 
+
+> K
+
+∏︂ 
+
+> j=1
+
+p ˆMij  
+
+> θ,ij
+
+(1 − pθ,ij )1− ˆMij . (5) We sample one binary mask ˆMi per valid response and com-pute its hard Dice reward: 
+
+R( ˆMi, M ) = 2⟨U ( ˆMi), M ⟩ + ε
+
+∥U ( ˆMi)∥1 + ∥M ∥1 + ε , (6) where U denotes nearest-neighbor upsampling to the anno-tation resolution. CSPO maximizes 
+
+Ji(θ) = E ˆMi∼πθ (·| ci)[R( ˆMi, M )] . (7) 
+
+Spatial credit assignment through action flips. Flipping cell j from ˆMij to 1 − ˆMij while fixing all other cells yields 
+
+ˆM flip( j) 
+
+> i
+
+. Its counterfactual contribution is 
+
+∆ij = (1 − 2 ˆMij ) ·[︂ R( ˆM flip( j) 
+
+> i
+
+, M ) − R( ˆMi, M )]︂ .
+
+(8) The factor 1 − 2 ˆMij orients the difference as foreground relative to background: ∆ij > 0 favors foreground, and 
+
+∆ij < 0 favors background. All flips are evaluated against the original sampled mask without accumulating changes. 
+
+Conditional policy optimization. Analytically summing over each cell’s binary action while retaining Monte Carlo sampling over the remaining cells yields ˆ︁ 
+
+∇θ Ji =
+
+> K
+
+∑︂ 
+
+> j=1
+
+∆ij ∇θ pθ,ij . (9) For fixed contexts and on-policy masks, this estimator is unbiased when the reward depends on parameters only through the actions and the network is locally differentiable. We implement it through the surrogate loss 
+
+LCSPO (θ) = − 1
+
+G
+
+> G
+
+∑︂ 
+
+> i=1
+> K
+
+∑︂ 
+
+> j=1
+
+pθ,ij ∆ij . (10) We treat ∆ij as constant and detach the language represen-tations, passing gradients through pθ,ij to AffiConn and the segmentation decoder. Invalid responses contribute zero, 4with averaging over all G responses. Each rollout batch receives one optimizer update. The surrogate implements the gradient estimator at the sampling parameters; its value is not the negative expected Dice. After computing ground-truth statistics, foreground and intersection counts yield all K counterfactual contributions in O(K) time, without constructing flipped masks, repeat-ing segmentation-network evaluations, or using an addi-tional value network. Details are in the Appendix. 
+
+3.4. Training Objective 
+
+Supervised fine-tuning. The text branch learns reference responses through autoregressive cross-entropy LCE . The segmentation branch receives final and coarse mask labels: 
+
+Lmask = LBCE + LDice ,
+
+Lcoarse = Lbalanced -BCE + LTversky . (11) The final-mask loss uses differentiable Dice against M ,while the coarse loss supervises Zc using the max-pooled target. Foreground-weighted BCE addresses class imbal-ance, and Tversky loss [36] emphasizes false negatives for small-lesion localization. The overall objective is 
+
+LSFT = λtext LCE + λmask Lmask + λcoarse Lcoarse , (12) where the λ coefficients balance the supervision terms. 
+
+Reinforcement learning rewards. The MLLM receives format and segmentation rewards. The format reward 
+
+checks the prescribed structure, correct termination, and a parsable <seg> token, penalizing invalid outputs. Valid responses receive the segmentation reward 
+
+Rseg = R( ˆMi, M ) = Dice ε(︂ U ( ˆMi), M )︂ , (13) whereas invalid responses receive −1.
+
+Joint optimization. Starting from SFT, GRPO [40] up-dates the text-side parameters ϕ using relative rewards among responses to the same input, while CSPO updates the segmentation-side parameters θ:
+
+LRL = LGRPO (ϕ) + LCSPO (θ). (14) Text rewards are treated as constants. This stage includes neither SFT losses nor KL regularization. Details are in the Appendix. 
+
+4. Experiments 
+
+4.1. ComLesion++-24K 
+
+To broaden the coverage of complex lesions and abnor-mal anatomical settings, we construct ComLesion++-24K by extending ComLesion-14K [51] with challenging seg-mentation samples from three additional datasets: • RAOS [25]: We select 8,584 challenging organ segmen-tation samples from a dataset covering postoperative or-gan absence and altered anatomy. • FairSeg [42]: We select 1,640 challenging SLO fun-dus samples with optic disc and cup annotations for glaucoma-related structural assessment. • autoPET [12]: We add 115 challenging tumor segmenta-tion samples. Following the difficulty-aware filtering framework of ComLesion, we estimate segmentation difficulty using the mean Dice score of UNet++ [59], Swin-Unet [4], and TransUNet [5], and adaptively select hard samples through Clauset-based power-law tail fitting [11] and Kneedle knee-point detection [37]. Combining 10,339 additional samples with original 13,678 samples yields 24,017 samples in total. Details are in the Appendix. 
+
+4.2. Experimental Setup 
+
+Datasets. We conduct experiments on ComLesion++-24K and U-MRG-14K [53]. The former contains 19,853 training and 4,164 test samples. The latter targets medi-cal reasoning grounding from implicit clinical queries, for which we use the released splits of 12,309 training and 2,480 test samples. All quantitative results are reported on the respective test sets. 
+
+Evaluation Metrics. We evaluate segmentation using 
+
+Dice , IoU , and failure rate (Fail) . Dice and IoU mea-sure the overlap between predicted and ground-truth masks, while Fail denotes the proportion of samples with both scores equal to zero. We additionally report anatomy-specific Dice on ComLesion++-24K. All metrics are aver-aged over samples and reported as percentages. 
+
+Baselines. We compare four categories of methods: con-ventional segmentation models, including U-Net++ [59], TransUNet [5], Swin-Unet [4], and nnU-Net [16]; general models, including the Qwen3-VL family [2], Qwen3.8 [30], InternVL3.5 [45], GLM-4.6V-Flash [13], and Kimi-VL [41]; medical-domain models, including MedGemma [38], Lingshu [52], and HuatuoGPT-o1 [6]; and grounding and segmentation methods, including Seg-Zero [23], MedPLIB [15], MediSee [43], LISA [18], MedReasoner [53], LENS [61], and CORE-Seg [51]. Gen-eral and medical-domain grounding baselines use Med-SAM2 [27] to convert predicted boxes into masks. The symbol † denotes local implementations or adaptations trained on the target dataset. Details are in the Appendix. 
+
+Implementation Details. We use Qwen2.5-VL-3B-Instruct and Qwen3-VL-8B-Instruct [2] as the MLLM backbones for the 3B and 8B variants, respectively, both paired with MedSAM2 [27]. All ablation studies use 5Table 1. Comparison on ComLesion++ and U-MRG-14K. Results are reported in percentages. WH means Whole Body. ↑ / ↓ indicate higher / lower is better. The best results in each column are bold and shaded in dark pink; the second-best results are shaded in light pink. 
+
+† denotes models trained on the corresponding dataset. 
+
+Method ComLesion++ U-MRG-14K Overall Performance (%) Anatomy-specific Dice (%) Overall Performance (%) Dice ↑ IoU ↑ Fail ↓ WH Head Abd. Eye Lung Neck Skin Heart Foot Breast Dice ↑ IoU ↑ Fail ↓
+
+Conventional Segmentation Models 
+
+U-Net++ † 32.14 24.11 32.88 16.76 39.74 39.39 29.43 42.25 56.49 60.23 26.90 46.95 52.46 42.00 31.72 15.69 TransUNet † 32.99 24.67 30.52 18.39 39.71 39.26 31.07 39.12 56.43 71.22 23.84 52.64 53.32 44.51 34.17 15.77 Swin-Unet † 26.24 18.72 32.64 13.24 32.33 29.35 27.42 31.99 44.00 63.76 21.00 34.02 45.23 41.04 30.78 15.24 nnU-Net † 26.75 21.19 51.99 11.12 24.11 33.05 23.34 42.79 72.08 78.48 0.00 50.44 63.03 38.96 30.96 32.18 
+
+General MLLMs 
+
+QWen3-VL 4B 13.94 9.95 49.52 7.22 7.58 7.85 27.96 14.81 33.07 59.30 5.45 33.92 73.39 32.21 27.06 40.12 QWen3-VL 8B 14.76 10.50 47.57 8.20 10.04 8.13 28.18 11.74 36.14 57.09 4.86 42.56 75.15 31.35 26.08 39.92 QWen3-VL 30B A3B 16.53 11.76 35.30 13.29 10.70 9.49 25.93 12.97 32.59 57.89 1.77 40.45 69.10 31.71 26.48 39.31 QWen3.8 27B 18.18 12.97 41.64 16.89 6.74 11.75 27.41 20.80 33.06 58.31 4.77 25.77 63.84 35.48 30.25 36.90 InternVL3.5 8B 27.00 20.26 33.41 30.53 20.56 14.03 28.28 25.98 39.12 59.02 5.70 31.49 66.72 33.35 28.62 44.72 GLM-4.6V-Flash (9B) 17.90 12.81 37.87 16.03 11.61 11.02 26.54 13.35 33.44 57.43 4.49 30.74 55.93 30.56 25.64 41.85 Kimi-VL-A3B (16B) 7.85 5.15 57.80 2.91 9.22 3.10 11.92 7.34 19.77 37.17 0.19 19.98 24.58 15.54 11.67 54.23 
+
+Medical-Specific MLLMs 
+
+MedGemma-1.5-4B 9.12 5.79 46.23 4.63 9.66 2.89 12.10 8.86 26.68 41.89 1.20 4.30 35.30 15.54 11.73 53.95 Lingshu-7B 8.27 5.42 62.34 6.93 3.43 5.58 11.49 6.94 25.23 25.47 0.66 18.16 42.89 18.10 13.66 49.96 HuatuoGPT-o1-8B 4.85 2.91 60.69 3.54 3.45 1.92 7.35 5.06 13.75 15.99 0.59 1.95 20.61 10.90 7.89 59.15 
+
+Grounding-Specific MLLMs 
+
+Seg-Zero-7B 11.23 7.72 37.39 7.49 5.55 4.92 25.29 3.68 27.53 49.57 3.24 26.99 61.60 25.61 19.89 33.10 MedPLIB † 39.81 29.40 9.27 36.76 35.07 40.92 32.67 43.42 60.33 75.69 24.56 47.99 74.59 47.53 40.89 24.76 MediSee † 32.85 23.29 14.67 27.42 29.71 36.75 27.34 36.14 52.65 69.37 12.81 45.76 68.79 50.17 42.47 19.92 LISA † 26.65 18.93 20.27 12.05 28.48 33.85 25.32 38.86 48.85 73.93 7.19 25.80 72.95 41.61 31.73 13.83 
+
+MedReasoner-7B 3.37 2.27 76.49 1.10 1.36 1.08 1.68 4.63 15.47 26.67 0.44 5.00 42.94 39.02 32.94 33.91 LENS † 27.47 19.72 25.50 15.18 26.31 33.68 27.80 38.09 47.78 73.69 5.71 33.17 69.65 34.43 26.10 22.82 CORE-Seg (3B) 22.93 17.08 44.19 1.81 31.48 39.84 10.12 40.48 47.85 74.51 8.33 38.90 71.06 18.16 14.56 52.58 
+
+AFFIRM-Seg (3B) w/o RL 37.98 28.28 17.72 36.24 33.30 40.77 30.56 37.56 60.91 64.18 19.02 45.45 71.46 41.44 34.85 27.74 
+
+AFFIRM-Seg (3B) 46.82 35.55 10.90 47.51 39.63 45.19 44.05 46.26 65.80 74.67 21.93 46.74 70.71 47.79 38.71 15.04 
+
+AFFIRM-Seg (8B) w/o RL 40.28 30.33 17.82 40.95 34.70 41.91 37.05 35.10 55.76 66.83 15.06 26.14 70.82 47.78 40.76 20.65 
+
+AFFIRM-Seg (8B) 47.17 35.83 11.00 48.50 39.01 45.73 45.25 46.11 65.29 73.62 19.97 46.30 72.09 51.46 43.33 16.45 
+
+the 8B variant. SFT runs for two epochs with CoT, with 
+
+(λtext , λ mask , λ coarse ) = (0 .1, 1.0, 0.3) . The SFT learning rates are 2 × 10 −5 for the text policy, 10 −4 for AffiConn, and 10 −5 for the mask decoder; the MedSAM2 image and prompt encoders remain frozen. Starting from the SFT checkpoints, RL runs for one epoch with 4 responses per query. GRPO updates the text policy, while CSPO updates AffiConn and the mask decoder with gradients stopped at the text representations. RL uses neither SFT losses nor KL regularization. Inference requires only the image and query. Details are in the Appendix. 
+
+4.3. Medical Reasoning Segmentation Results 
+
+Table 1 shows that AFFIRM-Seg (8B) achieves the high-est overall Dice and IoU on both datasets. Its advan-tage is particularly pronounced on ComLesion++, where it exceeds MedPLIB [15] by 7.36 Dice points, compared with a 1.29-point gain over MediSee [43] on U-MRG-14K [53]. This highlights its strength in segmenting le-sions and abnormal anatomy across diverse imaging set-tings. The gap between general or medical-specific MLLMs and segmentation-oriented methods further emphasizes the importance of translating multimodal representations into spatially precise predictions. Policy optimization improves both mask overlap and localization reliability across model sizes. For the 3B model, RL increases Dice by 8.84 points on ComLesion++ and 6.35 points on U-MRG-14K, while reducing Fail by 6.82 and 12.70 points, respectively. The 8B model exhibits the same trend. After RL, the 3B model approaches the 8B model’s Dice on ComLesion++ and achieves lower failure rates on both datasets, showing that spatial policy optimization benefits smaller backbones as well as larger models. The anatomical breakdown reveals broad improvements: RL raises Dice in all ten groups for the 8B model and nine for the 3B model. AFFIRM-Seg achieves the highest Dice in whole body, abdomen, eye, and lung, with the 3B variant leading in lung segmentation. The largest gains span different structures—foot and lung for 8B, and eye and whole body for 3B—showing that benefits across anatomical settings. Together, these results support combining semantic–spatial integration with text and spa-tial policy optimization to improve medical segmentation 6Table 2. Connector comparison and component ablation of Affi-Conn on ComLesion++. All results are evaluated after SFT.                         
+
+> Connector Dice (%) ↑IoU (%) ↑
+> MLP 26.65 18.93 Semantic-Guided Prompt Adapter 27.29 19.66
+> AffiConn Component Ablation
+> Affinity Gating Block Answer Input Lcoarse Dice (%) ↑IoU (%) ↑
+> ✓37.64 28.36
+> ✓✓38.83 29.17
+> ✓38.37 29.01
+> ✓✓38.84 29.37
+> ✓✓✓40.28 30.33
+
+accuracy and reduce complete localization failures. 
+
+4.4. Ablation Study 
+
+Ablation Study on AffiConn. Table 2 compares alter-native connectors and examines the components of Affi-Conn. The Semantic-Guided Prompt Adapter from CORE-Seg [51] processes the <seg> representation through resid-ual MLP blocks and attention pooling to produce a sin-gle sparse prompt. Its modest improvement over the MLP connector contrasts with AffiConn’s stronger performance, highlighting the value of spatially conditioning the segmen-tor beyond transforming a compact semantic representation. Within AffiConn, answer input improves segmentation by exposing contextual representations beyond the <seg> to-ken, while the Affinity Gating Block provides gains both with and without answer input. These improvements indi-cate complementary benefits from richer semantic context and spatial feature modulation. Coarse-mask supervision further strengthens both configurations, with a larger Dice gain when answer input is present (1.44 versus 1.19 points), suggesting that explicit spatial guidance helps convert an-swer semantics into accurate masks. Together, the three components improve Dice and IoU over the base MLP con-figuration by 13.63 and 11.40 points, respectively. 
+
+Ablation Study on Reinforcement Learning. Table 3 highlights the complementary roles of text-side and segmentation-side optimization. GRPO [40] resolves in-valid generation but provides limited segmentation gains, suggesting well-formed responses do not necessarily imply accurate localization. Our mask-level SCST adaptation [34] uses a self-critical baseline and a clipped surrogate to update the connector and decoder, improving segmentation without updating the text policy. CSPO achieves higher accuracy at the same output validity. Combining GRPO and CSPO improves Dice to 47.17% and reduces the failure rate to 11.00%, supporting jointly optimizing generation reliabil-ity and mask prediction. 
+
+Table 3. Ablation of reinforcement learning objectives on ComLe-sion++. Valid outputs denote responses satisfying the evaluation protocol.                         
+
+> Method Dice (%) ↑IoU (%) ↑Fail (%) ↓Valid Outputs ↑
+> AFFIRM-Seg w/o RL 40.28 30.33 17.82 4023/4164 + GRPO only 41.82 31.47 14.96 4164/4164
+> + SCST only 42.62 32.05 15.90 4012/4164 + CSPO only 45.31 34.40 14.22 4012/4164
+> AFFIRM-Seg 47.17 35.83 11.00 4163/4164
+
+Table 4. Comparison of segmentation backbones and prompting strategies. Results are reported as Dice/IoU (%).              
+
+> Method Geometric Prompts Answer+ <seg> w/AffiConn Points BBoxes SAM-Med2D 18.79/13.37 14.12/9.93 31.69/22.06 SAM 2.1 10.37/7.25 12.66/8.82 30.50/22.45 MedSAM2 17.21/13.00 13.46/9.46 40.28/30.33
+
+Segmentation Backbones and Prompting Strategies. 
+
+Table 4 compares geometric prompting with AffiConn-based semantic conditioning across segmentation back-bones. AffiConn achieves higher Dice than point or box prompting with both SAM 2.1 [32] and MedSAM2 [27], suggesting that contextual answer representations provide useful segmentation information beyond explicit spatial co-ordinates. With AffiConn, MedSAM2 outperforms SAM 2.1 by 9.78 points, whereas SAM-Med2D [10] performs best under geometric prompting. This ranking change indi-cates that backbone performance depends on the condition-ing strategy: a stronger geometric prompting baseline does not necessarily identify the best backbone for semantic in-tegration. The MedSAM2–AffiConn combination achieves the highest Dice of 40.28% among the configurations. 
+
+4.5. Analysis 
+
+Qualitative Results. Figure 4 compares segmentation be-fore and after RL. In the pancreatic cancer and pneumoth-orax cases, SFT generates relevant clinical descriptions but predicts outside the annotated targets; RL improves both localization and delineation. The pneumothorax case illus-trates that an explicit textual location does not ensure ac-curate segmentation. Across the six additional examples, AFFIRM-Seg follows the annotated target locations and shapes more closely than LISA [18], Seg-Zero [23], and MedReasoner [53], which exhibit misplaced predictions, in-complete coverage, or excessive expansion. 
+
+RQ1: Spatial Grounding and Decodability. Figure 5a examines how readily spatial information can be decoded from AffiConn’s fused features. Using the same diagnos-tic split, occupancy targets, and matched probe parameter counts, AffiConn outperforms the LISA-style baseline’s fi-7Ground Truth Seg-Zero MedReasoner AFFIRM-Seg Image LISA 
+
+Dice: 90.52% Dice: 1.12% Dice: 0.51% Dice: 0.27% 
+
+Dice: 83.86% Dice: 8.63% Dice: 0.61% Dice: 0.61% 
+
+Dice: 91.35% Dice: 9.69% Dice: 0.00% Dice: 3.39% 
+
+Dice: 89.64% Dice: 8.61% Dice: 13.34% Dice: 5.22% 
+
+Dice: 90.71% Dice: 5.56% Dice: 2.94% Dice: 2.05% 
+
+Dice: 0.00% Dice: 1.14% Dice: 87.57% Dice: 25.09% 
+
+Question: 
+
+Generate a mask for the pancreas cancer. 
+
+Image 
+
+Ground Truth 
+
+Question: 
+
+Show me the pneumothorax. 
+
+Ground Truth 
+
+Image 
+
+Reason: In a healthy abdomen, the pancreas is characterized by a homogeneous appearance with a density similar to that of the liver, and it is typically situated posterior to the stomach and anterior to the vertebral column, with the duodenum positioned to its right . Surrounding structures include the kidneys, which are located laterally, and the spleen, which is found on the left side. In contrast, the identification of lesions within the pancreatic body reveals a focal area exhibiting hypodensity compared to the adjacent pancreatic tissue, indicative of potential necrosis or cystic degeneration. This lesion is irregularly shaped and lacks well-defined margins, suggesting infiltrative growth. Additionally, there is a subtle displacement of the surrounding pancreatic tissue , which may imply the presence of a mass effect. Notably, no calcifications or vascular encasement are observed in the affected region. 
+
+Answer: The Pancreas Cancer is segmented as <seg>. 
+
+AFFIRM-Seg w/o RL 
+
+Reason: In a healthy abdomen, the pancreas is characterized by a homogeneous texture, with the head situated near the duodenum and the tail extending towards the spleen . Surrounding anatomical structures include the liver, spleen, kidneys, and major blood vessels such as the superior mesenteric artery and vein. The pancreatic duct typically appears as a thin, linear structure, while the portal vein and splenic vein are visible as distinct vascular channels. In contrast, the identification of lesions 
+
+within the pancreatic head reveals a focal area of hypodensity, which is indicative of reduced attenuation compared to the 
+
+surrounding pancreatic tissue. This lesion is irregularly shaped and exhibits poorly defined margins, suggesting potential infiltration into adjacent tissues. Notably, there is no evidence of calcification or fat stranding within the lesion, and the surrounding pancreatic tissue displays mild enlargement, which may indicate reactive changes or early-stage tumor growth. 
+
+Answer: The Pancreas Cancer is segmented as <seg>. 
+
+AFFIRM-Seg 
+
+SFT output 
+
+Dice: 0.00% 
+
+RL output 
+
+Dice: 95.50% 
+
+Reason: In a normal chest X-ray, the lungs exhibit uniform radiolucency, with the mediastinum centrally located and the diaphragm presenting a smooth, dome-shaped contour. The pleural spaces are typically devoid of visible fluid or air, and the ribs and vertebral bodies are clearly defined. In contrast, the identification of lesions involves recognizing abnormal regions characterized by hyperlucency, which indicates the presence of free air within the pleural cavity. These lesions are often crescent-shaped and located along the lateral chest wall, adjacent to the lung edge, and may exhibit a thin, linear interface with the lung parenchyma , indicative of a pneumothorax. The absence of vascular markings in these areas further supports the diagnosis. 
+
+Answer: The Pneumothorax is segmented as <seg>. 
+
+AFFIRM-Seg w/o RL 
+
+Reason: In a normal posteroanterior chest X-ray, the lungs exhibit a uniform radiolucency, with the heart and mediastinum centrally positioned, and the diaphragm presenting a smooth, dome-shaped contour. The costophrenic angles are sharply defined, and the pleural spaces are typically devoid of any visible fluid or air. In contrast, the identification of lesions involves recognizing abnormal radiological features. For instance, a hyperlucent area in the right upper hemithorax, characterized by a thin, linear opacity along its lateral margin , indicates the presence of a pneumothorax. This region displays a loss of vascular markings, which is indicative of collapsed lung tissue, and the absence of a visible diaphragm suggests that the air is located in the pleural cavity. Additionally, the presence of a small, rounded opacity within the same region may signify a subcutaneous emphysema, further supporting the diagnosis. 
+
+Answer: The Pneumothorax is segmented as <seg>. 
+
+AFFIRM-Seg 
+
+SFT output 
+
+Dice: 0.00% 
+
+RL output 
+
+Dice: 89.17% 
+
+Question: 
+
+Generate a mask for the pancreas cancer. 
+
+Image 
+
+Ground Truth 
+
+Question: 
+
+Show me the pneumothorax. 
+
+Ground Truth 
+
+Image 
+
+Reason: In a healthy abdomen, the pancreas is characterized by a homogeneous appearance with a density similar to that of the liver, and it is typically situated posterior to the stomach and anterior to the vertebral column, with the duodenum positioned to its right . Surrounding structures include the kidneys, which are located laterally, and the spleen, which is found on the left side. In contrast, the identification of lesions within the pancreatic body reveals a focal area exhibiting hypodensity compared to the adjacent pancreatic tissue, indicative of potential necrosis or cystic degeneration. This lesion is irregularly shaped and lacks well-defined margins, suggesting infiltrative growth. Additionally, there is a subtle displacement of the surrounding pancreatic tissue , which may imply the presence of a mass effect. Notably, no calcifications or vascular encasement are observed in the affected region. 
+
+Answer: The Pancreas Cancer is segmented as <seg>. 
+
+AFFIRM-Seg w/o RL 
+
+Reason: In a healthy abdomen, the pancreas is characterized by a homogeneous texture, with the head situated near the duodenum and the tail extending towards the spleen . Surrounding anatomical structures include the liver, spleen, kidneys, and major blood vessels such as the superior mesenteric artery and vein. The pancreatic duct typically appears as a thin, linear structure, while the portal vein and splenic vein are visible as distinct vascular channels. In contrast, the identification of lesions 
+
+within the pancreatic head reveals a focal area of hypodensity, which is indicative of reduced attenuation compared to the 
+
+surrounding pancreatic tissue. This lesion is irregularly shaped and exhibits poorly defined margins, suggesting potential infiltration into adjacent tissues. Notably, there is no evidence of calcification or fat stranding within the lesion, and the surrounding pancreatic tissue displays mild enlargement, which may indicate reactive changes or early-stage tumor growth. 
+
+Answer: The Pancreas Cancer is segmented as <seg>. 
+
+AFFIRM-Seg 
+
+SFT output 
+
+Dice: 0.00% 
+
+RL output 
+
+Dice: 95.50% 
+
+Reason: In a normal chest X-ray, the lungs exhibit uniform radiolucency, with the mediastinum centrally located and the diaphragm presenting a smooth, dome-shaped contour. The pleural spaces are typically devoid of visible fluid or air, and the ribs and vertebral bodies are clearly defined. In contrast, the identification of lesions involves recognizing abnormal regions characterized by hyperlucency, which indicates the presence of free air within the pleural cavity. These lesions are often crescent-shaped and located along the lateral chest wall, adjacent to the lung edge, and may exhibit a thin, linear interface with the lung parenchyma , indicative of a pneumothorax. The absence of vascular markings in these areas further supports the diagnosis. 
+
+Answer: The Pneumothorax is segmented as <seg>. 
+
+AFFIRM-Seg w/o RL 
+
+Reason: In a normal posteroanterior chest X-ray, the lungs exhibit a uniform radiolucency, with the heart and mediastinum centrally positioned, and the diaphragm presenting a smooth, dome-shaped contour. The costophrenic angles are sharply defined, and the pleural spaces are typically devoid of any visible fluid or air. In contrast, the identification of lesions involves recognizing abnormal radiological features. For instance, a hyperlucent area in the right upper hemithorax, characterized by a thin, linear opacity along its lateral margin , indicates the presence of a pneumothorax. This region displays a loss of vascular markings, which is indicative of collapsed lung tissue, and the absence of a visible diaphragm suggests that the air is located in the pleural cavity. Additionally, the presence of a small, rounded opacity within the same region may signify a subcutaneous emphysema, further supporting the diagnosis. 
+
+Answer: The Pneumothorax is segmented as <seg>. 
+
+AFFIRM-Seg 
+
+SFT output 
+
+Dice: 0.00% 
+
+RL output 
+
+Dice: 89.17% Figure 4. Qualitative comparisons. Left: reasoning and segmentation before and after RL for pancreatic cancer and pneumothorax. Right: six examples comparing AFFIRM-Seg with LISA, Seg-Zero, and MedReasoner across CT, MRI, and ultrasound. Ground truth and AFFIRM-Seg predictions are pink; SFT and baseline predictions are blue. Dice scores are reported per case. 
+
+nal <seg> representation with both linear and MLP read-outs. The linear-probe advantage indicates directly acces-sible spatial information, while the stronger MLP result suggests additional information recoverable through non-linear readout. Both exceed the class-conditioned spa-tial prior, supporting spatial decodability beyond typical class layouts. Figure 5b complements these results with second-layer affinities from the RL model, showing ele-vated responses over annotated targets and surrounding re-gions. These maps reflect spatially selective feature weight-ing rather than foreground probability. Together, the probe and visualization results support accessible spatial informa-tion in AffiConn’s fused representation. 
+
+RQ2: Per-Sample Gains and Continued SFT. Figure 5c compares the epoch-2 SFT model with the RL endpoint on all test samples using a common generation-validity rule. With a ±1-percentage-point tolerance, RL improves 55.0% of samples and degrades 25.6%, showing broad but nonuni-form gains. These gains reflect the complete RL-trained system, including generation validity and segmentation. Figure 5d shows that continued SFT improves overall but fluctuates across epochs. The RL endpoint reaches 47.17% Dice, exceeding the best evaluated SFT checkpoint by 1.33 percentage points. Together, these results support improved discrete-mask quality under the evaluated RL recipe, with unmatched training budgets. Class prior Linear Two-layer MLP 30 40 50 60 70 Spatial probe AP (%) 38.74 34.20 39.12 50.21 60.31 Class prior LISA fi nal <seg> Affi Conn dense output 
+
+(a) Spatial probes 0.0 0.2 0.4 0.6 0.8 1.0 (b) Affinity and ground truth 0 20 40 60 80 100 AFFIRM-Seg-SFT E2 Dice (%) 020 40 60 80 100 AFFIRM-Seg-RL Dice (%) Degraded Within ±1 pp Improved 25.6% 19.4% 55.0% 
+
+(c) Per-sample changes 1 2 3 4 5 6 7Epoch 34 36 38 40 42 44 46 48 50 Dice (%) 
+
+35.96 40.28 42.36 44.92 45.28 43.66 45.84 47.17 SFT 2 epochs SFT + RL (d) SFT checkpoints and RL 
+
+Figure 5. Spatial grounding (RQ1; a–b) and optimization out-comes (RQ2; c–d). Probe error bars denote 95% image-group bootstrap confidence intervals; affinities are averaged over four prompts without smoothing. 
+
+5. Conclusion 
+
+We presented AFFIRM-Seg, which combines affinity-guided grounding with counterfactual spatial policy opti-mization for medical reasoning segmentation. AffiConn aligns contextual answer representations with image fea-tures, while CSPO assigns global segmentation rewards to 8local spatial decisions. Experiments on ComLesion++-24K and U-MRG-14K demonstrate improved segmentation per-formance and the complementary benefits of these com-ponents. Future work could investigate which aspects of contextual language representations causally influence spa-tial predictions. Controlled interventions on answer seman-tics and visual evidence could help distinguish information that determines the predicted region from information that merely accompanies it. This would clarify how clinical rea-soning contributes to segmentation and whether the gener-ated explanation reflects the evidence used for localization. 
+
+LLM Usage Statement 
+
+Large language models (LLMs) were used to assist with language polishing and code implementation during the preparation of this work. All core research ideas and scientific figures were developed and produced by the au-thors. The authors reviewed and verified all LLM-assisted content and take full responsibility for the final manuscript. 
+
+References 
+
+[1] Fan Bai, Yuxin Du, Tiejun Huang, Max Q-H Meng, and Bo Zhao. M3d: Advancing 3d medical image analysis with multi-modal large language models. arXiv preprint arXiv:2404.00578 , 2024. 2 [2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao, Chunjiang Ge, et al. Qwen3-vl technical report. arXiv preprint arXiv:2511.21631 , 2025. 5 [3] Mahtab Bigverdi, Wisdom O Ikezogwo, Kevin Zhang, Hye-won Jeong, Mingyu Lu, Sungjae Cho, Linda G Shapiro, and Ranjay Krishna. Medblink: Probing basic perception in mul-timodal language models for medicine. In 2025 IEEE/CVF International Conference on Computer Vision Workshops (ICCVW) , pages 1234–1244. IEEE, 2025. 2 [4] Hu Cao, Yueyue Wang, Joy Chen, Dongsheng Jiang, Xi-aopeng Zhang, Qi Tian, and Manning Wang. Swin-unet: Unet-like pure transformer for medical image segmentation. In European conference on computer vision , pages 205–218. Springer, 2022. 5 [5] Jieneng Chen, Yongyi Lu, Qihang Yu, Xiangde Luo, Ehsan Adeli, Yan Wang, Le Lu, Alan L Yuille, and Yuyin Zhou. Transunet: Transformers make strong encoders for medi-cal image segmentation. arXiv preprint arXiv:2102.04306 ,2021. 1, 5 [6] Junying Chen, Zhenyang Cai, Ke Ji, Xidong Wang, Wan-long Liu, Rongsheng Wang, Jianye Hou, and Benyou Wang. Huatuogpt-o1, towards medical complex reasoning with llms. arXiv preprint arXiv:2412.18925 , 2024. 5 [7] Junying Chen, Chi Gui, Ruyi Ouyang, Anningzhe Gao, Shu-nian Chen, Hardy Chen, Xidong Wang, Zhenyang Cai, Ke Ji, Xiang Wan, et al. Towards injecting medical visual knowl-edge into multimodal llms at scale. In Proceedings of the 2024 conference on empirical methods in natural language processing , pages 7346–7370, 2024. 2 [8] Qiuhui Chen and Yi Hong. Medblip: Bootstrapping language-image pretraining from 3d medical images and texts. In Asian Conference on Computer Vision , pages 98– 113. Springer, 2024. 2 [9] Yuming Chen, Yuxin Xie, Tao Zhou, and Yi Zhou. Beyond visual cues: Cot-enhanced reasoning for semi-supervised medical image segmentation. In International Conference on Medical Image Computing and Computer-Assisted Inter-vention , pages 34–44. Springer, 2026. 2 [10] Junlong Cheng, Jin Ye, Zhongying Deng, Jianpin Chen, Tianbin Li, Haoyu Wang, Yanzhou Su, Ziyan Huang, Jilong Chen, Lei Jiangand Hui Sun, Junjun He, Shaoting Zhang, Min Zhu, and Yu Qiao. Sam-med2d, 2023. 7 [11] Aaron Clauset, Cosma Rohilla Shalizi, and Mark EJ New-man. Power-law distributions in empirical data. SIAM re-view , 51(4):661–703, 2009. 5 [12] Sergios Gatidis, Tobias Hepp, Marcel Fr¨ uh, Christian La Foug` ere, Konstantin Nikolaou, Christina Pfannenberg, Bernhard Sch¨ olkopf, Thomas K¨ ustner, Clemens Cyran, and Daniel Rubin. A whole-body fdg-pet/ct dataset with manu-ally annotated tumor lesions. Scientific Data , 9(1):601, 2022. 5[13] Wenyi Hong, Wenmeng Yu, Xiaotao Gu, Guo Wang, Guob-ing Gan, Haomiao Tang, Jiale Cheng, Ji Qi, Junhui Ji, Li-hang Pan, et al. Glm-4.5 v and glm-4.1 v-thinking: Towards versatile multimodal reasoning with scalable reinforcement learning. arXiv preprint arXiv:2507.01006 , 2025. 5 [14] Jiaqi Huang, Zunnan Xu, Jun Zhou, Ting Liu, Yicheng Xiao, Mingwen Ou, Bowen Ji, Xiu Li, and Kehong Yuan. Sam-r1: Leveraging sam for reward feedback in multimodal seg-mentation via reinforcement learning. Advances in Neural Information Processing Systems , 38:138362–138383, 2026. 3[15] Xiaoshuang Huang, Lingdong Shen, Jia Liu, Fangxin Shang, Hongxiang Li, Haifeng Huang, and Yehui Yang. Towards a multimodal large language model with pixel-level insight for biomedicine. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 3779–3787, 2025. 2, 5, 6 [16] Fabian Isensee, Paul F Jaeger, Simon AA Kohl, Jens Pe-tersen, and Klaus H Maier-Hein. nnu-net: a self-configuring method for deep learning-based biomedical image segmen-tation. Nature methods , 18(2):203–211, 2021. 1, 5 [17] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-head, Alexander C Berg, Wan-Yen Lo, et al. Segment any-thing. In 2023 IEEE/CVF international conference on com-puter vision (ICCV) , pages 3992–4003. IEEE, 2023. 1, 3 [18] Xin Lai, Zhuotao Tian, Yukang Chen, Yanwei Li, Yuhui Yuan, Shu Liu, and Jiaya Jia. Lisa: Reasoning segmentation via large language model. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 9579–9589. IEEE, 2024. 2, 3, 5, 7 [19] Boyi Li, Kilian Q Weinberger, Serge Belongie, Vladlen Koltun, and Ren´ e Ranftl. Language-driven semantic seg-mentation. arXiv preprint arXiv:2201.03546 , 2022. 3 [20] Chunyuan Li, Cliff Wong, Sheng Zhang, Naoto Usuyama, Haotian Liu, Jianwei Yang, Tristan Naumann, Hoifung Poon, 
+
+9and Jianfeng Gao. Llava-med: Training a large language-and-vision assistant for biomedicine in one day. Advances in neural information processing systems , 36:28541–28564, 2023. 2 [21] Zihan Li, Yunxiang Li, Qingde Li, Puyang Wang, Dazhou Guo, Le Lu, Dakai Jin, You Zhang, and Qingqi Hong. Lvit: language meets vision transformer in medical image seg-mentation. IEEE transactions on medical imaging , 43(1): 96–107, 2023. 3 [22] Geert Litjens, Thijs Kooi, Babak Ehteshami Bejnordi, Ar-naud Arindra Adiyoso Setio, Francesco Ciompi, Mohsen Ghafoorian, Jeroen Awm Van Der Laak, Bram Van Gin-neken, and Clara I S´ anchez. A survey on deep learning in medical image analysis. Medical image analysis , 42:60–88, 2017. 1 [23] Yuqi Liu, Bohao Peng, Zhisheng Zhong, Zihao Yue, Fanbin Lu, Bei Yu, and Jiaya Jia. Seg-zero: Reasoning-chain guided segmentation via cognitive reinforcement. arXiv preprint arXiv:2503.06520 , 2025. 3, 5, 7 [24] Timo L¨ uddecke and Alexander Ecker. Image segmentation using text and image prompts. In 2022 IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) ,pages 7076–7086. IEEE, 2022. 3 [25] Xiangde Luo, Zihan Li, Shaoting Zhang, Wenjun Liao, and Guotai Wang. Rethinking abdominal organ segmenta-tion (raos) in the clinical scenario: A robustness evaluation benchmark with challenging cases. In International Confer-ence on Medical Image Computing and Computer-Assisted Intervention , pages 531–541. Springer, 2024. 5 [26] Jun Ma, Yuting He, Feifei Li, Lin Han, Chenyu You, and Bo Wang. Segment anything in medical images. Nature communications , 15(1):654, 2024. 1, 3 [27] Jun Ma, Zongxin Yang, Sumin Kim, Bihui Chen, Mo-hammed Baharoon, Adibvafa Fallahpour, Reza Asakereh, Hongwei Lyu, and Bo Wang. Medsam2: Segment any-thing in 3d medical images and videos. arXiv preprint arXiv:2504.03600 , 2025. 1, 5, 7 [28] Fausto Milletari, Nassir Navab, and Seyed-Ahmad Ahmadi. V-net: Fully convolutional neural networks for volumetric medical image segmentation. In 2016 fourth international conference on 3D vision (3DV) , pages 565–571. Ieee, 2016. 2[29] Michael Moor, Qian Huang, Shirley Wu, Michihiro Ya-sunaga, Yash Dalmia, Jure Leskovec, Cyril Zakka, Ed-uardo Pontes Reis, and Pranav Rajpurkar. Med-flamingo: a multimodal medical few-shot learner. In Machine learning for health (ML4H) , pages 353–367. PMLR, 2023. 2 [30] Qwen Team. Qwen3.8-Max: A new bar for coding and cowork, 2026. 5 [31] Hanoona Rasheed, Muhammad Maaz, Sahal Shaji, Abdel-rahman Shaker, Salman Khan, Hisham Cholakkal, Rao M Anwer, Eric Xing, Ming-Hsuan Yang, and Fahad S Khan. Glamm: Pixel grounding large multimodal model. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 13009–13018. IEEE, 2024. 3 [32] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman R¨ adle, Chloe Rolland, Laura Gustafson, et al. Sam 2: Seg-ment anything in images and videos. In International Con-ference on Learning Representations , pages 28085–28128, 2025. 7 [33] Zhongwei Ren, Zhicheng Huang, Yunchao Wei, Yao Zhao, Dongmei Fu, Jiashi Feng, and Xiaojie Jin. Pixellm: Pixel reasoning with large multimodal model. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 26364–26373. IEEE, 2024. 3 [34] Steven J Rennie, Etienne Marcheret, Youssef Mroueh, Jerret Ross, and Vaibhava Goel. Self-critical sequence training for image captioning. In 2017 IEEE conference on computer vision and pattern recognition (CVPR) , pages 1179–1195. IEEE, 2017. 7 [35] Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-net: Convolutional networks for biomedical image segmen-tation. In International Conference on Medical image com-puting and computer-assisted intervention , pages 234–241. Springer, 2015. 1 [36] Seyed Sadegh Mohseni Salehi, Deniz Erdogmus, and Ali Gholipour. Tversky loss function for image segmentation using 3d fully convolutional deep networks. In International workshop on machine learning in medical imaging , pages 379–387. Springer, 2017. 5 [37] Ville Satopaa, Jeannie Albrecht, David Irwin, and Barath Raghavan. Finding a” kneedle” in a haystack: Detect-ing knee points in system behavior. In 2011 31st interna-tional conference on distributed computing systems work-shops , pages 166–171. IEEE, 2011. 5 [38] Andrew Sellergren, Sahar Kazemzadeh, Tiam Jaroen-sri, Atilla Kiraly, Madeleine Traverse, Timo Kohlberger, Shawn Xu, Fayaz Jamil, C´ ıan Hughes, Charles Lau, et al. Medgemma technical report. arXiv preprint arXiv:2507.05201 , 2025. 5 [39] Andrew Sellergren, Sahar Kazemzadeh, Fereshteh Mahvar, Atilla Kiraly, Madeleine Traverse, Timo Kohlberger, Chu-fan Gao, Ronnachai Jaroensri, Shawn Xu, Fayaz Jamil, et al. An open vision-language model for diverse medical applica-tions. Nature Medicine , pages 1–10, 2026. 2 [40] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li, Yang Wu, et al. Deepseekmath: Pushing the limits of math-ematical reasoning in open language models. arXiv preprint arXiv:2402.03300 , 2024. 5, 7 [41] Kimi Team, Angang Du, Bohong Yin, Bowei Xing, Bowen Qu, Bowen Wang, Cheng Chen, Chenlin Zhang, Chen-zhuang Du, Chu Wei, et al. Kimi-vl technical report. arXiv preprint arXiv:2504.07491 , 2025. 5 [42] Yu Tian, Min Shi, Yan Luo, Ava Kouhana, Tobias Elze, and Mengyu Wang. Fairseg: A large-scale medical im-age segmentation dataset for fairness learning using seg-ment anything model with fair error-bound scaling. In In-ternational Conference on Learning Representations , pages 44056–44070, 2024. 5 [43] Qinyue Tong, Ziqian Lu, Jun Liu, Yangming Zheng, and Zhe-Ming Lu. Medisee: reasoning-based pixel-level percep-tion in medical images. In Proceedings of the 33rd ACM 
+
+10 International Conference on Multimedia , pages 2742–2751, 2025. 5, 6 [44] Tao Tu, Shekoofeh Azizi, Danny Driess, Mike Schaeker-mann, Mohamed Amin, Pi-Chuan Chang, Andrew Carroll, Charles Lau, Ryutaro Tanno, Ira Ktena, et al. Towards gen-eralist biomedical ai. Nejm Ai , 1(3):AIoa2300138, 2024. 2 [45] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Shenglong Ye, Jie Shao, et al. Internvl3. 5: Advancing open-source multimodal models in versatility, reasoning, and efficiency. 
+
+arXiv preprint arXiv:2508.18265 , 2025. 5 [46] Zhaoqing Wang, Yu Lu, Qiang Li, Xunqiang Tao, Yandong Guo, Mingming Gong, and Tongliang Liu. Cris: Clip-driven referring image segmentation. In 2022 IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) ,pages 11676–11685. IEEE, 2022. 3 [47] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny Zhou, et al. Chain-of-thought prompting elicits reasoning in large lan-guage models. Advances in neural information processing systems , 35:24824–24837, 2022. 2 [48] Chaoyi Wu, Xiaoman Zhang, Ya Zhang, Hui Hui, Yanfeng Wang, and Weidi Xie. Towards generalist foundation model for radiology by leveraging web-scale 2d&3d medical data. 
+
+Nature Communications , 16(1):7866, 2025. 2 [49] Zhuofan Xia, Dongchen Han, Yizeng Han, Xuran Pan, Shiji Song, and Gao Huang. Gsva: Generalized segmentation via multimodal large language models. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 3858–3869. IEEE, 2024. 3 [50] Yunfei Xie, Ce Zhou, Lang Gao, Juncheng Wu, Xianhang Li, Hong-Yu Zhou, Sheng Liu, Lei Xing, James Y Zou, Ci-hang Xie, et al. Medtrinity-25m: A large-scale multimodal dataset with multigranular annotations for medicine. In In-ternational Conference on Learning Representations , pages 6036–6060, 2025. 2 [51] Yuxin Xie, Yuming Chen, Yishan Yang, Yi Zhou, Tao Zhou, Zhen Zhao, Jiacheng Liu, and Huazhu Fu. Core-seg: Reasoning-driven segmentation for complex lesions via rein-forcement learning. arXiv preprint arXiv:2603.05911 , 2026. 2, 3, 5, 7 [52] Weiwen Xu, Hou Pong Chan, Long Li, Mahani Aljunied, Ruifeng Yuan, Jianyu Wang, Chenghao Xiao, Guizhen Chen, Chaoqun Liu, Zhaodonghui Li, et al. Lingshu: General-ist foundation model for unified multimodal medical under-standing and reasoning. IEEE Transactions on Pattern Anal-ysis and Machine Intelligence , 2026. 5 [53] Zhonghao Yan, Muxi Diao, Yuxuan Yang, Ruoyan Jing, Ji-ayuan Xu, Kaizhou Zhang, Lele Yang, Yanxi Liu, Kong-ming Liang, and Zhanyu Ma. Medreasoner: Reinforcement learning drives reasoning grounding from clinical thought to pixel-level precision. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 11577–11585, 2026. 1, 2, 3, 5, 6, 7 [54] Zhao Yang, Jiaqi Wang, Yansong Tang, Kai Chen, Heng-shuang Zhao, and Philip HS Torr. Lavt: Language-aware vision transformer for referring image segmentation. In 
+
+2022 IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 18134–18144. IEEE, 2022. 3[55] Kai Zhang, Rong Zhou, Eashan Adhikarla, Zhiling Yan, Yixin Liu, Jun Yu, Zhengliang Liu, Xun Chen, Brian D Davi-son, Hui Ren, et al. A generalist vision–language founda-tion model for diverse biomedical tasks. Nature medicine ,30(11):3129–3141, 2024. 2 [56] Zheng Zhang, Yeyao Ma, Enming Zhang, and Xiang Bai. Psalm: Pixelwise segmentation with large multi-modal model. In European Conference on Computer Vision , pages 74–91. Springer, 2024. 3 [57] Theodore Zhao, Yu Gu, Jianwei Yang, Naoto Usuyama, Ho Hin Lee, Sid Kiblawi, Tristan Naumann, Jianfeng Gao, Angela Crabtree, Jacob Abel, et al. A foundation model for joint segmentation, detection and recognition of biomedical objects across nine modalities. Nature methods , 22(1):166– 176, 2025. 3 [58] Ziheng Zhao, Yao Zhang, Chaoyi Wu, Xiaoman Zhang, Xiao Zhou, Ya Zhang, Yanfeng Wang, and Weidi Xie. Large-vocabulary segmentation for medical images with text prompts. NPJ Digital Medicine , 8(1):566, 2025. 3 [59] Zongwei Zhou, Md Mahfuzur Rahman Siddiquee, Nima Tajbakhsh, and Jianming Liang. Unet++: Redesigning skip connections to exploit multiscale features in image segmen-tation. IEEE transactions on medical imaging , 39(6):1856– 1867, 2019. 5 [60] Lanyun Zhu, Tianrun Chen, Qianxiong Xu, Xuanyi Liu, Deyi Ji, Haiyang Wu, De Wen Soh, and Jun Liu. Popen: Preference-based optimization and ensemble for lvlm-based reasoning segmentation. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 30231–30240. IEEE, 2025. 3 [61] Lianghui Zhu, Bin Ouyang, Yuxuan Zhang, Tianheng Cheng, Rui Hu, Haocheng Shen, Longjin Ran, Xiaoxin Chen, Li Yu, Wenyu Liu, et al. Lens: Learning to seg-ment anything with unified reinforced reasoning. In Pro-ceedings of the AAAI Conference on Artificial Intelligence ,pages 13952–13960, 2026. 5 
+
+11 Reading Space, Learning Regions: Grounding and Policy Optimization for Medical Reasoning Segmentation 
+
+## Supplementary Material 
+
+6. CSPO: Gradient Derivation and Efficient Dice Computation 
+
+6.1. Unbiased Gradient of the Conditional Expected Reward 
+
+Fix a valid response i, its context ci = ( V (I), h i), and the ground-truth mask M . The language representation hi is detached during the CSPO update. Let ˆ︂ Mi ∼ πθ (· | ci)
+
+be a mask sampled from the factorized Bernoulli policy in Eq. (5) of the main paper. We write ˆ︂ Mi, −j for all sampled actions except the one at cell j.For a ∈ { 0, 1}, let ˆ︂ M j←ai denote the sampled mask with cell j set to a and all other cells held fixed. Define the coun-terfactual reward: 
+
+Qij (a) = R(︁ˆ︂ M j←ai , M )︁ . (15) Flipping cell j gives ˆ︂ M flip( j) 
+
+> i
+
+=ˆ︂ M j←1−ˆ︂ Mij  
+
+> i
+
+. The signed flip reward difference in Eq. (8) of the main paper can there-fore be written as: 
+
+∆ij = (1 − 2ˆ︂ Mij )[︂ R(︁ˆ︂ M flip( j) 
+
+> i
+
+, M )︁ − R(ˆ︂ Mi, M )]︂ 
+
+= Qij (1) − Qij (0) .
+
+(16) The factor 1 − 2ˆ︂ Mij orients both possible flips as the re-ward of foreground relative to background. Thus, for fixed ˆ︂ 
+
+Mi, −j , ∆ij has the same value for either sampled action at cell j.To derive Eq. (9) of the main paper, let Ji(θ) =
+
+Eˆ︂  
+
+> Mi∼πθ(·| ci)
+
+[R(ˆ︂ Mi, M )] . All expectations below are taken at fixed ci and M . Because the action space is finite and the reward has no explicit dependence on θ, we can differenti-ate the finite sum defining Ji. Treating the logits as separate coordinates and differentiating the Bernoulli log probability gives: 
+
+∂J i
+
+∂z θ,ij 
+
+= E[︄ R(ˆ︂ Mi, M ) ∂ log πθ (ˆ︂ Mi | ci)
+
+∂z θ,ij ]︄ 
+
+= E[︂ R(ˆ︂ Mi, M )( ˆ︂ Mij − pθ,ij )]︂ .
+
+(17) Define Sij = R(ˆ︂ Mi, M )( ˆ︂ Mij − pθ,ij ). By factoriza-tion, the conditional distribution of ˆ︂ Mij given ˆ︂ Mi, −j is 
+
+Bernoulli( pθ,ij ). Summing over the two possible actions at cell j yields: 
+
+E[Sij |ˆ︂ Mi, −j ] = pθ,ij (1 − pθ,ij )Qij (1) 
+
+− (1 − pθ,ij )pθ,ij Qij (0) = pθ,ij (1 − pθ,ij )∆ ij .
+
+(18) Taking the expectation over ˆ︂ Mi, −j and applying the chain rule at a differentiable point of the segmentation network gives: 
+
+∇θ Ji(θ) = 
+
+> K
+
+∑︂ 
+
+> j=1
+
+E[∆ ij ] pθ,ij (1 − pθ,ij )∇θ zθ,ij 
+
+= E
+
+⎡⎣
+
+> K
+
+∑︂ 
+
+> j=1
+
+∆ij ∇θ pθ,ij 
+
+⎤⎦ .
+
+(19) Thus, evaluating the sum inside the expectation on one on-policy mask gives an unbiased estimator of ∇θ Ji(θ). The sum accounts for the dependence of all logits on the shared parameters θ.Equation (18) also identifies the source of variance re-moved by conditioning. By the law of total variance, the conditional estimator for a single logit has variance no greater than that of Sij . This guarantee is coordinate-wise. The conditioning set differs across cells, so variance reduc-tion along every direction of the shared parameter gradient does not follow from this result. 
+
+Surrogate loss. Let θ0 denote the parameters used to sam-ple the masks, V ⊆ { 1, . . . , G } the indices of valid re-sponses, and ∆(0)  
+
+> ij
+
+the signed flip reward differences com-puted from those samples. The loss in Eq. (10) of the main paper can be written as: 
+
+LCSPO (θ; θ0) = − 1
+
+G∑︂ i∈V 
+
+> K
+
+∑︂ 
+
+> j=1
+
+pθ,ij sg (︁ ∆(0) 
+
+> ij
+
+)︁ , (20) where sg denotes stop-gradient. Invalid responses con-tribute zero, with the denominator fixed at G. Conditional on the sampled text responses, Eq. (19) implies that the neg-ative gradient of Eq. (20), evaluated at θ = θ0, is an un-biased estimator of the gradient of G−1∑︁ i∈V Ji(θ) at θ0.This identity concerns the gradient at the sampling parame-ters. The surrogate value itself need not equal the negative expected Dice. 16.2. Exact Counterfactual Dice from Pixel Counts 
+
+Let Ω be the annotation pixel grid and let ρ : Ω →{1, . . . , K } be the index map of the nearest-neighbor op-erator U , so that U (ˆ︂ Mi)u =ˆ︂ Mi,ρ (u). For each action cell 
+
+j, define its pixel count nj and its ground-truth foreground count tj as: 
+
+nj =∑︂ 
+
+> u:ρ(u)= j
+
+1, tj =∑︂ 
+
+> u:ρ(u)= j
+
+Mu. (21) These counts use the annotation grid directly. They allow cells to cover unequal numbers of pixels and to contain both foreground and background pixels. The total target fore-ground count is FM =∑︁ Kj=1 tj . For the sampled mask, the predicted foreground count Fi and its intersection count Ci
+
+with the target are: 
+
+Fi =
+
+> K
+
+∑︂ 
+
+> j=1
+
+ˆ︂ 
+
+Mij nj , Ci =
+
+> K
+
+∑︂ 
+
+> j=1
+
+ˆ︂ 
+
+Mij tj . (22) To evaluate either assignment at cell j, first remove its con-tribution from the sampled counts: 
+
+Fi, −j = Fi −ˆ︂ Mij nj , Ci, −j = Ci −ˆ︂ Mij tj . (23) Setting the cell to a then adds an j predicted foreground pix-els and at j intersection pixels. Substituting these counts into the smoothed Hard Dice in Eq. (6) of the main paper gives: 
+
+Qij (a) = 2( Ci, −j + at j ) + εFi, −j + an j + FM + ε , a ∈ { 0, 1}. (24) Equation (24) gives exactly the reward obtained by setting cell j to a, applying U , and scoring the resulting mask. Evaluating it at a = 1 and a = 0 and taking the differ-ence gives the signed flip reward difference ∆ij in Eq. (8) of the main paper. Every comparison uses counts from the original sampled mask, so flips do not accumulate across cells. The cell counts can be accumulated in one pass over Ω,with O(|Ω| + K) preprocessing time. These counts de-pend only on the annotation and the action grid and can be reused across responses to the same input. For each sam-pled mask, computing Fi and Ci takes O(K) time, and evaluating Eq. (24) takes constant time per cell. All K
+
+signed flip reward differences therefore require O(K) time per sampled mask after preprocessing, without materializ-ing flipped masks or rerunning the segmentation network. 
+
+7. Training Objectives and Rewards 
+
+7.1. Supervised Fine-Tuning 
+
+Let T ⋆b be the reference response for input xb = ( Ib, Q b),and let Ab denote its supervised assistant-token positions. The teacher-forced text loss is: 
+
+LCE = −∑︂ b∑︂ t∈A b
+
+log πϕ(T ⋆b,t | xb, T ⋆b,<t )∑︂ 
+
+> b
+
+|A b| . (25) Prompt and padding positions are excluded. For one example, let su be the final foreground probabil-ity at pixel u on the target grid Ω, and let Mu be its binary label. Define ℓBCE (s, m ) = −m log s−(1 −m) log(1 −s).The final-mask terms in Eq. (11) of the main paper are: 
+
+LBCE = 1
+
+|Ω|∑︂ u∈Ω
+
+ℓBCE (su, M u), (26) 
+
+LDice = 1 − 2∑︁ u∈Ω suMu + ε∑︁  
+
+> u∈Ω
+
+su +∑︁ u∈Ω Mu + ε , (27) where ε = 10 −6. When the decoder produces multiple can-didate masks, we supervise the candidate with the lowest sum of the two losses. For coarse-mask supervision, we obtain Mc by adaptive max pooling of M to the resolution of Zc. Let Ωc denote this grid, sc,u = σ(Zc,u ), N+ =∑︁ u∈Ωc Mc,u , and N− =
+
+|Ωc| − N+. We compute the foreground weight separately for each target mask: 
+
+w+ = clip (︃ N−
+
+max( N+, 1) , 1, 20 )︃ . (28) The coarse-mask loss sums the following two terms: 
+
+Lbalanced -BCE = 1
+
+|Ωc|∑︂ u∈Ωc
+
+wu ℓBCE (sc,u , M c,u ), (29) 
+
+LTversky = 1 − TP + ε
+
+TP + 0 .3 FP + 0 .7 FN + ε . (30) Here, wu = w+ at foreground locations and wu = 1 else-where. The soft counts TP , FP , and FN are the sums over 
+
+Ωc of sc,u Mc,u , sc,u (1 − Mc,u ), and (1 − sc,u )Mc,u , re-spectively. The mask losses are averaged over examples. Equation (12) of the main paper combines text, final-mask, and coarse-mask supervision with weights (0 .1, 1.0, 0.3) ,respectively. 
+
+7.2. Rollout Validity and Text Rewards 
+
+For input xb, let Tbi be the i-th of G = 4 sampled re-sponses, and let vbi ∈ { 0, 1} indicate whether it passes the format check. The completion must contain exactly one lit-eral <seg> marker, located inside the answer block, and exactly one occurrence of the corresponding segmentation token ID. Its final token must be a tokenizer EOS or PAD token accepted by the parser. Validity does not depend on matching the ground-truth class name. 2For each valid response, we sample one Bernoulli mask ˆ︂ 
+
+Mbi and score it using the smoothed Hard Dice in Eq. (6) of the main paper. The format check gates the scalar reward passed to the text optimizer: 
+
+rbi ={︄ R(ˆ︂ Mbi , M b), vbi = 1 ,
+
+−1, vbi = 0 . (31) There is no separate bonus for satisfying the format. In-valid responses, including completions that reach the length cap without a recognized terminal token, remain in the text rollout group. 
+
+7.3. Group-Relative Text Policy Optimization 
+
+We use GRPO with the token-level loss normalization of DAPO. For each input xb, we center the rewards over its G
+
+responses: 
+
+¯rb = 1
+
+G
+
+> G
+
+∑︂ 
+
+> i=1
+
+rbi , Abi = sg( rbi − ¯rb), (32) where sg denotes stop-gradient. We do not divide by the reward standard deviation. Every completion token of Tbi 
+
+receives the same response-level advantage Abi .Let ¯πϕ denote the policy used for token scoring and let 
+
+sbit (ϕ) = log ¯ πϕ(Tbi,t | xb, T bi,<t ). The token probability ratio and its clipped counterpart are: 
+
+ρbit (ϕ) = exp (︁ sbit (ϕ) − sg( sbit (ϕold )) )︁ , (33) 
+
+¯ρbit (ϕ) = clip( ρbit (ϕ), 0.8, 1.2) . (34) Token scoring uses temperature-scaled logits. The rollout sampler also applies nucleus sampling and a generation-time bias for <seg> ; neither is applied when computing the ratio. Here, ϕold denotes the text parameters at rollout time. With one optimizer update per rollout batch and unchanged parameters before that update, the old log probability can be computed as a detached copy of the current log probability. The ratio then has forward value one, while its numerator still carries a gradient. The clipped contribution of token t is: 
+
+gbit (ϕ) = min {︁ ρbit (ϕ)Abi , ¯ρbit (ϕ)Abi }︁ . (35) Let B be the number of input groups in the optimizer update and let Lbi be the number of generated tokens included in the loss for Tbi . The text objective is: 
+
+LGRPO (ϕ) = − 1
+
+Ntok 
+
+> B
+
+∑︂ 
+
+> b=1
+> G
+
+∑︂ 
+
+> i=1
+> Lbi
+
+∑︂ 
+
+> t=1
+
+gbit (ϕ),Ntok =
+
+> B
+
+∑︂ 
+
+> b=1
+> G
+
+∑︂ 
+
+> i=1
+
+Lbi .
+
+(36) The denominator counts completion tokens across the entire update batch rather than normalizing each response sepa-rately. It excludes padding added for batching and includes the generated tokens of invalid or truncated responses. Fol-lowing DAPO, we omit the reference-policy KL term. We retain symmetric clipping and do not use dynamic resam-pling or length-dependent reward shaping. 
+
+7.4. Gradient Paths During Reinforcement Learn-ing 
+
+The two branches use the same rollouts. For valid re-sponses, the sampled mask provides both the scalar reward for GRPO and the counterfactual reward differences for CSPO. The text branch treats the mask reward as a con-stant and updates only ϕ. The spatial branch detaches the contextual language representations and the counterfactual differences. Its gradient passes through the Bernoulli prob-abilities to AffiConn and the mask decoder, with zero con-tribution from invalid responses. Under these stop-gradient conventions, Eq. (14) of the main paper gives: 
+
+∇ϕLRL = ∇ϕLGRPO , ∇θ LRL = ∇θ LCSPO . (37) The reinforcement learning stage does not include super-vised losses. 
+
+8. Construction of ComLesion++-24K 
+
+8.1. Source Datasets and Candidate Records 
+
+We extend ComLesion-14K with samples from three public datasets. RAOS contributes CT images for organ segmen-tation, including scans from a collection that covers post-operative anatomy. FairSeg contributes scanning laser oph-thalmoscopy (SLO) fundus images with optic disc and optic cup masks. From autoPET, we use CT images with tumor masks from the paired FDG-PET/CT collection. Each can-didate is a 2D image or slice paired with a binary mask for one target label. Figure 6 shows representative examples from the three added sources alongside examples from the inherited release. 
+
+8.2. Difficulty Scoring 
+
+Following the difficulty-aware curation strategy of ComLesion-14K, we use the errors of conventional seg-mentation models to rank candidates. For each source and target label, the scoring pipeline fits label-specific binary segmenters on up to 500 randomly selected examples and scores the full candidate pool for that label. We use U-Net++, Swin-Unet, and TransUNet. Only candidates with a Dice score from all three models are eligible for filtering. For candidate s, let Dm(s) be the Dice of the 3Head   
+
+> Crossmoda 2021 BraTS 2021 ISLES
+> MRI MRI MRI
+
+Eye   
+
+> OCTA OCT SLO FairSeg AMD-SD DRAC 2022
+
+Neck 
+
+> TG3K Ultrasound TN3K Ultrasound
+
+Lung    
+
+> siim-acr-pneumothorax
+> MSD_Lung FUMPE
+> X-Ray CT CT
+
+Breast 
+
+> BUSI
+> Ultrasound
+
+Abdomen        
+
+> CT CT CT LITS MSD_Colon MSD_Hep aticVessel
+> CT MRI MSD_ Pancreas CT CT QUBIQ 2021 KITS ATLAS
+
+Skin  
+
+> Dermoscopic
+> ISIC2017 ISIC2016 ISIC2018 Dermoscopic Dermoscopic Visible-light Photography FUSC2021
+
+Foot  
+
+> CT CT RAOS autoPET
+
+Whole Body 
+
+Heart 
+
+> emidec MRI
+
+Figure 6. Anatomical overview of ComLesion++. Representative images are grouped by anatomical region and labeled with their imaging modalities and source datasets. Segmentation targets are highlighted on the images. 
+
+thresholded prediction from model m. Its difficulty is: 
+
+d(s) = 1 − 13
+
+> 3
+
+∑︂ 
+
+> m=1
+
+Dm(s). (38) Larger values indicate lower mean overlap. These scores are used for curation before the downstream train/test split; they are not held-out performance estimates for the scoring models. 
+
+Stage 1: Clauset-style tail fitting. We fit a continuous power-law tail separately for each source and target label. For each candidate cutoff a > 0, let Ta = {s : d(s) ≥ a}
+
+and na = |T a|. We consider observed positive difficulty values that leave at least 30 candidates in the tail. If more than 200 cutoffs are eligible, we evaluate up to 200 cutoffs at evenly spaced ranks. The maximum-likelihood estimate 40 3,000 6,000 9,000 12,000 15,000 CT T1ce-MRI SLO x-ray 
+
+> fl air-MRI Ultrasound OCT MRI Dermoscopy T1w MRI OCTA DE-MRI visible-light photography
+> 12,980 2,537 1,640 1,566 1,067 1,029 1,007 852 641 202 196 168 132
+
+(a) Imaging modalities 24,017 
+
+> Total samples
+
+Whole body 
+
+8,699 
+
+Head 
+
+4,456 
+
+Abdomen 
+
+3,808 
+
+Eye 
+
+2,843 
+
+Lung 
+
+2,241 
+
+Neck 954 Skin 641 Heart 168 
+
+Foot 132 Breast 75 (b) Anatomical groups Liver Tumor 
+
+> Intestine
+
+Pneumothorax 
+
+Brain necrotic tumor core 
+
+Brain peritumoral edema 
+
+Necrotic tumor core 
+
+Pnacreas Cancer 
+
+> Optic Cup
+
+Ischemic Stroke Lesion 
+
+Optic Disc 
+
+> Thyroid Nodule
+
+Stomach Pancreas 
+
+Pigmented lesion 
+
+> Esophagus
+
+Duodenum     
+
+> Liver Spleen
+> Bladder
+> Left kidney Right kidney
+> Kidney Tumor
+> Lung cancer
+> Brain enhancing tumor
+> Pigment epithelial detachment Right Femoral Head
+> Left Femoral Head Rectum
+> Gallbladder Thyroid
+> Pulmonary Embolism Ellipsoid Zone
+> Colon cancer primaries
+> Liver tumor Kidney Cyst Left Adrenal Gland
+> Subretinal fl uid Right Adrenal Gland
+> Ulcer
+> Subretinal hyperre fl ective material
+> Tumor
+> Myocardial infarction
+> Intraretinal Microvascular Abnormalities
+> Nonperfusion Areas
+> Intraretinal fl uid Vestibular schwannomas
+> No-re fl ow
+> Malignant breast tumor
+> Neovascularization
+> Benign breast tumor
+> Prostate
+> Pancreatic-lesion
+> Seminal Vesicles
+> Colon
+
+(c) Target labels 
+
+Figure 7. Composition of ComLesion++-24K across both splits. Left: record counts by imaging modality or sequence label. Center: record counts by anatomical reporting group. Right: a frequency-based word cloud of target labels, including lesions and anatomical structures. 
+
+of the exponent is: ˆ︁ 
+
+α(a) = 1 + na∑︁ 
+
+s∈T a log( d(s)/a ) . (39) For cutoffs with a finite estimate, we compare the fitted CDF 1 − (d/a )1−ˆ︁ α(a) with the empirical tail CDF at the sorted tail observations. We select the cutoff with the small-est maximum absolute discrepancy and retain candidates at or above it. The fitted tail provides an adaptive screening threshold for each group. 
+
+Stage 2: Knee selection within the tail. We sort the re-tained candidates from highest to lowest difficulty and nor-malize both rank and difficulty to the unit scale. On this empirical rank–difficulty curve, we use a geometric rule in-spired by Kneedle: we join the two endpoints with a straight line and take the point with the largest perpendicular dis-tance to that line as the knee. We retain the prefix from the highest-difficulty candidate through the knee, inclusive. Both stages operate independently for each source and tar-get label. Table 5 reports the number of records retained at each stage. 
+
+8.3. Instruction Records and Split Construction 
+
+For each retained image–mask pair, we instantiate asegmentation query from templates using the modality, anatomy, and target name. The binary mask is retained as pixel-level supervision, and bounding boxes are derived from its connected components. For the added records, we generate reference rationales with GPT-5.5, conditioned on the image, its reference mask, and the source metadata. The prompt requests two paragraphs: one describing the anatomy and target appearance, and one explaining the vi-sual cues for locating and separating the target. It instructs 
+
+Table 5. Construction of ComLesion++-24K. The scoring and tail-fitting columns apply to the three added sources. Counts refer to image–target records, rather than patients or volumes. 
+
+Source Scored After tail fit Train Test Final total RAOS 84,309 33,004 7,135 1,449 8,584 FairSeg 20,000 7,024 1,366 274 1,640 autoPET 20,211 331 95 20 115 Added records 124,520 40,359 8,596 1,743 10,339 ComLesion-14K – – 11,257 2,421 13,678 ComLesion++-24K – – 19,853 4,164 24,017 
+
+the model to use the mask to locate the target without men-tioning the annotation in the rationale. We split the selected records separately within each source by their case or volume identifiers. A seeded greedy assignment targets a 5:1 train-to-test ratio by record count while keeping each source–case group intact. No such group occurs in both partitions among the added records. We preserve the original ComLesion-14K split and append the new records to their corresponding partitions. This adds 8,596 training and 1,743 test records, yielding 19,853 train-ing and 4,164 test records in total. 
+
+8.4. Dataset Composition 
+
+The 24,017 records represent 26 named source datasets: 23 in the inherited release and three added here. The combined dataset contains 54 target labels as recorded in the meta-data, covering both lesions and anatomical structures. The training split contains all 54 labels, and the test split con-tains 53. All nine samples labeled Seminal Vesicles 
+
+are in the training split. Figure 7 shows the distributions of imaging modalities (a), anatomical groups (b), and target la-bels (c) across the training and test sets. The modality panel 5reports 13 imaging labels, counting MRI sequence labels separately; CT is the largest group with 12,980 records. For the anatomical panel, we normalize capitalization yielding ten reporting groups. 
+
+8.5. Prompts for Reference Rationale Generation 
+
+We use the following prompts to generate reference ratio-nales for the added samples. Fields in braces are filled with sample metadata. The user message is followed by the orig-inal image and its binary target mask, in that order. 
+
+System prompt. 
+
+You are an expert medical imaging analyst. You will be provided with: - A medical image. - A binary segmentation mask indicating the target structure. - Metadata: Modality: {modality} Anatomical Context: {anatomy} Target Structure Category: {target_type} Target Structure: {class_name} The target structure may be an organ, anatomical structure, lesion, tumor, nodule, or other clinically relevant region. The segmentation mask indicates the exact target region. Use it only to identify the target location and extent. All descriptions and reasoning must remain grounded in the visual appearance of the image. Your task is to generate a concise medical segmentation rationale consisting of two paragraphs. Step 1: Anatomical and Target Perception Describe the overall anatomical context expected in a typical {modality} image of the {anatomy}. Then describe the target structure, namely {class_name}, as it appears in the image, including anatomical location, spatial relationship to surrounding structures, shape and morphology, boundary characteristics, intensity /echogenicity / signal appearance, internal texture or heterogeneity, and visually distinctive features. This paragraph should simulate the initial visual assessment performed by an experienced clinician. Step 2: Segmentation-Oriented Localization Reasoning Explain how the target structure can be accurately localized and separated from surrounding tissues. Use observations from Step 1as evidence. Explain foreground-background differences, boundary-defining visual cues, challenging or ambiguous borders if present, and how nearby anatomical structures can be distinguished from the target structure. Focus on visual localization rather than diagnosis. Requirements: - Write in fluent medical English. - Use exactly two paragraphs. - Paragraph 1 corresponds to Step 1. - Paragraph 2 corresponds to Step 2. - Do not mention masks, annotations, contours, labels, segmentation maps, ground-truth information, or the fact that two images were provided. - Do not refer to yourself. - Do not output lists or bullet points. - Keep the total length between 100 and 150 words. - Return valid JSON only, with exactly these keys: {"step1": "...", "step2": "...", "cot": "step1 paragraph\n\nstep2 paragraph"} 
+
+User prompt. 
+
+Generate a segmentation-oriented medical rationale for this sample. Metadata: - Dataset: {dataset} - Modality: {modality} - Anatomical Context: {anatomy} - Target Structure Category: {target_type} - Target Structure: {class_name} - Label ID: {label} - Volume ID: {volume_id} - Image Name: {image_name} Input images: - Image 1: the original medical image. - Image 2: a binary mask that identifies the target structure. Use it only to locate the target region; do not mention it in the output. 
+
+9. Baseline Evaluation Protocol 
+
+Evaluation data and scoring. We evaluate the baselines in Table 1 of the main paper on all 4,164 test samples of ComLesion++-24K and all 2,480 samples in the official U-MRG-14K test split. Language-conditioned methods use the dataset question and their method-specific prompt. The four conventional segmentation models take the image as input. For each sample, we compute Hard Dice and IoU be-tween the binary prediction and the target on the evaluation grid of the corresponding method. For nonempty unions, 6the two scores are: 
+
+Dice i = 2|ˆ︂ Mi ∩ Mi||ˆ︂ Mi| + |Mi| , IoU i = |ˆ︂ Mi ∩ Mi||ˆ︂ Mi ∪ Mi| . (40) When both binary masks are empty, the mask scorer assigns both overlaps a value of one. A sample is counted toward 
+
+Fail when both reported scores are zero. We average the scores over the full test split. 
+
+9.1. Conventional Segmentation Models 
+
+We train U-Net++, TransUNet, Swin-Unet, and nnU-Net separately on the training split of each benchmark. The training split is partitioned into optimization and validation subsets with a 10% validation target, stratified by source and target category. U-Net++, the hybrid CNN–Transformer TransUNet, and the Swin-T encoder with a symmetric U-Net decoder are trained from scratch under a common recipe. Images and targets are padded to a square and re-sized to 256 × 256 , using bilinear interpolation for images and nearest-neighbor interpolation for masks. Training uses random horizontal and vertical flips and rotations in multi-ples of 90 ◦.The three models are optimized for 200 epochs with a batch size of 8, AdamW, an initial learning rate of 10 −4,weight decay of 10 −4, and cosine learning-rate decay. The training loss is the sum of BCE and Soft Dice losses. We evaluate the checkpoint with the highest validation Dice. At test time, logits are bilinearly restored to the padded image size, cropped back to the original image extent, and bina-rized at a foreground probability of 0.5. For nnU-Net, we use the nnU-Net v2 planner and pre-processor, the 2D full-resolution configuration, and fold 0 constructed from the same optimization and validation in-dices. We use the default nnUNetTrainer schedule and evaluate its final fold-0 checkpoint. 
+
+9.2. Box-Prompted General and Medical-Specific Models 
+
+Each checkpoint in Table 6 receives the dataset question with a localization instruction that specifies the expected output format and coordinate convention. The vision-capable checkpoints also receive the test image through their respective image processors. HuatuoGPT-o1-8B is text-only: its box prediction is conditioned on the question and original image dimensions, and the image is provided to MedSAM2. All checkpoints in this group use greedy generation and are evaluated as released. 
+
+Prompting and output parsing. The Qwen and Lingshu instructions request one JSON box for each disconnected target region. InternVL uses the referring expression in-side <ref> tags and its dynamic image tiling pipeline. GLM uses its native pinpointing instruction and box mark-ers; Kimi uses a JSON list of normalized bbox 2d entries. Thinking is disabled in the chat templates for Qwen3.8 and GLM. The MedGemma adapter pads the image to a centered square and parses the box 2d predictions from the final response. The HuatuoGPT adapter parses pixel-coordinate boxes from the Final Response section. For an image of width W and height H, a coordinate pair 
+
+(x, y ) normalized to [0 , S ] is mapped to (W x/S, Hy/S ),where S = 1000 or S = 1 as specified in the table. For MedGemma, we first convert YXYX to XYXY, scale both axes by the side length of the padded square divided by 1000, and subtract the left and top padding offsets. The resulting boxes are clipped to the original image extent, and boxes with nonfinite coordinates or zero area are discarded. The evaluator retains at most 32 usable boxes per response. Response format and box usability are tracked sepa-rately. For example, a geometrically valid box recovered from text surrounding a JSON list can still prompt Med-SAM2. A response from which no usable box is recovered produces an empty prediction. 
+
+Shared box-to-mask conversion. All boxes from Ta-ble 6 are passed to the same MedSAM2 checkpoint, 
+
+MedSAM2 latest.pt , with the SAM 2.1 Hiera-T con-figuration at an input size of 512 × 512 . MedSAM2 en-codes the original RGB image and uses each recovered box as a geometric prompt. With multimask output enabled, we select the candidate with the highest decoder-predicted IoU for each box. We threshold the mask logits at zero and take the union of the selected masks in the original image grid: 
+
+k⋆j = arg max 
+
+> k
+
+ˆ︁ q jk ,ˆ︂ M =
+
+> J
+
+⋃︂ 
+
+> j=1
+
+{u : zjk ⋆j (u) > 0},
+
+(41) where J is the number of usable boxes, ˆ︁ q jk is the decoder’s quality score for candidate k of box j, and zjk (u) is its mask logit at image pixel u. The union preserves separate predicted regions when a response contains more than one box. 
+
+9.3. Grounding-Specific Segmentation Methods 
+
+Table 7 distinguishes the released or author-provided check-points from the models trained on the target benchmark. For the four local adaptations, we initialize Qwen3-VL-8B-Instruct and MedSAM2 separately for each benchmark and retain each method’s text-to-mask interface. 
+
+Released and author-provided checkpoints. Seg-Zero uses its original single-target grounding prompt on an 840 ×
+
+840 input. Its parser maps the generated coordinates back to the original image before passing the box and two points to 7Table 6. Checkpoints and grounding conventions for the shared box-to-MedSAM2 evaluation. XYXY lists the two corners in (x, y ) order; YXYX lists them in (y, x ) order. The token column gives the maximum number of new tokens.                                                     
+
+> Method Checkpoint Requested output coordinates Tokens Qwen3-VL-4B Qwen/Qwen3-VL-4B-Instruct JSON bbox 2d , XYXY in [0 ,1000] 256 Qwen3-VL-8B Qwen/Qwen3-VL-8B-Instruct Same Qwen grounding format 256 Qwen3-VL-30B-A3B Qwen/Qwen3-VL-30B-A3B-Instruct Same Qwen grounding format 256 Qwen3.8-27B Qwen/Qwen3.8-27B Same Qwen grounding format 256 InternVL3.5-8B OpenGVLab/InternVL3 5-8B <ref> prompt; bracketed XYXY in [0 ,1000] 256 GLM-4.6V-Flash zai-org/GLM-4.6V-Flash Native grounding markers; XYXY in [0 ,1000] 256 Kimi-VL-A3B moonshotai/Kimi-VL-A3B-Instruct JSON bbox 2d , XYXY in [0 ,1] 256 MedGemma-1.5-4B google/medgemma-1.5-4b-it JSON box 2d , YXYX in [0 ,1000] on a padded square 1,000 Lingshu-7B lingshu-medical-mllm/Lingshu-7B JSON bbox 2d , XYXY in [0 ,1000] 256 HuatuoGPT-o1-8B FreedomIntelligence/HuatuoGPT-o1-8B <box> tags in original image pixels, parsed from the final-response section 2,048
+
+Table 7. Grounding-specific baselines in Table 1 of the main paper. The dagger marks adaptations trained separately on the corresponding benchmark. The token column gives the maximum number of new tokens at test time.                               
+
+> Method Evaluated checkpoint or training schedule Input to the mask decoder Tokens Seg-Zero-7B Ricky06662/Seg-Zero-7B One predicted box and two positive points; SAM2 Hiera-Large 1,024 MedReasoner-7B zzzyzh/MedReasoner-Soft-7B One predicted box and two positive points; MedSAM2 2,048 CORE-Seg (3B) Author-provided checkpoint; Qwen2.5-VL-3B-Instruct base Last generated <seg> state through the residual connector and attention pooling 768 LISA †5,000 updates, including 100 warmup updates; final checkpoint One projected [SEG] state 64 MediSee †5,000 updates, including 100 warmup updates; final checkpoint Fused [SEG] and [BBOX] states; semantic prompt and re-gressed box 64 MedPLIB †Three epochs for the vision-language expert, ten for the grounding ex-pert, and three for the fused model; final stage-IV checkpoint First generated <seg> state through the text projector 96 LENS †One mask-alignment epoch followed by one joint RL and mask-supervision epoch; final checkpoint 64 continuous queries mapped to a sparse mask prompt 256
+
+SAM2 Hiera-Large. MedReasoner uses its batch-evaluation prompt with reasoning enabled and its native box-and-point parser. Its geometric prompts are passed to MedSAM2. Both methods select the mask with the highest predicted quality score. CORE-Seg uses its original reasoning prompt and decodes the mask from the last generated <seg> state. A response without that token produces an empty mask. 
+
+Locally trained adaptations. LISA and MediSee use short supervised answers without a reasoning trace. LISA optimizes text CE plus 2LBCE + 0 .5LDice . Its evaluator requires one [SEG] token. MediSee adds a box regression term with weight 2 to the same CE and mask losses. Its eval-uator requires one [SEG] followed by one [BBOX] . Gated fusion of the two hidden states feeds a semantic prompt head and a box regression head, whose outputs jointly con-dition MedSAM2. MedPLIB uses direct answers within an <answer> 
+
+block. The vision-language expert is trained with CE, and the grounding expert is trained with CE plus BCE and five times the Dice loss. The fused stage uses two experts with top-1 routing and optimizes CE plus twice the BCE loss and half the Dice loss. At test time, the evaluator uses the first <seg> token in a valid answer when multiple such to-kens are generated. Invalid answers receive zero overlap scores. LISA, MediSee, and MedPLIB score masks on the 
+
+512 × 512 target grid used by their evaluators. LENS first trains its continuous query and mask pathway with the text backbone frozen and reference box text sup-plied as context. In the joint stage, it samples four responses per question and combines a reasoning-format reward with squared box IoU and squared mask IoU, alongside BCE and Dice supervision. At test time, the 64 learned queries are appended after the generated response and mapped to a sparse prompt. The parsed text box is recorded as a lo-calization prediction; the mask is decoded from the learned prompt and resized to the original image grid. 
+
+10. Implementation Details 
+
+Backbones and trainable parameters. The 3B and 8B variants use Qwen2.5-VL-3B-Instruct and Qwen3-VL-8B-Instruct, respectively. Both initialize the seg-mentation branch from the same MedSAM2 checkpoint (MedSAM2 latest.pt , SAM 2.1 Hiera-T). The Qwen branch uses its native image processor, while the Med-SAM2 branch receives RGB images resized to 512 × 512 
+
+and normalized with ImageNet statistics. Target masks are resized to the same grid using nearest-neighbor interpola-tion. We keep the MedSAM2 image and prompt encoders, the IoU prediction head, and the objectness head and to-ken frozen. The trainable parameters are the Qwen LoRA adapters, the token-specific input and output parameters for <answer> and <seg> , AffiConn, and the remaining 8Table 8. Learning rates for AFFIRM-Seg. RL values are the base learning rates before scheduling.               
+
+> Parameter group SFT RL Qwen attention LoRA 2×10 −510 −6
+> Token-specific parameters 2×10 −410 −6
+> AffiConn 10 −410 −5
+> MedSAM2 mask decoder 10 −510 −5
+
+mask decoder parameters. LoRA is applied to the query, key, value, and output projections of attention, with rank 16, scaling parameter 32, and dropout 0.05 during SFT. Dropout is disabled during RL. 
+
+AffiConn dimensions. We extract the final-layer state of 
+
+<seg> and the answer token states preceding it within the answer block. A shared layer normalization and lin-ear projection map these states from width 2,048 (3B) or 4,096 (8B) to width 256. Four learnable 256-dimensional prompt queries interact with the projected states through two two-way attention blocks. Each block uses eight at-tention heads and a feed-forward width of 512. The sparse branch produces four 256-dimensional MedSAM2 prompt embeddings. The dense branch operates on the 32 ×32 MedSAM2 im-age embedding, with 256 channels. It uses two affinity gat-ing blocks with a matching dimension of 64. The convolu-tional mixer in each block expands the channels from 256 to 512 with a 3 × 3 convolution and projects them back to 256 with a 1 × 1 convolution. The coarse head predicts one logit per location on the 32 ×32 grid. We bilinearly resize the sig-moid probabilities to 128 × 128 , the input size of the Med-SAM2 mask prompt encoder. The encoded coarse prompt and the learned dense residual are added on the 32 × 32 
+
+embedding grid. 
+
+Supervised fine-tuning. We optimize Eq. (12) with 
+
+(λtext , λ mask , λ coarse ) = (0 .1, 1.0, 0.3) . The reference re-sponse contains an answer block and one <seg> token. The SFT batch size is 32 image–query pairs per optimizer update. We use AdamW with constant learning rates as listed in Table 8. 
+
+Reinforcement learning and action grid. RL starts from the final SFT checkpoint and runs for one epoch. We sam-ple G = 4 responses per query using temperature 0.7, top-p
+
+0.9, and an additive generation logit bias of 0.5 for <seg> .A full rollout batch contains 16 responses from four queries and is used for one optimizer update. The text branch uses the group-centered GRPO objective described in the train-ing objectives appendix. AdamW uses a warmup over the first 5% of updates followed by linear decay. Both stages use BF16 mixed precision, seed 42, and gradient norm clip-ping at 1.0. Weight decay is 0.01, with zero decay for the token-specific parameter group during SFT. For each valid response, the selected decoder logits are bilinearly resized to a 64 × 64 action grid before the sig-moid. We draw one binary mask by sampling the 4,096 Bernoulli actions. The sampled mask is then resized to the 
+
+512 × 512 target grid using nearest-neighbor interpolation for Hard Dice scoring. The 32 × 32 coarse prompt remains continuous throughout RL; the Bernoulli actions are defined on the final decoder prediction. 
+
+Inference and mask evaluation. We generate responses greedily from the image and query, without a reference re-sponse or a generation logit bias. The evaluator checks the response structure, termination, and presence of exactly one 
+
+<seg> token in the answer. For valid responses, we en-code the generated sequence and pass its contextual states through AffiConn. We select the mask candidate with the highest decoder-predicted IoU. We bilinearly resize the selected decoder logits to the 
+
+512 × 512 evaluation grid and assign a pixel to the fore-ground when its sigmoid probability is strictly above 0.5. Inference uses deterministic masks at this resolution. 
+
+11. More Experimental Details 
+
+We break down the ComLesion++-24K results in Table 1 of the main paper by imaging modality and segmentation target. We use the saved predictions of AFFIRM-Seg at the end of supervised fine-tuning (SFT) and after reinforcement learning (RL) for both the 8B and 3B variants. All four checkpoints were evaluated on the same 4,164 test samples. We group these samples separately by imaging modality or sequence (13 groups) and by target label (53 of the 54 la-bels in the full dataset). For each group, we average the per-sample Dice scores and express the mean as a percent-age. We compute the change after RL as the difference be-tween the RL and SFT means for the same model size and group, in percentage points (pp). The overall Dice in Ta-ble 1 weights each group by its number of test samples. 
+
+Overall results. After RL, overall Dice increases from 40.28% to 47.17% for the 8B variant and from 37.98% to 46.82% for the 3B variant. The respective gains are 6.89 and 8.84 pp. The 3B variant shows a larger gain from its SFT checkpoint, and the overall difference between the two variants narrows from 2.30 pp after SFT to 0.35 pp after RL. 
+
+Results by imaging modality. Figure 8 shows that mean Dice increases after RL in all 13 modality or sequence groups for the 8B variant and in 12 of 13 groups for the 3B variant. CT accounts for 2,128 of the 4,164 test samples 9Modality n                        
+
+> CT 2,128
+> T1ce-MRI 494
+> SLO 274
+> X-ray 271
+> Ultrasound 210
+> FLAIR MRI 203
+> OCT 167
+> Dermoscopy 151
+> MRI 128
+> T1w MRI 39
+> DE-MRI 37
+> OCTA 35
+> Visible-light photography 27
+> 025 50 75 100
+> Mean Dice (%)
+> +6.67 +3.95 +5.82 +12.38 +8.66 +5.59 +11.81 +6.79 +3.71 +2.96 +4.91 +9.59 +20.16
+> Δpp
+> AFFIRM-Seg 8B
+> 025 50 75 100
+> Mean Dice (%)
+> +9.29 +7.90 +14.50 +10.31 +4.30 +5.57 +13.38 +10.49 +1.48
+> −0.56
+> +2.91 +6.15 +1.29
+> Δpp
+> AFFIRM-Seg 3B
+> SFT RL
+
+Figure 8. Mean Dice by imaging modality or sequence on the ComLesion++-24K test set. Open blue circles denote SFT check-points and filled pink circles denote RL checkpoints. The column to the right of each panel gives the signed change from SFT to RL in percentage points. Rows are ordered by the number of test sam-ples n.
+
+(51.1%). Its gains of 6.67 pp for 8B and 9.29 pp for 3B con-tribute 3.41 and 4.75 pp, respectively, to the corresponding overall gains. Both variants also gain more than 10 pp on X-ray and optical coherence tomography (OCT). The gain within a modality and its contribution to the overall score depend on different quantities. For example, visible-light photography has the largest gain for 8B (20.16 pp), with 27 test samples. For 3B, the largest modality-level gain is on scanning laser ophthalmoscopy (SLO), where mean Dice increases from 36.50% to 51.00%. T1-weighted MRI ( n = 39 ) is the only group with a decrease for 3B (−0.56 pp), and the 8B variant gains 2.96 pp on the same samples. 
+
+Results by segmentation target. Figure 9 shows higher mean Dice after RL for 49 of the 53 target labels in the 8B variant and for 48 in the 3B variant. Both variants improve on 46 labels. For intestine, the most frequent target ( n =279 ), Dice increases by 12.6 pp for 8B and 7.6 pp for 3B. For the left kidney ( n = 118 ), Dice increases by 5.7 pp for 8B and 21.7 pp for 3B, with both variants reaching about 70% after RL. Dice decreases for both variants on the right femoral head ( n = 44 ), by 2.8 pp for 8B and 0.4 pp for 3B. The target breakdown also shows how the gains within SLO are distributed. The 274 SLO samples are evenly split between optic cup and optic disc targets. For 3B, Dice in-creases by 18.7 pp for the optic cup and 10.3 pp for the optic disc, yielding the 14.50 pp gain for SLO reported in Fig. 8. For 8B, the corresponding gains are 3.6 and 8.1 pp. Thus, both targets improve for both model variants, with the larger SLO gain for 3B driven primarily by the improvement on the optic cup. 
+
+12. Motivating Controlled Interventions on Spatial Reasoning 
+
+The Conclusion proposes controlled interventions to iden-tify which aspects of generated language influence spatial predictions. As a first step, we examine whether the local-ization cues in the model’s chain of thought (CoT) agree with the annotated target region and how that agreement re-lates to segmentation accuracy. 
+
+Evaluation protocol. We analyze the outputs generated by AFFIRM-Seg (8B) after RL on all 4,164 ComLesion++-24K test samples. For each sample, we give Qwen4-Max the original image, the segmentation query, the target label, a copy of the image with the ground-truth mask overlaid, and the generated text inside the <think > block. The ref-erence overlay lets the judge check whether a stated spatial cue points to the annotated region. We collect the grades in-dependently of the final answer, predicted mask, and Dice score, then pair each grade with the Dice score from the original segmentation evaluation. All grades are assigned automatically. 
+
+Spatial grounding rubric. Grade 0 indicates an explicit spatial claim that conflicts with the annotated target loca-tion. Grade 1 indicates that the CoT provides no usable image-specific localization cue. Grade 2 indicates a correct coarse location, and grade 3 indicates a specific, verifiable cue that correctly locates the target, such as a spatial relation to a visible landmark. When the available image evidence is insufficient to verify a claim needed for grading, the judge assigns an unverifiable label. The judge also returns a short quotation from the CoT and a brief justification. 
+
+Association with segmentation accuracy. Qwen4-Max assigns an ordinal grade to 4,060 samples and marks 104 as unverifiable (Fig. 10). Mean Dice rises from 43.21% for explicit localization errors to 46.23% for CoTs without a usable localization cue, 51.62% for correct coarse localiza-tion, and 52.25% for specific and correct localization. The gap between the highest and lowest grades is 9.04 percent-age points. The rank association across gradable samples is weak (Spearman’s ρ = 0 .128 ), and the Dice distributions overlap substantially across grades (Fig. 11). The test sam-ple whose output lacked the segmentation token still con-tained a complete CoT and retains its original Dice of zero. Excluding the eight judgments flagged by the verbatim quo-tation check yields ρ = 0 .129 .
+
+Implications for controlled interventions. The larger differences occur between CoTs with incorrect or miss-ing localization cues and those with correct cues. Mean Dice differs by only 0.63 percentage points between correct 10 Intestine 279 
+
+Pneumothorax 271 
+
+Liver Tumor (CT) 249 
+
+necrotic tumor core 213 
+
+brain necrotic tumor core 203 
+
+brain peritumoral edema 203 
+
+Pancreas Cancer 167 
+
+pigmented lesion 151 
+
+Esophagus 147 
+
+Optic Cup 137 
+
+Optic Disc 137 
+
+Thyroid Nodule 131 
+
+Stomach 121 
+
+left kidney 118 
+
+Ischemic Stroke Lesion 116 
+
+Pancreas 108 
+
+right kidney 102 
+
+Duodenum 91 
+
+spleen 87 
+
+liver 83 
+
+Lung cancer 83 
+
+brain enhancing tumor 78 
+
+pigment epithelial detachment 74 
+
+Rectum 61 
+
+Kidney Tumor 57 
+
+Thyroid 57 
+
+Bladder 56 
+
+Gallbladder 50 
+
+Left Femoral Head 47 
+
+Pulmonary Embolism 45 
+
+Right Femoral Head 44 
+
+liver tumor (T1w MRI) 39 
+
+Ellipsoid Zone 34 
+
+subretinal fluid 34 
+
+colon cancer primaries 32 
+
+Left Adrenal Gland 30 
+
+myocardial infarction 27 
+
+ulcer 27 
+
+Kidney Cyst 24 
+
+Right Adrenal Gland 23 
+
+Tumor 20 
+
+Intraretinal Microvascular Abnormalities 19 
+
+subretinal hyperreflective material 17 
+
+malignant breast tumor 12 
+
+Nonperfusion Areas 12 
+
+vestibular schwannomas 12 
+
+benign breast tumor 10 
+
+no-reflow 10 
+
+intraretinal fluid 8
+
+Neovascularization 4
+
+pancreatic-lesion 2
+
+Colon 1
+
+Prostate 1
+
+Target category n
+
+Mean Dice (%) 
+
+8B SFT 8B RL 3B SFT 3B RL 
+
+26.5 39.1 30.3 37.9 31.3 43.6 34.0 44.3 45.3 47.6 41.7 46.0 41.2 45.1 37.9 45.5 44.7 49.1 39.6 48.0 32.1 37.7 34.4 40.0 46.1 52.9 48.9 54.5 66.8 73.6 64.2 74.7 37.4 45.7 33.2 42.1 49.0 52.5 31.9 50.6 43.3 51.4 41.1 51.4 62.2 66.0 62.7 66.3 35.0 36.5 27.0 36.4 64.6 70.4 48.9 70.5 13.4 16.1 16.5 17.5 26.5 36.5 17.5 31.7 52.1 59.5 54.5 62.5 21.6 23.5 15.5 24.6 56.2 63.8 51.4 63.2 60.1 64.4 44.8 61.9 52.3 60.0 51.2 58.6 31.3 34.4 26.0 33.6 25.4 34.2 19.8 32.7 33.1 43.8 24.8 36.6 42.9 39.6 35.1 42.8 40.9 63.7 56.8 64.6 55.0 61.6 52.7 63.5 31.9 43.5 22.9 45.0 76.1 80.0 56.7 77.7 26.5 35.3 33.8 35.2 72.6 69.9 69.5 69.2 31.9 34.8 28.5 28.0 31.4 44.8 17.0 35.4 22.6 40.3 30.5 39.7 26.7 38.0 34.0 37.1 24.8 36.7 33.6 36.5 17.6 19.4 21.1 22.1 26.1 46.3 45.4 46.7 11.9 17.3 15.6 14.7 22.2 34.7 27.8 39.0 32.7 41.7 41.0 42.8 7.7 17.3 13.9 20.6 28.1 37.7 29.2 41.6 80.4 80.6 82.6 80.9 34.1 47.1 41.3 47.5 22.2 35.4 35.6 41.7 59.3 61.8 58.1 58.5 8.1 21.5 13.3 21.5 23.5 36.0 20.5 37.2 14.4 13.9 10.1 13.3 43.7 66.8 58.6 66.8 0.0 0.0 0.0 0.0 1.3 16.7 30.9 52.2 
+
+RL − SFT (pp) 
+
+8B 3B 
+
++12.6 +7.6 +12.4 +10.3 +2.3 +4.3 +3.9 +7.6 +4.4 +8.4 +5.6 +5.6 +6.8 +5.6 +6.8 +10.5 +8.2 +8.9 +3.6 +18.7 +8.1 +10.3 +3.8 +3.7 +1.4 +9.4 +5.7 +21.7 +2.7 +1.0 +9.9 +14.2 +7.4 +7.9 +1.9 +9.1 +7.6 +11.8 +4.3 +17.2 +7.7 +7.4 +3.0 +7.6 +8.8 +12.9 +10.8 +11.9 
+
+−3.3 +7.7 +22.7 +7.7 +6.6 +10.7 +11.6 +22.1 +3.9 +21.0 +8.8 +1.5 
+
+−2.8 −0.4 
+
++3.0 −0.6 
+
++13.4 +18.4 +17.7 +9.2 +11.2 +3.0 +11.9 +2.9 +1.8 +0.9 +20.2 +1.3 +5.4 −0.9 
+
++12.5 +11.2 +9.0 +1.8 +9.6 +6.7 +9.6 +12.4 +0.2 −1.7 
+
++13.0 +6.2 +13.1 +6.1 +2.5 +0.5 +13.4 +8.2 +12.5 +16.7 
+
+−0.5 +3.2 +23.1 +8.2 0.0 0.0 +15.3 +21.3 
+
+0 25 50 75 100 
+
+Mean Dice (%) 
+
+−25 0 25 
+
+RL − SFT (pp) Figure 9. Mean Dice by segmentation target on the ComLesion++-24K test set. The four columns on the left report mean Dice (%) for the SFT and RL checkpoints of each model size. The two columns on the right report the corresponding RL minus SFT differences in percentage points. Each row represents one target label, and n gives its number of test samples. 
+
+coarse localization and specific correct localization. This pattern motivates testing the correctness of individual spa-tial relations. A paired intervention could change a single relation to an anatomical landmark and compare it with a meaning-preserving rewrite of the same phrase while keep-ing the image, query, and final answer text fixed. Measuring whether the predicted mask shifts in the direction specified by the edited relation would directly test whether the model uses that cue for localization. 
+
+12.1. Qualitative Case Studies 
+
+ComLesion++-24K dataset examples. Figure 12 shows three examples from the datasets added to ComLesion++-24K. Each example pairs an image and its binary target 11 Wrong cue No cue Coarse Precise Unverifiable 0400 800 1,200 1,600 
+
+> Samples
+> 1,541 1,009 216 1,294 104
+
+Figure 10. Distribution of Qwen4-Max spatial grounding grades for the generated CoTs on the ComLesion++-24K test set. The gray bar represents samples marked as unverifiable. Wrong cue No cue Coarse Precise 020 40 60 80 100 
+
+> Dice (%)
+
+Figure 11. Per-sample Dice by spatial grounding grade. Each box spans the interquartile range. The horizontal line inside each box marks the median, and the pink dot marks the mean. The plot includes the 4,060 samples assigned an ordinal grade. 
+
+mask with a segmentation query, a reference rationale, and metadata specifying the modality, anatomical region, target class, and source dataset. The examples cover intestine seg-mentation on a RAOS CT slice, tumor segmentation on a CT slice from autoPET, and optic disc segmentation in a FairSeg scanning laser ophthalmoscopy (SLO) image. The reference rationales describe different cues for localization and delineation, including the tubular appearance and lumi-nal contents of bowel loops, the appearance of tumor tissue relative to nearby structures, and the convergence of retinal vessels near the optic disc. 
+
+AFFIRM-Seg outputs across imaging modalities. Fig-ure 13 presents six selected test cases with high mask over-lap from AFFIRM-Seg (8B) after reinforcement learning. The cases cover pancreatic cancer in CT, the necrotic tu-mor core in contrast-enhanced T1-weighted MRI, the op-tic cup in SLO, pneumothorax in chest radiography, a thy-roid nodule in ultrasound, and peritumoral edema in FLAIR MRI. Their Dice scores range from 88.98% to 96.86%. The generated rationale for the optic cup describes its position within the optic disc and refers to the surrounding neuroreti-nal rim. In the pneumothorax example, the rationale men-tions increased lucency and the absence of vascular mark-ings, and the predicted mask covers the apical region shown in the radiograph. The answer in each case names the re-quested target and includes the <seg > token. 12 Modality: CT 
+
+Anatomy: Whole body 
+
+Class name: Intestine 
+
+Dataset name: RAOS 
+
+Problem: Where is the Intestine in this CT image? Please identify the target region. 
+
+Chain of thought: On this axial whole-body CT slice through the abdomen and pelvis, the expected anatomy includes vertebral body, pelvic bones, central retroperitoneal soft tissues, and multiple bowel loops distributed within the peritoneal cavity. The intestine appears as clustered, mildly tortuous soft-tissue and gas-containing tubular structures in the mid to upper abdominal cavity, with irregular but smooth curving outlines and variable luminal content. Its wall is thin and only partially conspicuous, while the internal appearance is heterogeneous due to alternating gas, fluid, and stool attenuation.\n\nThe intestine can be 
+
+localized by its intraperitoneal position surrounding the central abdomen, lying anterior to the spine and deep to the anterior 
+
+abdominal wall, with loops separated from the more uniform solid organs and the denser osseous pelvis. Gas-filled segments are low attenuation and sharply contrast with adjacent soft tissue, while stool-filled portions show mottled mixed density. The main challenge is distinguishing adjacent bowel loops from each other and from mesenteric fat, but the tubular, folded configuration and internal luminal heterogeneity help define the target extent. 
+
+Modality: CT 
+
+Anatomy: Whole body 
+
+Class name: Tumor 
+
+Dataset name: autoPET 
+
+Problem: Please identify the Tumor in this CT image of the Whole Body. 
+
+Chain of thought: This axial contrast-enhanced whole-body CT slice is centered in the upper abdomen, with the liver occupying 
+
+most of the right hemiabdomen and the spleen and stomach region seen on the left. The target tumor appears as a small, focal 
+
+soft-tissue focus within the central upper abdominal/periportal region, adjacent to the hepatic hilum and near major vascular and biliary structures. It is mildly hyperattenuating relative to surrounding fat, irregular in outline, and somewhat heterogeneous, standing out from the more uniform background parenchyma and adjacent bowel gas.\n\nLocalization relies on the lesion’s compact bright soft-tissue density against the darker surrounding fat and the smoother attenuation of nearby organs. Its margins are partially defined but irregular, with a clustered lobulated appearance that helps separate it from the continuous liver contour and adjacent vascular structures. The lesion is best distinguished by its discrete nodular shape and internal heterogeneity, while nearby vessels, bowel, and parenchyma remain broader, more homogeneous, or tubular in configuration. Small border ambiguity is expected where the lesion abuts the hilar tissues, but the focal high-contrast core supports accurate separation. 
+
+Modality: SLO 
+
+Anatomy: Eye 
+
+Class name: Optic disc 
+
+Dataset name: FairSeg 
+
+Problem: Please identify the Optic Disc in this SLO image of the Eye. 
+
+Chain of thought: In this SLO fundus image, the retinal background is a low-contrast gray field traversed by branching dark vessels. The optic disc appears near the central nasal retina as a round to slightly oval, relatively brighter region with a subtle central cupping or darker notch. It is less textured than the surrounding retina and serves as the origin point for the major vessels that converge and radiate outward from its margin.\n\nThe optic disc can be localized by identifying the compact bright peripapillary zone where multiple vessels enter and exit, creating a clear vascular hub. Its border is smoother and more circumscribed than the adjacent retinal vasculature, although the exact edge may be mildly blurred by illumination falloff and vessel overlap. Nearby vessels and darker background retina provide strong contrast, allowing the disc to be separated from the surrounding tissue by its pale signal, circular shape, and central vascular convergence. 
+
+Modality: CT 
+
+Anatomy: Whole body 
+
+Class name: Intestine 
+
+Dataset name: RAOS 
+
+Problem: Where is the Intestine in this CT image? Please identify the target region. 
+
+Chain of thought: On this axial whole-body CT slice through the abdomen and pelvis, the expected anatomy includes vertebral body, pelvic bones, central retroperitoneal soft tissues, and multiple bowel loops distributed within the peritoneal cavity. The intestine appears as clustered, mildly tortuous soft-tissue and gas-containing tubular structures in the mid to upper abdominal cavity, with irregular but smooth curving outlines and variable luminal content. Its wall is thin and only partially conspicuous, while the internal appearance is heterogeneous due to alternating gas, fluid, and stool attenuation.\n\nThe intestine can be 
+
+localized by its intraperitoneal position surrounding the central abdomen, lying anterior to the spine and deep to the anterior 
+
+abdominal wall, with loops separated from the more uniform solid organs and the denser osseous pelvis. Gas-filled segments are low attenuation and sharply contrast with adjacent soft tissue, while stool-filled portions show mottled mixed density. The main challenge is distinguishing adjacent bowel loops from each other and from mesenteric fat, but the tubular, folded configuration and internal luminal heterogeneity help define the target extent. 
+
+Modality: CT 
+
+Anatomy: Whole body 
+
+Class name: Tumor 
+
+Dataset name: autoPET 
+
+Problem: Please identify the Tumor in this CT image of the Whole Body. 
+
+Chain of thought: This axial contrast-enhanced whole-body CT slice is centered in the upper abdomen, with the liver occupying 
+
+most of the right hemiabdomen and the spleen and stomach region seen on the left. The target tumor appears as a small, focal 
+
+soft-tissue focus within the central upper abdominal/periportal region, adjacent to the hepatic hilum and near major vascular and biliary structures. It is mildly hyperattenuating relative to surrounding fat, irregular in outline, and somewhat heterogeneous, standing out from the more uniform background parenchyma and adjacent bowel gas.\n\nLocalization relies on the lesion’s compact bright soft-tissue density against the darker surrounding fat and the smoother attenuation of nearby organs. Its margins are partially defined but irregular, with a clustered lobulated appearance that helps separate it from the continuous liver contour and adjacent vascular structures. The lesion is best distinguished by its discrete nodular shape and internal heterogeneity, while nearby vessels, bowel, and parenchyma remain broader, more homogeneous, or tubular in configuration. Small border ambiguity is expected where the lesion abuts the hilar tissues, but the focal high-contrast core supports accurate separation. 
+
+Modality: SLO 
+
+Anatomy: Eye 
+
+Class name: Optic disc 
+
+Dataset name: FairSeg 
+
+Problem: Please identify the Optic Disc in this SLO image of the Eye. 
+
+Chain of thought: In this SLO fundus image, the retinal background is a low-contrast gray field traversed by branching dark vessels. The optic disc appears near the central nasal retina as a round to slightly oval, relatively brighter region with a subtle central cupping or darker notch. It is less textured than the surrounding retina and serves as the origin point for the major vessels that converge and radiate outward from its margin.\n\nThe optic disc can be localized by identifying the compact bright peripapillary zone where multiple vessels enter and exit, creating a clear vascular hub. Its border is smoother and more circumscribed than the adjacent retinal vasculature, although the exact edge may be mildly blurred by illumination falloff and vessel overlap. Nearby vessels and darker background retina provide strong contrast, allowing the disc to be separated from the surrounding tissue by its pale signal, circular shape, and central vascular convergence. Figure 12. Example records from ComLesion++-24K. Each row shows the input image, the binary ground-truth mask, the sample metadata, the segmentation query, and the reference rationale. From top to bottom, the examples show the intestine (RAOS), a tumor (autoPET), and the optic disc (FairSeg). 
+
+13 User: Can you identify the pancreas cancer in this CT? 
+
+Thinking: In a healthy abdomen, the pancreas is characterized by a homogeneous soft-tissue density , with the head situated near the duodenum and the tail extending toward the spleen. Surrounding anatomical structures include the liver, spleen, kidneys, and major blood vessels, such as the superior mesenteric artery and vein. In contrast, the identification of lesions within the pancreatic head reveals a focal area exhibiting hypodensity compared to the adjacent pancreatic tissue, indicative of potential necrosis or cystic degeneration. This lesion is irregularly shaped with ill-defined margins, suggesting infiltrative growth, and is accompanied by subtle displacement of the surrounding duodenal wall, which may imply the presence of a mass effect. Notably, 
+
+there are no visible calcifications or fat stranding in the immediate vicinity of the lesion. 
+
+Answer: The pancreas cancer is segmented as <seg>. 
+
+User: Can you identify the pancreas cancer in this CT? 
+
+Thinking: In a healthy abdomen, the pancreas is characterized by a homogeneous soft-tissue density , with the head situated near the duodenum and the tail extending toward the spleen. Surrounding anatomical structures include the liver, spleen, kidneys, and major blood vessels, such as the superior mesenteric artery and vein. In contrast, the identification of lesions within the pancreatic head reveals a focal area exhibiting hypodensity compared to the adjacent pancreatic tissue, indicative of potential necrosis or cystic degeneration. This lesion is irregularly shaped with ill-defined margins, suggesting infiltrative growth, and is accompanied by subtle displacement of the surrounding duodenal wall, which may imply the presence of a mass effect. Notably, 
+
+there are no visible calcifications or fat stranding in the immediate vicinity of the lesion. 
+
+Answer: The pancreas cancer is segmented as <seg>. 
+
+User: Can you identify the pancreas cancer in this CT? 
+
+Thinking: In a healthy abdomen, the pancreas is characterized by a homogeneous soft-tissue density , with the head situated near the duodenum and the tail extending toward the spleen. Surrounding anatomical structures include the liver, spleen, kidneys, and major blood vessels, such as the superior mesenteric artery and vein. In contrast, the identification of lesions within the pancreatic head reveals a focal area exhibiting hypodensity compared to the adjacent pancreatic tissue, indicative of potential necrosis or cystic degeneration. This lesion is irregularly shaped with ill-defined margins, suggesting infiltrative growth, and is accompanied by subtle displacement of the surrounding duodenal wall, which may imply the presence of a mass effect. Notably, 
+
+there are no visible calcifications or fat stranding in the immediate vicinity of the lesion. 
+
+Answer: The pancreas cancer is segmented as <seg>. 
+
+User: Show me the necrotic tumor core. 
+
+Thinking: In a healthy brain, T1-weighted contrast-enhanced MRI reveals a uniform signal intensity in the gray and white matter , with the ventricles appearing hypointense and the sulci and gyri exhibiting clear delineation. The midline structures ,such as the corpus callosum and basal ganglia, maintain their typical anatomical relationships. In contrast, the identification of lesions involves recognizing abnormal regions characterized by hypointensity, which suggests necrosis or cystic degeneration .These lesions are typically irregular in shape, often with ill-defined margins, and may be accompanied by surrounding hyperintense rims indicative of edema or active tumor growth. The presence of these lesions disrupts the normal tissue 
+
+architecture, highlighting the pathological changes within the affected area. 
+
+Answer: The necrotic tumor core is segmented as <seg>. 
+
+User: Show me the necrotic tumor core. 
+
+Thinking: In a healthy brain, T1-weighted contrast-enhanced MRI reveals a uniform signal intensity in the gray and white matter , with the ventricles appearing hypointense and the sulci and gyri exhibiting clear delineation. The midline structures ,such as the corpus callosum and basal ganglia, maintain their typical anatomical relationships. In contrast, the identification of lesions involves recognizing abnormal regions characterized by hypointensity, which suggests necrosis or cystic degeneration .These lesions are typically irregular in shape, often with ill-defined margins, and may be accompanied by surrounding hyperintense rims indicative of edema or active tumor growth. The presence of these lesions disrupts the normal tissue 
+
+architecture, highlighting the pathological changes within the affected area. 
+
+Answer: The necrotic tumor core is segmented as <seg>. 
+
+User: Please find the optic cup region in the provided SLO image. 
+
+Thinking: In this SLO image of the posterior pole, the optic disc is seen near the center with radiating retinal vessels . The optic cup appears as a small, pale central depression within the disc, slightly oval and brighter than the surrounding neuroretinal rim. It has smooth, well-defined margins and a relatively homogeneous low-contrast appearance , with subtle internal texture 
+
+and a slight central depression. The optic cup can be localized by first identifying the optic disc and then focusing on the 
+
+brightest central region where vessels converge. Its boundary is separated from the darker rim by a clear intensity transition, while nearby vessels and background retinal tissue are darker and more linear. The compact, round-to-oval shape and uniform internal reflectance help distinguish it from adjacent disc tissue and surrounding vessel shadows. 
+
+Answer: The optic cup is segmented as <seg>. 
+
+User: Focus on the pleural cavity and trace the pneumothorax. 
+
+Thinking: In a normal posteroanterior chest X-ray, the pleural cavity is characterized by a thin, linear interface between the lung and the chest wall , with the lung parenchyma exhibiting a uniform reticular pattern and the mediastinum centrally located. The diaphragm appears smooth and dome-shaped, while the ribs are symmetrically aligned. In contrast, the identification of lesions reveals a hyperlucent area in the right upper hemithorax , which indicates the presence of free air. This abnormality is marked by a sharp, linear lucency that follows the contour of the chest wall, suggesting a pneumothorax. The affected region shows a notable absence of vascular markings , which is indicative of collapsed lung tissue, and the surrounding lung appears compressed, further supporting the diagnosis. 
+
+Answer: The pneumothorax is segmented as <seg>. 
+
+User: Using this ultrasound, outline the thyroid nodule. 
+
+Thinking: In a healthy thyroid, the gland typically presents as a homogeneous, bilobed structure with smooth margins, situated anterior to the trachea and characterized by uniform echogenicity. Surrounding anatomical features include the carotid arteries, which appear as hyperechoic linear structures , and the trachea, which is identifiable by its air-filled lumen . In contrast, the identification of lesions involves the recognition of abnormal regions within the thyroid parenchyma. These lesions often manifest as hypoechoic areas with irregular shapes and indistinct borders, suggesting potential infiltrative growth. Additionally, the presence of microcalcifications may be indicated by punctate hyperechoic foci, while the surrounding tissue may exhibit signs of architectural distortion, such as displacement of adjacent structures. 
+
+Answer: The thyroid nodule is segmented as <seg>. 
+
+User: Can you identify the brain peritumoral edema in this flair MRI? 
+
+Thinking: In a healthy brain, FLAIR-MRI typically reveals a clear distinction between gray and white matter , with the ventricular system appearing dark due to cerebrospinal fluid suppression. The cortical gyri and sulci are characterized by their distinct signal intensity , while deep structures such as the basal ganglia and thalamus exhibit uniform signal patterns. In contrast, the identification of lesions involves recognizing abnormal regions that deviate from this normal architecture. These lesions are often located in the peritumoral area , where they present as hyperintense signals that indicate the presence of edema. The irregular shape of these lesions suggests infiltrative growth, and their proximity to the tumor margin further supports the diagnosis of peritumoral edema. Additionally, the surrounding tissue may display subtle hypointensity, which is indicative of gliosis or chronic inflammation. 
+
+Answer: The brain peritumoral edema is segmented as <seg>. Figure 13. Selected qualitative results of AFFIRM-Seg (8B) after reinforcement learning on the ComLesion++-24K test set. Each row shows the user query, the predicted mask overlaid in pink on the input image, and the generated rationale and answer. Pink emphasis in the text highlights selected phrases for readability. 
+
+14

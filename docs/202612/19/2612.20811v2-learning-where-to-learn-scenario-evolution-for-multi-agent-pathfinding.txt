@@ -1,0 +1,694 @@
+Title: Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding
+
+URL Source: https://arxiv.org/pdf/2612.20811v2
+
+Published Time: Wed, 16 Dec 2026 18:25:50 GMT
+
+Number of Pages: 23
+
+Markdown Content:
+# Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding 
+
+## Artem Pshenitsyn 1,2, Anton Andreychuk 1, Konstantin Yakovlev 1,3, Aleksandr Panov 1,2,Alexey Skrynnik 1,2
+
+CogAI Lab 1, MIRAI 2, SPbU 3
+
+pshenitsyn@cogailab.com 
+
+Abstract 
+
+Multi-Agent Pathfinding (MAPF) is a fundamental coordina-tion problem in which multiple agents must navigate to indi-vidual goals without collisions. Learning-based solvers shift much of the computation from online planning to offline train-ing by learning decentralized policies from expert trajectories, and large-scale imitation learning has produced increasingly capable MAPF models. However, predefined scenario fami-lies can leave some coordination problems underrepresented in the training data. When those problems arise on unfamil-iar maps, the learned policy may struggle to guide all agents to their goals. To expose agents to a wider range of coordi-nation problems during training, we introduce Evo-MAPF, an LLM-guided evolutionary framework that synthesizes ex-ecutable code for procedural MAPF scenario generators. The performance gap between the policy and the expert guides fine-tuning allocation, and validation sum-of-costs reduction scores adapted generators and governs policy updates. We fine-tune a state-of-the-art learnable MAPF policy on expert demonstrations from the evolved generators while keeping its architecture fixed. The fine-tuned policy matches or exceeds the original policy’s success rate in every held-out test set-ting, with gains of up to 59.4 percentage points. On solved scenarios, it also reduces relative sum of costs by up to 52%. 
+
+Project : https://cognitiveaisystems.github.io/Evo-MAPF 
+
+Code : https://github.com/CognitiveAISystems/Evo-MAPF 
+
+## Introduction 
+
+Multi-Agent Pathfinding (MAPF) asks a team of agents to reach individual goals without collisions in applications such as automated warehouses, transportation systems, multi-robot fleets, and games (Stern et al. 2019). Solving MAPF optimally is NP-hard, and centralized planning becomes in-creasingly costly as team size and interaction density grow. Learnable MAPF (Sartoretti et al. 2019) instead shifts com-putation to offline training and executes decentralized poli-cies from local observations at low inference cost, motivating models that generalize across maps and agent populations. Recent learnable MAPF systems use imitation learning from expert trajectories (Andreychuk et al. 2025b; Vyaltsev et al. 2026), while MAPF-GPT-DDG further improves a pre-trained policy through active fine-tuning (Andreychuk et al. 2025a). Their performance nevertheless remains shaped by the scenarios represented in the training and fine-tuning data. 
+
+Figure 1: LLM-guided procedural scenario discovery. Evolved generators produce expert MAPF demonstrations and are selected through downstream fine-tuning perfor-mance. MAPF data-generation pipelines typically rely on manu-ally selected scenario generators, most commonly random and maze-like maps. These choices determine which joint configurations and local multi-agent interactions appear in expert trajectories and how frequently they occur. A fixed training distribution may therefore limit a general-purpose MAPF policy when test tasks differ substantially from train-ing. We study whether procedural scenario generators can instead be optimized while the expert, policy architecture, scenario sampler, and fine-tuning procedure remain fixed. We introduce Evo-MAPF, an evolutionary framework guided by large language models (LLMs) that synthesizes executable Python generators for MAPF training scenarios arXiv:2612.20811v2 [cs.LG] 15 Dec 2026 (Figure 1). An expert solves scenarios sampled from each selected generator. We fine-tune the policy on those solu-tions and use its validation score to guide the next round of generator search. We apply the framework to LC-MAPF, the current state-of-the-art learnable MAPF solver (Vyaltsev et al. 2026). In our results, Evo-MAPF refers to the fine-tuned LC-MAPF policy. Fine-tuning improves its success rate by up to 59.4 percentage points and reduces success-conditioned Relative SoC by up to 52% on test scenarios with up to 512 agents (while our generator-specific fine-tuning uses only 32 agents). Our contributions are: 
+
+• We introduce an LLM-guided evolutionary framework that synthesizes executable Python generators for MAPF training scenarios. Generated scenarios are converted into expert demonstrations and used to fine-tune a learnable MAPF policy, while its improvement guides the search toward more useful training distributions. 
+
+• We fine-tune LC-MAPF, the current state-of-the-art learnable MAPF model, without changing its architec-ture. Across held-out scenarios with up to 512 agents, Evo-MAPF improves success rate by up to 59.4 percent-age points and reduces success-conditioned Relative SoC by up to 52% under the reported direct-execution proto-col. 
+
+• We release a collection of procedural generators, their ex-pert trajectories, and a derived corpus of approximately one billion expert observation-action pairs. Each gener-ator defines a seed-varying family of MAPF scenarios, providing reusable programs for generating additional training data. 1
+
+## Background 
+
+Problem Setting 
+
+We consider classical Multi-Agent Pathfinding on an undi-rected four-neighbor grid graph G = ( V, E ), whose vertices are traversable cells and whose edges connect orthogonally adjacent cells (Stern et al. 2019). A MAPF instance is a tuple I = ( G, s, g) for a set of agents A = {1, . . . , n },where s = ( s1, . . . , s n) and g = ( g1, . . . , g n) are respec-tively the pairwise-distinct start and goal vertices. Time is discretized into timesteps. A path for agent i is a sequence 
+
+pi = ( vi
+
+> 0
+
+, v i
+
+> 1
+
+, . . . ) with vi 
+
+> 0
+
+= si, where each action either waits, viτ +1 = viτ , or moves along an edge, (viτ , v iτ +1 ) ∈ E,and the agent eventually reaches gi and remains there. A joint plan P = {p1, . . . , p n} is valid if it contains neither a vertex conflict, viτ = vjτ , nor an edge conflict, viτ = vjτ +1 ∧
+
+viτ +1 = vjτ , for any distinct agents i, j and timestep τ . Let 
+
+Ti be the first timestep after which agent i remains at its goal. The MAPF problem is to find a valid joint plan that minimizes the sum of costs 
+
+SoC( P ) = 
+
+> n
+
+∑︂ 
+
+> i=1
+
+Ti (1) 
+
+> 1https://huggingface.co/datasets/Square596/Evo-MAPF
+
+We refer to an instance I as a MAPF scenario. When learned solvers are evaluated under a finite execution horizon, com-plete success rate (CSR) is the fraction of scenarios in which all agents reach their goals within the horizon, while individ-ual success rate (ISR) is the fraction of agents that reach their goals within the horizon. Higher CSR and ISR and lower SoC indicate better performance. MAPF can equivalently be viewed as sequential decision-making. A centralized solver selects a joint action from the global configuration of all agents. A learnable decentralized solver instead executes a homogeneous policy shared by the agents, with each action determined from the agent’s lo-cal observation and, when available, messages from nearby agents. This formulation shifts much of the computation from repeated online planning to offline policy learning. 
+
+Imitation Learning 
+
+Imitation learning trains a parameterized policy πθ to repro-duce the decisions of an expert solver E. Given a training scenario, the expert produces a conflict-free joint trajectory 
+
+{(qτ , aτ )}T −1  
+
+> τ=0
+
+, where T is the number of joint actions, qτ
+
+is the configuration of all agents and aτ is the correspond-ing joint action. To train a decentralized policy, each joint decision is decomposed into the local observation oiτ avail-able to agent i and its expert action aiτ . The collection of these observation-action pairs across scenarios, agents, and timesteps forms the demonstration dataset D.Behavioral cloning minimizes the negative log-likelihood of the expert actions: 
+
+LBC (θ; D) = −E(o,a )∼D log πθ (a | o) (2) When the policy includes learned communication, its mes-sage representations are optimized end-to-end through the same action-prediction objective and do not require separate expert labels. The training scenarios therefore determine which joint configurations and coordination decisions the expert con-tributes to D. Scenario design is consequently part of the learning problem even when the expert, policy architecture, and optimization procedure are held fixed. Fine-tuning begins from pretrained parameters and incor-porates an additional demonstration dataset without repeat-ing full pretraining. Its effect depends on the observations and expert decisions contributed relative to the current pol-icy: equally valid expert trajectories can provide different supervision when drawn from different scenarios. The qual-ity of a scenario source is therefore determined not only by solvability or expert cost, but also by the policy improve-ment induced after its demonstrations are incorporated. This downstream response provides a policy-grounded criterion for evaluating procedural generators. 
+
+## Evo-MAPF 
+
+Evo-MAPF couples procedural scenario discovery with imi-tation learning to improve a decentralized MAPF policy. Evo-lution proposes a candidate , defined as Python source code for a procedural map generator. A candidate that satisfies the interface and executes successfully defines a generator ;1 Propose             
+
+> parent +context
+> generator.py LLM
+> -door =2+door =1+reconnect(grid) Source Fixed scenario sampler
+
+2 Diagnose & allocate     
+
+> Validity &solvability
+> Expert-policy gap
+> skip allocate
+
+3 Collect expert data   
+
+> Sample LaCAM3 Extract
+
+4 Adapt & validate            
+
+> Expert +replay
+> Fine-tune
+> KL to Best checkpoint Validation SoC Before Best Update if SoC reduction clears the threshold
+
+5 Archive & reflect      
+
+> Sample Archive Reflections
+> candidate lineage skip training programs +insights
+
+Figure 2: Overview of the Evo-MAPF framework. The expert–policy gap determines when to collect LaCAM3 demonstrations and fine-tune with replay and KL regularization. The SoC reduction on a fixed validation set scores the generator and determines whether to update the policy. Every candidate contributes to the archive and reflection. otherwise, its code and evaluation errors remain search feed-back. Valid generators induce scenario distributions from which an expert provides demonstrations, and their effect on the learned policy closes the loop between generator evolu-tion and MAPF learning (Figure 2). 
+
+Procedural Training Distributions 
+
+Each generator f is an executable program that stochastically produces a traversable-cell layout and thereby an undirected grid graph G = ( V, E ) as defined in the Problem Setting. We write pf (G) for the induced graph distribution. Given an agent count n, a fixed scenario sampler draws pairwise-distinct starts and goals on G, producing 
+
+G ∼ pf (G)(s, g) ∼ p(s, g | G, n )
+
+I = ( G, s, g) ∼ pf (I)
+
+(3) The generator therefore changes the distribution of MAPF scenarios while leaving the transition and collision rules, scenario sampler, expert solver, and policy architecture fixed. When f is selected for policy adaptation, the expert E
+
+solves scenarios sampled from pf (I). Let (oik,τ , a ik,τ ) denote the local observation and expert action of agent i at timestep 
+
+τ of the kth retained trajectory, of length Tk. The resulting demonstration dataset over Nf trajectories is 
+
+Df =
+
+> Nf
+
+⨄︂  
+
+> k=1
+> Tk−1
+
+⨄︂  
+
+> τ=0
+
+⨄︂ i∈A {︁ 
+
+(oik,τ , a ik,τ )}︁ (4) Here ⊎ preserves repeated observation-action pairs. Chang-ing f changes which local observations and expert actions appear in Df and how often the policy encounters them dur-ing fine-tuning. 
+
+Generator Diagnostics and Training Allocation 
+
+Downstream policy improvement is available only after demonstration collection and fine-tuning and provides little information about generator failures. Evo-MAPF therefore supplements it with structural and solver-level diagnostics that guide mutation and reflection and help allocate fine-tuning. Each sampled output must define a nonempty rectangu-lar grid with valid free and blocked cells. We also check connectivity C(f ) and expert solvability (Appendix D). Expert and policy behavior is measured on scenarios sam-pled from pf (I). We denote the current policy’s mean complete and individual success rates by CSR πt (f ) and 
+
+ISR πt (f ), and its aggregate solution cost by SoC πt (f ); ex-pert quantities carry the subscript E. Together with structural validity and C(f ), these metrics distinguish uninformative, unsolvable, and challenging generators. Sampling and aggre-gation details are given in the Appendix. To decide which generators justify demonstration collec-tion and policy adaptation, Evo-MAPF compares the expert and current policy on scenarios drawn from pf (I). The fine-tuning allocation score combines their success deficits with the current policy’s relative cost excess: 
+
+At(f ) = [︁ CSR E (f ) − CSR πt (f )]︁ 
+
++[︁ ISR E (f ) − ISR πt (f )]︁ 
+
++ clip (︃ SoC πt (f ) − SoC E (f )SoC E (f ) , 0, τ clip )︃ 
+
+(5) Here, τclip prevents an extreme relative-cost gap from dom-inating the success terms. Constructing Df and adapting a policy are substantially more expensive than computing diag-nostic metrics, so Evo-MAPF performs them only for gener-ators that pass these checks and satisfy At(f ) ≥ τalloc . This threshold allocates the training budget to generators that ex-pose sufficient expert-policy mismatch. The allocation score is not the optimization objective, which is the downstream validation-set SoC reduction defined below. 
+
+Stable Policy Adaptation 
+
+Fine-tuning on a newly generated dataset may improve be-havior on its scenarios while degrading capabilities acquired from the original demonstrations or earlier policy updates. Evo-MAPF regularizes against these two forms of drift us-ing replay from the original demonstration distribution and Kullback-Leibler (KL) regularization toward the current ac-cepted policy. Let Dbase denote the original demonstration dataset and Df the dataset collected from generator f . Each minibatch contains 16 samples from Df and 16 replay sam-ples from Dbase . The expectations below use the resulting distribution qf . A frozen copy of the current accepted policy 
+
+πt = πθt provides a KL reference: 
+
+Lt(θ; f ) = E(o,a )∼qf [− log πθ (a | o)] +βEo∼qf [DKL (πt(· | o) ∥ πθ (· | o))] (6) Replay from Dbase maintains expert supervision on the orig-inal training distribution, while the KL term limits action-distribution drift from the accepted policy. The complete adaptation configuration is reported in the Appendix. The interactions induced by different generators can vary in complexity, so their demonstrations need not produce use-ful policy updates at the same training step. Evo-MAPF there-fore evaluates intermediate policies on a fixed validation set 
+
+V of MAPF scenarios spanning multiple layout structures and coordination loads. Its graphs, starts, and goals remain fixed across generator evaluations and are disjoint from generator-specific training trajectories; its composition is reported in the Appendix. At an allocated adaptation attempt t, πt denotes the current accepted policy before training on Df . Fine-tuning produces intermediate checkpoints {πt,k : k ∈ K} . We write SoC ρ(V)
+
+for the SoC of policy ρ on the validation set, where each un-finished agent contributes the episode horizon (Appendix E). The validation-selected checkpoint and the resulting down-stream SoC reduction are ˜︁ 
+
+π t+1 = arg min   
+
+> ρ∈{ πt,k :k∈K}
+
+SoC ρ(V) (7a) 
+
+∆t(f ) = SoC πt (V) − SoC ˜︁ π t+1 (V) (7b) This validation-set SoC reduction is the main optimization objective: a positive value means that demonstrations from 
+
+f improve the current policy. The active policy evolves ac-cording to 
+
+πt+1 ={︃˜︁ π t+1 ∆t(f ) > τ update 
+
+πt otherwise (8) 
+
+τupdate prevents negligible validation changes from replac-ing the active policy. Because the reference policy changes af-ter every accepted update, ∆t(f ) is policy-dependent rather than a stationary property of the generated graphs. The Ap-pendix reports ablations of batch composition, optimizer re-set, KL regularization, parameter freezing, and validation-based checkpoint selection. 
+
+LLM-Guided Generator Evolution 
+
+Computing ∆t(f ) is expensive, non-differentiable with re-spect to generator code, and policy-dependent. Evo-MAPF therefore uses an LLM as a search operator over executable generator code (Novikov et al. 2025; Khrulkov et al. 2025; Liu et al. 2026). 
+
+Archive and Code Mutation. The archive stores evalu-ated candidates with their code, diagnostics, provenance, and adaptation outcomes. A search policy selects a parent and context generators, and the mutation LLM edits the parent’s source code. When adaptation is allocated, ∆t(f ) becomes the candidate’s final archive score; earlier diagnostics remain available to subsequent mutations. 
+
+Semantic Evolution Memory. A candidate produces het-erogeneous evidence across code execution, map diagnos-tics, expert and policy rollouts, and fine-tuning. Following GigaEvo (Khrulkov et al. 2025), Evo-MAPF compresses this evidence for future generation through Semantic Evolution Memory , which neither computes fitness nor modifies mea-sured outcomes. 
+
+Candidate Reflection receives the newly evaluated candi-date’s Python source and available numerical metrics, to-gether with any evaluator artifacts or execution errors. It pro-duces a candidate-local diagnosis. Lineage Reflection instead receives parent and child code, their difference, and the cor-responding metrics and deltas, producing a transition-local lesson about changes that plausibly accompanied improve-ment or regression. Both summaries are stored with the child and reused in later mutation prompts, where they prioritize source mechanisms and possible code changes. MAPF eval-uation continues to supply all numerical measurements and scores. 
+
+Adaptive Sampling. MAP-Elites archives retain diverse, high-performing programs, but fixed insertion and sam-pling policies can stagnate or overexploit established lin-eages (Mouret and Clune 2015; Sharma 2025; Khrulkov et al. 2025). Evo-MAPF retains EvoX meta-search to adapt this search behavior (Liu et al. 2026). When measured progress stag-nates, an LLM uses population statistics and the recent search trace to synthesize a replacement archive-and-sampling im-plementation, shifting the balance between refining strong lineages and exploring under-sampled generators. Semantic Evolution Memory changes how evaluation evidence is rep-resented, whereas meta-search changes which evolutionary history is used to propose the next candidate. 
+
+## Experimental Evaluation 
+
+We evaluate Evo-MAPF in two stages. We first examine how LLM-guided evolution discovers procedural generators whose demonstrations produce useful policy updates. We then evaluate whether the resulting policy improves perfor-mance across diverse MAPF scenarios and agent popula-tions. 1 10 20 30 40 50 60 70 80                       
+
+> Evaluated map-generator program
+> 0.0 0.3 0.9 1.5 0510 15 20 25
+> LaCAM3 Gap  SoC Reduction, %
+> Random Sampling Elite Search + Restarts Champion Refinement
+> Rooms root ·winding corridors
+> seed1 seed4
+> Random root ·island chokepoints
+> seed1 seed4
+> Rooms root ·room–maze hybrid
+> seed1 seed4
+> Active Checkpoint Fine-tuning threshold (LaCAM3 Gap ≥ 0.3)
+> Point color = root ancestry: Rooms Mazes Warehouse Rings Random
+
+Figure 3: Evolution of generator programs and the active policy. Each point represents one evaluated program. The lower panel shows the expert-policy allocation score At(f ); programs above the threshold receive fine-tuning on expert data. The upper panel reports validation-set SoC reductions, and the purple step curve traces accepted policy updates. Colors identify generator lineages, thumbnails show sampled layouts, and shaded regions denote sampling regimes. 
+
+Experimental Setup 
+
+We instantiate Evo-MAPF with LaCAM3 (Okumura 2024) as the expert and the pretrained 800k-iteration LC-MAPF policy as the starting decentralized solver (Vyaltsev et al. 2026). All generator-specific demonstrations contain 32 agents. The fixed validation set comprises cropped Movin-gAI city maps and multiple warehouse layouts. Demonstra-tions, validation scenarios, and test scenarios are disjoint; test scenarios never inform evolution, fine-tuning, or model selection. Evolution evaluates 84 programs and allocates 19 adaptations, requiring approximately 380 H100 GPU-hours; the LLM calls cost approximately US$40 using Claude Opus 4.8. Complete details are reported in the Appendix. For final evaluation, we use six map families: sparse maze, empty room, dense maze, dense room, dense warehouse, and the MovingAI ost003d game map (Sturtevant 2012). The protocol contains 35 combinations of map family and agent count with 32 fixed scenarios each, yielding 1,120 scenar-ios per method. We rerun every method on identical maps, starts, goals, and horizons (Appendix F). Appendix G also re-ports results on Sparse Warehouse and the MovingAI Berlin, Paris, and lak303d maps. LaCAM3 receives 30 seconds per scenario. The learned comparators are MAGAT+ with pairwise graph attention, H-MAGAT with hypergraph atten-tion, MAPF-GPT-DDG with active expert-data fine-tuning, and the multi-round latent-communication LC-MAPF policy from which Evo-MAPF is obtained (Li et al. 2021; Jain et al. 2026; Andreychuk et al. 2025a). Our primary comparison uses direct POGEMA execution (Skrynnik et al. 2025) without CS-PIBT (Veerapaneni et al. 2024). POGEMA rejects conflicting move proposals as waits, exposing both native conflict behavior and recovery after the delay. CS-PIBT instead centrally converts policy preferences into a collision-free joint action, evaluating a policy together with a postprocessor. Figure 4 shows direct execution. Table 1 compares costs with and without CS-PIBT. 
+
+Discovering Useful Training Distributions 
+
+Figure 3 traces how generator evolution changes the active MAPF policy. At the left of the figure, the active policy is the pretrained LC-MAPF model and its cumulative validation-set SoC reduction is zero. Fine-tuning on demonstrations from an early corridor-rich generator produces the first ac-cepted update and lowers validation SoC. The selected check-point then becomes the active policy, so every later generator is evaluated against an already improved solver rather than a fixed baseline. A later island-and-chokepoint distribution produces an-other accepted update. After a prolonged plateau, the search changes from random sampling to elite search with restarts and then champion refinement; a room-maze hybrid yields the final update in this later phase. Across the three ac-cepted updates, active-policy validation SoC decreases from 11,665.1 to 8,917.4, a cumulative improvement of 23.6%. The paired samples shown for each highlighted generator illustrate that one program produces a stochastic family of related scenarios rather than a single memorized layout. The two signals in Figure 3 serve different purposes. The expert-policy allocation score At(f ) identifies generators that expose behavior the current policy does not reproduce and determines whether fine-tuning is performed. The down-stream validation-set reduction ∆t(f ) instead determines whether the resulting policy is retained. Several generators expose a substantial expert-policy gap without producing a retained update, showing why expert-policy mismatch is use-ful for screening but does not by itself measure the learning value of a training distribution. 
+
+Performance Across MAPF Scenarios 
+
+Evo-MAPF solves more scenarios than LC-MAPF as teams grow (Figure 4). For example, with 224 agents on Sparse Figure 4: Generalization of Evo-MAPF over 1,120 test scenarios per method. All methods use the same maps, starts, goals, and horizons. We report complete success rate (CSR) and sum-of-costs (SoC) relative to LaCAM3. Relative SoC covers only scenarios that both the method and LaCAM3 solve, so the subset can differ by method. The bottom row shows the mean number of moves rejected per scenario because of another agent or an obstacle, including in unfinished scenarios. Purple labels in this row compare Evo-MAPF with the best other learned policy at each panel’s rightmost point. Shaded bands show 95% confidence intervals. Maze, Evo-MAPF improves the complete success rate over LC-MAPF by 59.4 percentage points. On ost003d with 512 agents, beyond the range used for validation, Evo-MAPF solves all 32 scenarios compared to 18 for LC-MAPF, a gain of 43.8 points. Evo-MAPF achieves or ties the highest CSR among the learned policies in every setting. On Dense Warehouse with 128 agents, Evo-MAPF solves 31 of 32 scenarios and LC-MAPF solves 13. MAGAT+, H-MAGAT, and MAPF-GPT-DDG solve none. Across all 1,120 scenarios, Evo-MAPF solves 95.7%, compared with 86.8% for LC-MAPF, 71.8% for MAPF-GPT-DDG, 67.6% for MAGAT+, and 51.9% for H-MAGAT. The centralized planner LaCAM3 solves 99.3%. Figure 4 also compares the cost of each policy’s solutions with LaCAM3. In 31 settings, LC-MAPF and Evo-MAPF each solve at least 16 of the 32 scenarios jointly with La-CAM3. Averaged across those settings, Relative SoC falls from 2.59 for LC-MAPF to 2.04 for Evo-MAPF, a 21.1% re-duction. On Dense Warehouse with 128 agents, the reduction reaches 52% on each policy’s solved scenarios and 51% on the 13 that both solve. Evo-MAPF has the lowest observed mean Relative SoC among the learned policies with solutions in 26 of the 35 settings. Evo-MAPF also has the fewest rejected moves per scenario in 34 of the 35 test settings (Figure 4, bottom row). The difference is especially clear on ost003d with 512 agents, where Evo-MAPF averages 99% fewer rejected moves than LC-MAPF. Across all 1,120 test scenarios, the mean falls from 18,783 for LC-MAPF to 9,155 for Evo-MAPF, a 51.3% reduction.               
+
+> Policy Direct SoC ↓SoC with CS-PIBT ↓
+> MAGAT+ 59,286 28,972 H-MAGAT 60,784 15,320 MAPF-GPT-DDG 64,428 17,018 LC-MAPF 44,935 16,384 Evo-MAPF 31,113 15,216
+
+Table 1: Mean sum of costs over the 1,120 test scenarios in Figure 4. Each unfinished agent contributes the episode horizon to the cost. Bold marks the lowest observed mean in each column. We also tested all five policies with CS-PIBT (Veerapaneni et al. 2024), which resolves conflicts between the agents’ proposed moves before they act. Every policy had a lower mean SoC with the shield (Table 1). Evo-MAPF’s mean SoC was 7.1% lower than LC-MAPF’s with shielding and 30.8% lower without it. Appendix H reports results by map. We conducted two ablation experiments to test whether ex-tra fine-tuning alone could explain these gains and whether generator evolution could also improve a policy with a differ-ent communication architecture. In the first experiment, we fine-tuned LC-MAPF on expert demonstrations from prede-fined random, maze, and warehouse generators. Validation cost fell, but the share of held-out scenarios solved dropped from 86.8% before fine-tuning to 83.3% afterward. With evolved generators, the policy solved 95.7% of the same sce-narios and had a lower mean SoC than the control in all six map families (Appendix I). In the second experiment, we evolved generators for MA-GAT+ and fine-tuned the policy on expert demonstrations from the scenarios they produced (Appendix G). 
+
+## Related Work 
+
+Learnable MAPF and Training Scenarios. PRIMAL and PRIMAL2 combine reinforcement and imitation learn-ing, while DCC and SCRIMP introduce learned communi-cation for partially observed agents (Sartoretti et al. 2019; Damani et al. 2021; Ma, Luo, and Pan 2022; Wang et al. 2023). MAGAT and H-MAGAT use graph and hypergraph attention, LC-MAPF performs multi-round communication within a transformer policy, and Learn to Follow and La-GAT combine learned policies with planning or search (Li et al. 2021; Jain et al. 2026; Vyaltsev et al. 2026; Skrynnik et al. 2024; Jain et al. 2025). MAPF-GPT scales expert imita-tion, whereas MAPF-GPT-DDG adds corrective fine-tuning (Andreychuk et al. 2025b,a). Across these architectural and training advances, the procedural sources of supervision re-main prescribed: prior work primarily trains on fixed com-binations of random, maze, house, or deployment-specific scenarios. Evo-MAPF instead searches for procedural gen-erator distributions according to their downstream training utility. 
+
+Curriculum and Environment Design. CACTUS and PARCEL adapt start-goal distance or the spatial extent of coordination within prescribed maps, whereas VAULT searches a latent map model learned from an existing cor-pus (Phan et al. 2024; Phan and Koenig 2026; Phan, Phan, and Koenig 2025). More broadly, PAIRED optimizes envi-ronments through policy regret, DiCoDe co-optimizes con-figurations and multi-agent reinforcement-learning policies with diffusion, and Dreaming in Code uses foundation mod-els to synthesize executable Craftax environments (Dennis et al. 2020; Li, Amir, and Prorok 2025; Mitsides, Faldor, and Cully 2026). Eurekaverse synthesizes executable environments for robot skill curricula, and ACCEL evolves levels using pol-icy regret (Liang et al. 2025; Parker-Holder et al. 2022). In MAPF, Zhang et al. (2023) optimize warehouse layouts for throughput, and QD-MAPPER generates diverse maps for evaluating solvers (Qian et al. 2026). Evo-MAPF searches reusable generator code and scores it through the validation gains its expert demonstrations produce after policy fine-tuning. 
+
+LLM-Based Program Evolution. FunSearch and Al-phaEvolve established evaluator-guided search over gener-ated programs (Romera-Paredes et al. 2024; Novikov et al. 2025). OpenEvolve propagates evaluator artifacts and feed-back into later prompts, while ShinkaEvolve maintains a periodic population-level meta-scratchpad (Sharma 2025; Lange, Imajuku, and Cetin 2026). GigaEvo records candi-date and parent-child summaries, and EvoX adapts which archived programs provide parents and context (Khrulkov et al. 2025; Liu et al. 2026). Evo-MAPF combines candidate-local and transition-local reflection with EvoX adaptive sam-pling while retaining downstream MAPF performance as the optimization objective. The Appendix provides a more de-tailed comparison of training distributions, environment de-sign objectives, and evolutionary feedback mechanisms. 
+
+## Discussion and Conclusion 
+
+Evo-MAPF demonstrates that training scenarios can them-selves be discovered as a source of improvement for learn-able MAPF. Instead of modifying the policy architecture, our framework searches over executable procedural generators and uses their scenarios to construct expert demonstrations for policy adaptation. Applied to LC-MAPF, this process increases completion while reducing solution cost and con-flicting action proposals. Although every generator-specific dataset contains 32 agents, the gains persist on test scenar-ios with up to 512 agents and across multiple map families, showing that the discovered training distributions provide useful coordination supervision beyond the population sizes and specific scenarios encountered during fine-tuning. The framework does not require useful interaction pat-terns to be specified in advance. Each generator produces a distribution of graphs that induces a different mixture and fre-quency of multi-agent situations in expert trajectories. LLM mutations alter the generator code, while downstream policy performance determines which resulting training distribu-tions are useful. The evolutionary trajectory illustrates why this criterion matters: a large expert-policy mismatch can expose behavior that the current policy does not reproduce, but only a subset of these generators yield useful policy up-dates. Evo-MAPF therefore discovers scenarios not because they resemble a predefined family or maximize difficulty, but because their demonstrations improve the target policy. The additional MAGAT+ experiment in Appendix G ex-amines the framework on a second policy architecture. Fur-ther architectures and communication mechanisms would extend this assessment beyond the two policies studied here. Evo-MAPF adapts a pretrained policy, making the search computationally practical. Training from scratch on evolved scenario distributions would instead reveal how scenario discovery shapes representation and coordination learning throughout training. We currently evolve map layouts but use a fixed rule to assign starts and goals. On the same warehouse map, for example, one assignment might send agents down separate aisles, while another brings them all to the same intersection. Evolving the assignment rule and the number of agents could help identify which traffic patterns are most useful for training. References 
+
+Andreychuk, A.; Yakovlev, K.; Panov, A.; and Skrynnik, A. 2025a. Advancing Learnable Multi-Agent Pathfinding Solvers with Active Fine-Tuning. In 2025 IEEE/RSJ Interna-tional Conference on Intelligent Robots and Systems (IROS) ,10564–10571. Andreychuk, A.; Yakovlev, K.; Panov, A.; and Skrynnik, A. 2025b. MAPF-GPT: Imitation Learning for Multi-Agent Pathfinding at Scale. Proceedings of the AAAI Conference on Artificial Intelligence , 39(22): 23126–23134. Damani, M.; Luo, Z.; Wenzel, E.; and Sartoretti, G. 2021. PRIMAL2: Pathfinding via Reinforcement and Imitation Multi-Agent Learning - Lifelong. IEEE Robotics and Au-tomation Letters , 6(2): 2666–2673. Dennis, M.; Jaques, N.; Vinitsky, E.; Bayen, A.; Russell, S.; Critch, A.; and Levine, S. 2020. Emergent Complexity and Zero-Shot Transfer via Unsupervised Environment Design. In Advances in Neural Information Processing Systems .Jain, R.; Okumura, K.; Amir, M.; Lio, P.; and Prorok, A. 2026. Pairwise is Not Enough: Hypergraph Neural Networks for Multi-Agent Pathfinding. In International Conference on Learning Representations .Jain, R.; Okumura, K.; Amir, M.; and Prorok, A. 2025. Graph Attention-Guided Search for Dense Multi-Agent Pathfinding. 
+
+arXiv preprint arXiv:2510.17382 .Khrulkov, V.; Galichin, A. V.; Bashkirov, D.; Vinichenko, D.; Travkin, O.; Alferov, R.; Kuznetsov, A.; and Oseledets, I. 2025. GigaEvo: An Open Source Optimization Framework Powered by LLMs and Evolution Algorithms. arXiv preprint arXiv:2511.17592 .Lange, R. T.; Imajuku, Y.; and Cetin, E. 2026. ShinkaE-volve: Towards Open-Ended and Sample-Efficient Program Evolution. In International Conference on Learning Repre-sentations .Li, H. X.; Amir, M.; and Prorok, A. 2025. Scaling Multi-Agent Environment Co-Design with Diffusion Models. arXiv preprint arXiv:2511.03100 .Li, Q.; Lin, W.; Liu, Z.; and Prorok, A. 2021. Message-Aware Graph Attention Networks for Large-Scale Multi-Robot Path Planning. IEEE Robotics and Automation Letters , 6(3): 5533–5540. Liang, W.; Wang, S.; Wang, H.-J.; Bastani, O.; Jayaraman, D.; and Ma, Y. J. 2025. Environment Curriculum Genera-tion via Large Language Models. In Proceedings of the 8th Conference on Robot Learning , volume 270 of Proceedings of Machine Learning Research , 433–454. Liu, S.; Agarwal, S.; Maheswaran, M.; Cemri, M.; Li, Z.; Mang, Q.; Naren, A.; Boneh, E.; Cheng, A.; Pan, M. Z.; Du, A.; Keutzer, K.; Cheung, A.; Dimakis, A. G.; Sen, K.; Zaharia, M.; and Stoica, I. 2026. EvoX: Meta-Evolution for Automated Discovery. arXiv preprint arXiv:2602.23413 .Ma, Z.; Luo, Y.; and Pan, J. 2022. Learning Selective Com-munication for Multi-Agent Pathfinding. IEEE Robotics and Automation Letters , 7(2): 1455–1462. Mitsides, K.; Faldor, M.; and Cully, A. 2026. Dreaming in Code for Curriculum Learning in Open-Ended Worlds. arXiv preprint arXiv:2602.08194 .Mouret, J.-B.; and Clune, J. 2015. Illuminating Search Spaces by Mapping Elites. arXiv preprint arXiv:1504.04909 .Novikov, A.; Vu, N.; Eisenberger, M.; Dupont, E.; Huang, P.-S.; Wagner, A. Z.; Shirobokov, S.; Kozlovskii, B.; Ruiz, F. J. R.; Mehrabian, A.; Kumar, M. P.; See, A.; Chaudhuri, S.; Holland, G.; Davies, A.; Nowozin, S.; Kohli, P.; and Balog, M. 2025. AlphaEvolve: A Coding Agent for Scientific and Algorithmic Discovery. arXiv preprint arXiv:2506.13131 .Okumura, K. 2024. Engineering LaCAM ∗: Towards Real-Time, Large-Scale, and Near-Optimal Multi-Agent Pathfind-ing. In Proceedings of the 23rd International Conference on Autonomous Agents and Multiagent Systems , 1501–1509. Parker-Holder, J.; Jiang, M.; Dennis, M.; Samvelyan, M.; Fo-erster, J.; Grefenstette, E.; and Rocktäschel, T. 2022. Evolv-ing Curricula with Regret-Based Environment Design. In 
+
+Proceedings of the 39th International Conference on Ma-chine Learning , volume 162 of Proceedings of Machine Learning Research , 17473–17498. Phan, T.; Driscoll, J.; Romberg, J.; and Koenig, S. 2024. Confidence-Based Curriculum Learning for Multi-Agent Pathfinding. In Proceedings of the 23rd International Confer-ence on Autonomous Agents and Multiagent Systems , 1558– 1566. Phan, T.; and Koenig, S. 2026. Spatially Grouped Curriculum Learning for Multi-Agent Pathfinding. Proceedings of the AAAI Conference on Artificial Intelligence , 40(35): 29642– 29650. Phan, T.; Phan, T.; and Koenig, S. 2025. Generative Curricula for Multi-Agent Pathfinding via Unsupervised and Reinforce-ment Learning. Journal of Artificial Intelligence Research ,82: 2471–2534. Qian, C.; Zhang, Y.; Bhatt, V.; Fontaine, M. C.; Nikolaidis, S.; and Li, J. 2026. QD-MAPPER: A Quality Diversity Framework to Automatically Evaluate Multi-Agent Pathfind-ing Algorithms in Diverse Maps. In Proceedings of the 25th International Conference on Autonomous Agents and Multi-agent Systems , 1049–1057. Romera-Paredes, B.; Barekatain, M.; Novikov, A.; Balog, M.; Kumar, M. P.; Dupont, E.; Ruiz, F. J. R.; Ellenberg, J. S.; Wang, P.; Fawzi, O.; Kohli, P.; and Fawzi, A. 2024. Mathematical Discoveries from Program Search with Large Language Models. Nature , 625(7995): 468–475. Ross, S.; Gordon, G.; and Bagnell, D. 2011. A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning. In Proceedings of the Fourteenth Inter-national Conference on Artificial Intelligence and Statistics ,volume 15 of Proceedings of Machine Learning Research ,627–635. PMLR. Sartoretti, G.; Kerr, J.; Shi, Y.; Wagner, G.; Kumar, T. K. S.; Koenig, S.; and Choset, H. 2019. PRIMAL: Pathfinding via Reinforcement and Imitation Multi-Agent Learning. IEEE Robotics and Automation Letters , 4(3): 2378–2385. Sharma, A. 2025. OpenEvolve: An Open-Source Evolu-tionary Coding Agent. GitHub software repository, https: //github.com/algorithmicsuperintelligence/openevolve. Ac-cessed: 2026-07-20. Skrynnik, A.; Andreychuk, A.; Borzilov, A.; Chernyavskiy, A.; Yakovlev, K.; and Panov, A. 2025. POGEMA: A Bench-mark Platform for Cooperative Multi-Agent Pathfinding. In 
+
+International Conference on Learning Representations .Skrynnik, A.; Andreychuk, A.; Nesterova, M.; Yakovlev, K.; and Panov, A. 2024. Learn to Follow: Decentralized Lifelong Multi-Agent Pathfinding via Planning and Learning. Pro-ceedings of the AAAI Conference on Artificial Intelligence ,38(16): 17541–17549. Stern, R.; Sturtevant, N. R.; Felner, A.; Koenig, S.; Ma, H.; Walker, T. T.; Li, J.; Atzmon, D.; Cohen, L.; Kumar, T. K. S.; Boyarski, E.; and Bartak, R. 2019. Multi-Agent Pathfind-ing: Definitions, Variants, and Benchmarks. arXiv preprint arXiv:1906.08291 .Sturtevant, N. R. 2012. Benchmarks for Grid-Based Pathfind-ing. IEEE Transactions on Computational Intelligence and AI in Games , 4(2): 144–148. Veerapaneni, R.; Wang, Q.; Ren, K.; Jakobsson, A.; Li, J.; and Likhachev, M. 2024. Improving Learnt Local MAPF Policies with Heuristic Search. In Proceedings of the Inter-national Conference on Automated Planning and Scheduling ,volume 34, 597–606. Vyaltsev, V.; Sagirova, A.; Andreychuk, A.; Bulichev, O.; Kuratov, Y.; Yakovlev, K.; Panov, A.; and Skrynnik, A. 2026. Learning to Communicate Locally for Large-Scale Multi-Agent Pathfinding. arXiv preprint arXiv:2605.07637 .Wang, Y.; Xiang, B.; Huang, S.; and Sartoretti, G. 2023. SCRIMP: Scalable Communication for Reinforcement- and Imitation-Learning-Based Multi-Agent Pathfinding. In 2023 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , 9301–9308. Zhang, Y.; Fontaine, M. C.; Bhatt, V.; Nikolaidis, S.; and Li, J. 2023. Multi-Robot Coordination and Layout Design for Automated Warehousing. In Proceedings of the Thirty-Second International Joint Conference on Artificial Intelli-gence , 5503–5511. Learning Where to Learn: Technical Appendix 
+
+## Appendix Contents 
+
+Section Contents 
+
+Appendix A Procedural generator programs and source-level evolution Appendix B Evolutionary search, adaptive sampling, and search genealogy Appendix C Candidate Reflection, Lineage Reflection, and semantic memory Appendix D Generator diagnostics and expert-trajectory construction Appendix E Stable policy adaptation and validation Appendix F Test scenarios, execution protocol, and met-rics Appendix G Direct-execution results, Relative-SoC cover-age, and MAGAT+ application Appendix H Evaluation with CS-PIBT shielding Appendix I Conventional-data fine-tuning control and held-out evaluation Appendix J Discovered generator dataset and exploratory statistics Appendix K Extended related work 
+
+## Appendix A: Procedural Generator Programs 
+
+Program Interface 
+
+Each evolutionary individual is the Python source code of a procedural MAPF generator. It im-plements generate_map(seed, width, height, **kwargs) and returns a rectangular grid using “ .” for free cells and “ #” for obstacles. The evaluator supplies width 
+
+and height by keyword, while **kwargs permits com-patible optional arguments. The grid induces a graph through four-neighbor adjacency between free cells. Repeated calls sample a family of related graphs; the generator does not encode one fixed map. Starts, goals, and agent counts are sampled separately by the scenario builder, so the program controls graph structure without encoding a particular MAPF instance. The search archive covers several broad construction strategies: partitioned rooms and districts, mazes and tun-nels, shelf-like warehouse lattices, rings and river crossings, and organic or noise-based regions. These labels describe the ancestry of a program, not a fixed output class. Evolution can change local geometric parameters, replace construction routines, or add a new topology branch to an existing gener-ator. Figure 1 illustrates the level at which evolution operates. Evolution discovered the generator programs and the dis-tributions from which the displayed layouts are sampled. 
+
+Rooms Organic Mixed     
+
+> seed 0 seed 0 seed 0
+> seed 1 seed 1 seed 1
+
+Figure 1: Two samples from each of three procedural genera-tor programs produced by the evolutionary search. Columns show distinct evolved programs and rows correspond to seeds 0 and 1. Dark cells are obstacles and light cells are free space. The layouts themselves were not specified as target maps. Each program preserves a recognizable construction princi-ple while varying openings, partitions, local obstacles, and passage geometry across samples. This allows one source-level mutation to alter a distribution of coordination prob-lems. 
+
+Examples of Source-Level Evolution 
+
+Figure 2 traces two direct parent-child transitions. The displayed diffs isolate the changed source lines, and the matched-seed maps are direct outputs of the corresponding Python programs. Map samples illustrate the source changes, while diagnostics over sampled scenarios determine whether a program supplies useful evidence or training data. 
+
+Geometry Refinement and an Accepted Policy Update 
+
+In Figure 2(a), program #23 descends from random-family program #12. The mutation raises the threshold used by the noise-based obstacle process, fixes corridor width to one cell, increases the fraction of corridor junctions selected as choke-points, and introduces checkerboard-selected local pinches. Matched seeds show that the child retains the parent’s or-ganic construction principle but samples denser graphs with narrower passages and more local conflict points. Its Expert-Policy Gap rises from 0.13 to 1.43. After expert trajectories are collected from the child, fine-tuning on those trajecto-ries yields a policy whose validation SoC is 4.8% lower than that of the active policy; the fine-tuned policy is therefore accepted. 
+
+Detour Suppression and a Transition Lesson Figure 2(b) shows a different outcome. Program #44 increases the spac-ing between full-width cross-aisles and vertical passages, reduces the probability of gaps in shelf segments, and ap-plies local pinches more frequently. These source changes (a) GEOMETRY REFINEMENT | RANDOM-FAMILY LINEAGE                                                                                       
+
+> Initial program #12 Generated child #23
+> Generator LLM mutation (abridged)
+> -threshold =0.40 +(seed %3) *0.05 +threshold =0.48 +(seed %3) *0.05 -corridor_width =1+int(rng.integers(0, 2)) +corridor_width =1#single-cell corridors -num_choke =max(1, int(len(corridor_junctions) *0.2)) +num_choke =max(1, int(len(corridor_junctions) *0.5)) +if free_n == 4and ((py +px) %2== 0) +and rng.random() <0.30: +grid[py, px] =1#local pinch
+> Expert-Policy Gap 0.13 ->1.43 (+1.30) Accepted update 4.8% lower validation SoC
+> Denser regions, single-cell corridors, and local pinches increase interaction pressure.
+
+(b) DETOUR SUPPRESSION | WAREHOUSE-FAMILY LINEAGE                                                                                      
+
+> Parent program #43 Child program #44
+> Generator LLM mutation (abridged)
+> -cross_aisle_every =6+seed %4+cross_aisle_every =8+seed %4-door_gap_prob =.04 +.04 *(seed %2) +door_gap_prob =.00 +.02 *(seed %2) -vstep =5+seed %3+vstep =8+seed %3-if ... and rng.random() <0.50: +if ... and rng.random() <0.75:
+> Expert-Policy Gap 0.21 ->0.26 (+0.05) Below 0.30 adaptation threshold; transition lesson stored
+> Fewer bypasses and merge points concentrate contention in the remaining passages.
+> seed 0 seed 6 seed 0 seed 6
+> seed 2 seed 2
+
+Figure 2: Two direct parent-child program mutations. Center panels show abridged Python-source changes, and matched seeds show the resulting graph distributions. Panel (a) yields an accepted policy update; panel (b) improves the Expert-Policy Gap without triggering policy adaptation. remove alternate routes and concentrate traffic at fewer in-tersections while preserving the warehouse-family structure. The Expert-Policy Gap increases from 0.21 to 0.26, an abso-lute increase of 0.05, but remains below the 0.30 adaptation threshold. The measured transition is retained in the evo-lutionary history and interpreted by Lineage Reflection as evidence for later mutations. 
+
+## Appendix B: Evolutionary Search 
+
+Search Process 
+
+The search uses the EvoX sequential loop (Liu et al. 2026). After sampling a parent and context programs from the archive, it calls the generator LLM to mutate the parent’s Python source. The resulting program is executed to sam-ple graphs and MAPF scenarios, which are evaluated for structural properties, expert behavior, current-policy behav-ior, and the Expert-Policy Gap. When the gap crosses τalloc ,the evaluator collects expert trajectories, adapts the policy, and measures validation SoC reduction. After evaluation, GigaEvo-inspired reflection calls attach compact candidate-local and transition-local summaries to the evaluated program (Khrulkov et al. 2025). The pro-gram, its raw measurements, evaluator artifacts, and reflec-tion records are then committed to the evolutionary history. For a later mutation, the generator LLM receives the MAPF generator contract, the parent and context-program source code, their metric records and evaluator feedback, and any available reflection summaries. The summaries comple-ment the measured evidence by highlighting observations that may be useful for the next source change. The output must be executable code satisfying the same interface. In-valid code receives an execution error as feedback and cannot modify the active MAPF policy. Generator mutation, reflection, and adaptive sampling use Claude Opus 4.8 at temperature 0.7. In the reported results, five generated programs led to lower validation SoC after fine-tuning. Three of these reductions exceeded the policy-update margin and were incorporated into the active policy, reducing validation SoC from 11,665.114 to 8,917.420, a cumulative reduction of 23.6%. Policy adaptation accounts for approximately 380 H100 GPU-hours; language-model calls cost approximately US$40. 
+
+Adaptive Sampling and Genealogy 
+
+The sampling strategy is itself adapted using the EvoX meta-search loop. When recent search progress stagnates, a meta-level LLM receives the archive interface, recent search statistics, and the generator-evaluation contract, then synthe-sizes a replacement program for archive insertion and par-Figure 3: Evolution genealogy with examples of stored se-mantic memory. Colors and horizontal lanes denote root-family ancestry, edges connect parent and child programs, outlined nodes undergo policy adaptation, and stars mark ac-cepted policy updates. The callouts connect program #18 to its candidate-local summary and transition #43 to #44 to its lineage-local summary. ent/context sampling. This program can shift the exploration-exploitation balance, for example by increasing the probabil-ity of underexplored lineages or focusing on descendants of generators that produced useful policy updates. Meta-search therefore changes which programs are sampled; it does not alter evaluator metrics or policy-update decisions. Figure 3 shows how these choices shape the archive. The phase labels denote the active parent and context sampling strategy, not a generator family. During Random , the default sampler explores the archive broadly and obtains accepted policy updates from the rooms and random lineages. When validation SoC stagnates, EvoX generates Elite , an exploit-the-top strategy with anti-stagnation labels. The resulting evaluations concentrate on random-family descendants, as shown by the dense sequence of nodes in the Random lane. Several of these programs trigger fine-tuning, but none re-duces validation SoC enough to update the active policy, so the best score remains unchanged. Continued stagnation invokes meta-search again and pro-duces Champion , a champion-focused refinement strategy. Evaluations then shift toward room-family descendants, many of which trigger fine-tuning. A later rooms genera-tor yields the final accepted policy update. The trajectory therefore shows how EvoX reallocates search and fine-tuning effort across generator lineages while measured validation SoC continues to determine policy updates. The candidate-local and transition-local records shown in the callouts are described next. 
+
+## Appendix C: Semantic Evolution Memory 
+
+An evaluated generator produces heterogeneous evidence: source code, sampled graphs, structural and behavioral di-agnostics, training outcomes, and errors. Although the mu-tation prompt retains the source code, metric records, and evaluator feedback, repeatedly interpreting these materials can obscure the relationships most useful for the next source change. Following GigaEvo (Khrulkov et al. 2025), Seman-tic Evolution Memory adds two complementary structured summaries to this evidence. Each reflection call returns a list of at most five hypotheses or recommendations, stored with the corresponding generator record. 
+
+Candidate Reflection. After a program is evaluated, Can-didate Reflection observes its complete Python source to-gether with sampled structural metrics, expert and policy metrics, adaptation outcomes when available, and execution failures. It produces candidate-local hypotheses about which source mechanisms are associated with the observed behav-ior and recommends what a later mutation could preserve, remove, or vary. 
+
+Lineage Reflection. After the parent-child relation is known, Lineage Reflection compares both programs, their code difference, their metrics, and metric deltas. A stored parent identifier is not sufficient: the reflection explicitly in-terprets a particular source change together with the corre-sponding evaluation change. The resulting transition-local recommendations are stored with the child. Semantic memory and EvoX operate at complementary levels (Khrulkov et al. 2025; Liu et al. 2026). Candidate and Lineage Reflection organize the evidence available for individual code mutations. EvoX changes which parent and context programs provide that evidence, allowing the meta-search loop to shift between refining promising lineages and exploring under-sampled ones. Figure 4 uses reflection records from the evaluated tran-sition between warehouse programs #43 and #44. Candidate Reflection examines program #44 in isolation and highlights its connectivity-preserving pinch logic as a mechanism asso-ciated with priority conflicts. Lineage Reflection additionally Evaluated transition                                                        
+
+> Abridged source difference
+> cross_aisles: 6-9 ->8-11 door_gap: .04-.08 ->.00-.02 vstep: 5-7 ->8-10
+> Measured change
+> Connectivity 1.00 ->1.00 Expert-Policy Gap 0.21 ->0.26
+> Candidate Reflection
+> Observes child code +metrics +artifacts
+> Abridged candidate hypothesis
+> Connectivity-guarded pinches create priority conflicts; preserve and extend them in future mutations.
+> Lineage Reflection
+> Observes source diff +metric deltas
+> Abridged transition lesson
+> Wider cross-aisle spacing and fewer door gaps remove bypass routes and concentrate coordination conflicts.
+> Semantic Evolution Memory
+> Stored summaries
+> Candidate hypotheses Transition lessons Combined with code, metrics,
+> and evaluator feedback for future mutations
+> parent program #43 child program #44
+
+Figure 4: Semantic memory for the evaluated warehouse-generator transition from program #43 to program #44. The panels show one abridged item from the stored Candidate Reflection and Lineage Reflection outputs. Candidate Reflection analyzes the child code and measurements; Lineage Reflection also compares the parent-child source difference and metric deltas. The summaries are stored with the evolutionary history and supplied as context to later mutations. observes that the mutation widens cross-aisle spacing and re-duces the probability of door gaps. It associates the resulting scarcity of bypass routes with the measured Expert-Policy Gap increase from 0.21 to 0.26 while connectivity remains 1.00. The figure shows one abridged item from each reflec-tion list. These records give later mutation calls targeted con-text about mechanisms worth preserving or varying; program selection and policy updates continue to use the measured evaluation results. The generator, reflection, and adaptive-sampling prompts specify these input contracts and require structured reflection outputs. 
+
+## Appendix D: Generator Evaluation and Dataset Construction 
+
+Structural and Behavioral Diagnostics 
+
+Before any policy adaptation, the evaluator checks execu-tion, grid dimensions, rectangularity, and the output al-phabet. It then samples 20 graphs at each square size in 
+
+{24 , 26 , 28 , 30 , 32 }, giving 100 diagnostic graphs per pro-gram. For a graph G = ( V, E ) with connected components 
+
+V1, . . . , V r(G), define the map-level and generator-level con-nectivity diagnostics as 
+
+C(G) = 
+
+⎛⎝
+
+> r(G)
+
+∏︂ 
+
+> j=1
+
+|Vj ||V |
+
+⎞⎠
+
+> 1/r (G)
+
+(1) 
+
+C(f ) = EG∼pf (G)[C(G)] (2) The geometric mean equals one for a connected graph and decreases when free space is fragmented. Because every component contributes multiplicatively, a large component cannot obscure small isolated regions; among graphs with C(G) = 1.00    
+
+> Connected
+> C(G) = 0.49
+> Two components near-equal
+> C(G) = 0.30
+> Two components imbalanced
+> C(G) = 0.10
+> Four components
+
+Figure 5: Connectivity diagnostics for four samples from one evolved procedural generator. Colors distinguish four-neighbor connected components of free space, while dark cells are obstacles. The two middle samples each have two components: the near-equal split yields C(G) = 0 .49 ,whereas a much smaller second component lowers the score to 0.30 . Additional fragmentation lowers it further. The generator-level diagnostic C(f ) averages this quantity over sampled graphs. the same number of components, the score is higher when free space is distributed more evenly. Figure 5 illustrates the resulting map-level score. We estimate C(f ) over the sam-pled graphs. All 80 valid generators passed the connectivity check ( C(f ) ≥ 0.1). Two unique 32-agent start-goal assignments are sampled per graph, yielding 200 diagnostic scenarios per generator. The expert receives 10 seconds per scenario and a 256-step execution horizon. For a scenario I with n agents and hori-zon H, let T ρi (I) be agent i’s arrival time under solver ρ,with T ρi (I) = H when the agent does not arrive before the horizon. We compute 
+
+CSR ρ(I) = 
+
+> n
+
+∏︂ 
+
+> i=1
+
+I[T ρi (I) < H ]ISR ρ(I) = 1
+
+n
+
+> n
+
+∑︂ 
+
+> i=1
+
+I[T ρi (I) < H ]SoC ρ(I) = 
+
+> n
+
+∑︂ 
+
+> i=1
+
+T ρi (I)
+
+(3) CSR averages all 200 scenarios for both solvers. Expert ISR and SoC average only scenarios in which the expert brings every agent to its goal. Policy ISR and SoC average all 200 scenarios. If expert CSR is below 0.5, we skip fine-tuning without computing the gap. The expert-policy allocation score is 
+
+At(f ) = [︁ CSR E (f ) − CSR πt (f )]︁ 
+
++[︁ ISR E (f ) − ISR πt (f )]︁ 
+
++ clip (︃ SoC πt (f ) − SoC E (f )SoC E (f ) , 0, τ clip )︃ 
+
+(4) CSR and ISR lie in [0 , 1] , so each success-rate difference is bounded. The relative SoC excess is normalized by expert SoC but can still be much larger than one when the current policy is substantially less efficient. We therefore use τclip =3 to prevent the SoC term from overwhelming the two success terms. Policy adaptation is allocated when At(f ) ≥ τalloc =0.3. In the evolution trajectory reported in the main paper, this threshold separates the dense low-gap region and restricts expensive adaptation to the smaller subset of generators with pronounced expert-policy mismatch. Connectivity and solver diagnostics remain available to semantic reflection for every evaluated generator. 
+
+Expert-Trajectory Dataset 
+
+For an allocated generator f , the system samples fresh 32-agent graphs and start-goal assignments. We draw the side length of each square map uniformly from 
+
+{24 , 26 , 28 , 30 , 32 }. Scenarios solved by the expert within 10 seconds and a 128-step trajectory limit are retained until the finite collection Sf = ( I1, . . . , I 2050 ) has been formed. Each scenario contributes one joint expert trajectory. If Tk
+
+is the length of the expert trajectory on Ik, the generator-specific dataset is the concatenation 
+
+Df =
+
+> 2050
+
+⨄︂  
+
+> k=1
+> Tk−1
+
+⨄︂ 
+
+> t=0 32
+
+⨄︂ 
+
+> i=1
+
+{︂(︂ 
+
+o(k) 
+
+> i,t
+
+, a E,(k)
+
+> i,t
+
+)︂}︂ (5) where ⊎ preserves repeated observation-action examples, so 
+
+Df is a multiset. A procedural generator affects imitation learning only through Df : its graph distribution changes which local observations, agent interactions, and expert ac-tions appear in the training data. The policy does not receive a generator label or source code. 
+
+## Appendix E: Stable Policy Adaptation 
+
+Adaptation Configuration 
+
+Each update combines generator-specific demonstrations with replay data from the maze, house, and random dis-tributions used in pretraining. Table 1 summarizes the data sources used by generator evaluation, adaptation, validation, and final testing.      
+
+> Data Scale Role
+> Diagnostics 200 scenarios per generator, 32 agents Measure structure and the expert-policy allocation score; supply reflection evidence Generator demonstrations 2,050 scenarios; 16 of 32 minibatch samples Supply generator-specific expert supervision Pretraining-distribution replay 16 of 32 minibatch samples: 8 maze, 4 house, 4 random Retain supervision from the pretraining distributions Validation scenarios 604 fixed scenarios, 64-256 agents Select intermediate policies and accept updates Test scenarios 1,920 fixed scenarios, 32-512 agents Evaluate only the final policies
+
+Table 1: Data sources and their roles in generator evaluation, policy adaptation, validation, and final testing. Let Df 
+
+> train
+
+= Df ⊎ D replay , where the batch composition in Table 2 determines the sampling weights. The adaptation objective is 
+
+L(π) = E(o,a )∼D f
+
+> train
+
+[− log π(a | o)] + λKL Eo∼D f
+
+> train
+
+[DKL (πref (· | o) ∥ π(· | o))] (6) where πref is the policy before the current update. Replay re-tains direct supervision on the original training distribution, while KL regularization limits abrupt changes in the policy distribution. 
+
+Setting Value 
+
+Initial policy LC-MAPF, 800k-step model Maximum update length 20,000 optimization steps Batch composition 8 maze, 4 house, 4 random, 16 generator-specific Optimizer handling Reset for every generator update Learning rate 3 × 10 −4
+
+KL reference Policy before the current generator update KL weight 0.10 Validation interval 2,000 steps Policy selection Lowest validation-set SoC Policy-update margin ∆( f ) > 100 
+
+Table 2: Policy-adaptation settings used during evolutionary search. 
+
+Validation and Sequential Updates 
+
+The fixed validation set V contains 604 scenarios and uses a 512-step horizon. Its MovingAI portion contains 128 fixed MovingAI city tile A MovingAI city tile B     
+
+> Warehouse layout AWarehouse layout B
+
+Figure 6: Representative graph layouts from the fixed vali-dation set. The top row shows two 64 ×64 MovingAI Berlin crops; the bottom row shows warehouse layouts with dif-ferent cross-aisle spacing. Each layout is paired with fixed start-goal assignments at 64, 128, 192, and 256 agents. 
+
+64 ×64 city-map crops at each of {64 , 128 , 192 , 256 } agents, giving 512 scenarios. The warehouse portion contains 23 fixed layouts at the same four agent counts, giving 92 scenar-ios. Figure 6 illustrates the two validation domains. The city maps test irregular geometry and long routes, while the ware-house layouts emphasize repeated aisles, intersections, and merge points. We retain separate domain means so that the more numerous city scenarios do not dominate policy selec-tion. Within each validation domain S, we first average the horizon-penalized scenario costs from Equation 3: 
+
+SoC π (S) = 1
+
+|S| ∑︂ I∈S 
+
+SoC π (I) (7) Validation then gives equal weight to the city and warehouse subset means: 
+
+SoC π (V) = 12 SoC π (Vcity ) + 12 SoC π (Vwarehouse ) (8) Among the policies evaluated every 2,000 steps, the one with the lowest validation SoC is selected. If π is the policy before adaptation and π′ the selected policy, then 
+
+∆( f ) = SoC π (V) − SoC π′ (V) (9) The active policy is replaced only when ∆( f ) > 100 . This margin prevents small validation fluctuations from changing the policy that defines later expert-policy comparisons. Table 1 summarizes the partitions and their distinct roles. 
+
+Stable-Adaptation Ablations 
+
+We study adaptation on four expert-trajectory datasets col-lected from the evolved generators in Figure 7. Generators A and B produce useful policy updates, whereas adaptation on C and D degrades validation performance. Notably, B and Generator A Generator B  
+
+> Generator C Generator D
+
+Figure 7: Representative outputs of the four evolved proce-dural generators used for the stable-adaptation study. Each graph is produced by executing its generator program with seed 0. Dark cells are obstacles and light cells are free. D produce visually similar corridor-dominated samples de-spite their different downstream effects. This contrast shows that the training utility of a procedural generator cannot be inferred from the appearance of one sampled graph alone. Each run starts from the same LC-MAPF policy and trains for 20,000 steps. Table 3 compares the eight fine-tuning settings at the final checkpoint. The 12.5% and 50% generated batches contain 4 and 16 generator-specific examples, respectively. The remaining maze, house, and random examples number 
+
+(16 , 6, 6) and (8 , 4, 4) , respectively. The optimizer reset uses a learning rate of 3×10 −4.Using 50% generated data with a KL weight of 0.10 gives the lowest final-checkpoint SoC on both city and warehouse maps. Its advantage is most pronounced on warehouses, where the alternatives increase SoC by 8.8%-19.9%, com-pared with 2.8%-8.3% on city maps. Among the alternatives, optimizer reset with a lower learning rate gives the smallest mean regression. Encoder freezing is competitive on city maps but transfers poorly to warehouses. Freezing the action heads and applying LoRA produce the largest regressions, so they are excluded from the next study. The settings can reach their best validation scores at differ-ent steps. A policy may improve early in fine-tuning and then regress before step 20,000. We test this hypothesis by repeat-ing the remaining full-panel ablations with validation-based checkpoint selection. Table 4 uses the same 20,000-step budget, evaluates val-idation SoC every 2,000 steps, and selects the checkpoint with the lowest equal-weight validation score. The gain is Fine-tuning setting City Warehouse Mean SoC                                                 
+
+> 12.5% generated 9829.7 +3.3% 12310.5 +11.6% 11070.1 +7.8%
+> Optimizer reset 9840.0 +3.4% 12006.1 +8.8% 10923.1 +6.3%
+> KL weight 0.03 9820.4 +3.2% 12313.0 +11.6% 11066.7 +7.7%
+> KL weight 0.10 9925.4 +4.3% 12451.9 +12.9% 11188.6 +8.9%
+> Frozen encoder 9776.1 +2.8% 12358.5 +12.0% 11067.3 +7.7%
+> Frozen action heads 10302.4 +8.3% 12807.6 +16.1% 11555.0 +12.5%
+> LoRA on decoder and action heads 10201.1 +7.2% 13226.4 +19.9% 11713.7 +14.0%
+> 50% generated, KL 0.10 9512.5 0.0% 11033.1 0.0% 10272.8 0.0%
+
+Table 3: Validation SoC at the final checkpoint (20,000 steps), averaged over four generators. Percentages are increases over the bold row. Mean SoC weights city and warehouse equally. 
+
+SoC final (V) − SoC selected (V), so positive values mean that checkpoint selection recovers a better intermediate policy. As in Table 3, each cell reports raw SoC and a percentage increase over the setting used during evolution (bold row).                                        
+
+> Fine-tuning setting City Warehouse Mean SoC
+> KL weight 0.10 9682.6 +4.6% 11413.0 +13.4% 10547.8 +9.2%
+> KL weight 0.03 9628.1 +4.0% 11501.0 +14.3% 10564.6 +9.4%
+> Optimizer reset 9698.3 +4.8% 11463.4 +13.9% 10580.8 +9.6%
+> Frozen encoder 9596.6 +3.7% 11591.1 +15.2% 10593.9 +9.7%
+> 50% generated, KL 0.10 9479.4 +2.4% 10364.0 +3.0% 9921.7 +2.7%
+> 50% generated, KL 0.10, reset 9253.9 0.0% 10061.2 0.0% 9657.6 0.0%
+
+Table 4: Validation SoC at the selected checkpoint, averaged over four generators. The last two settings use 16 generator-specific examples per batch of 32. Both optimizer resets use a learning rate of 3×10 −4. Percentages are increases over the bold row. Mean SoC weights city and warehouse equally. Table 4 confirms that optimization timing accounts for a substantial part of the final-checkpoint regressions: check-point selection improves 20 of 24 full-panel runs. The first four settings have 9.2% to 9.7% higher mean SoC than the setting used during evolution. Freezing the encoder gives the lowest city SoC of these four but the highest warehouse SoC. With half the batch drawn from the generator and a KL weight of 0.10, the mean gap narrows to 2.7%. Combining the candidate-heavy batch, optimizer reset, lower learning rate, KL regularization, and checkpoint se-lection gives the lowest SoC in both domains. For all four generators, the validation-selected checkpoint had lower SoC than the final checkpoint. Averaged across generators, SoC fell from 10,990.4 to 9,657.6. We use this setting during evolution. 
+
+## Appendix F: Evaluation Protocol 
+
+Map Families and Scenario Schedule 
+
+The test suite uses generators adapted from POGEMA and POGEMA Toolbox (Skrynnik et al. 2025) together with the MovingAI benchmark (Sturtevant 2012). Sparse and Dense Maze use a 21 ×21 maze generator. Empty and Dense Room use a 4×4 arrangement of 5×5 rooms, producing 23 ×23 
+
+maps. Sparse Warehouse is a fixed 22 ×23 layout, and Dense Warehouse uses the public 16 ×23 shelf recipe. ost003d 
+
+and lak303d are fixed 194 × 194 MovingAI game maps; Paris and Berlin are fixed 256 ×256 city maps. Table 5 gives the small-map horizons. We omit some larger teams because the map has too few free cells to give each agent a distinct starting position. 
+
+Number of agents Map 32 64 96 128 160 192 224 Sparse Maze 256 256 256 384 512 768 1024 Dense Maze 512 512 768 1280 2048 - -Empty Room 256 256 256 384 512 768 1536 Dense Room 512 768 1280 1536 - - -Sparse Warehouse 256 256 256 384 - - -Dense Warehouse 512 512 1024 2048 - - -
+
+Table 5: Horizon in steps for each map and team size. For example, 128 agents on Dense Maze have 1,280 steps to finish. Dashes mark untested settings. All four MovingAI maps use a horizon of 1,024 steps for teams of 64 to 192 agents in increments of 32, and 1,280 steps for teams of 384 or 512. Only ost003d is also tested with 256 agents, using 1,024 steps. Horizon increases are used only where larger agent popu-lations require longer execution to distinguish delayed com-pletion from failure. The 32 fixed start-goal assignments at each point are sampled once and shared by all methods. Starts and goals are unique. The minimum start-goal distance is ten for the six small-map families and unrestricted for the Movin-gAI maps. Every available method receives the same graph, starts, goals, and horizon. H-MAGAT produced no solutions on Paris because its required map-coloring preprocessing did not finish within the 30-minute budget. We count these sce-narios as unsuccessful in full-suite end-to-end CSR. Relative SoC and collision statistics are not defined because no policy rollouts were produced. 
+
+Methods and Execution Semantics 
+
+LaCAM3, the public implementation of LaCAM ∗, is the cen-tralized reference and receives 30 seconds per scenario (Oku-mura 2024). Learned comparators are the public MAGAT+ and H-MAGAT models distributed with the H-MAGAT im-plementation and the released MAPF-GPT-DDG checkpoint with two million parameters (Li et al. 2021; Jain et al. 2026; Andreychuk et al. 2025a). LC-MAPF is the policy before evolutionary adaptation, and Evo-MAPF is the final accepted policy. Appendix G reports results for Evo-MAGAT+, the MA-GAT+ policy fine-tuned with the same framework. H-MAGAT requires a map-wide coloring before con-structing its communication hypergraph. This map-specific preprocessing can be cached for repeated scenarios on the same graph, but it must finish before the first policy rollout. On 32 vCPUs of an Intel Xeon Gold 6278C, coloring Berlin required approximately 15 minutes, while coloring Paris did not finish within the 30-minute budget. Learned policies use POGEMA (Skrynnik et al. 2025) with four-neighbor movement plus wait, observation radius five, soft one-step conflict handling, and “nothing” on-target behavior. Conflicting actions are rejected and become waits. CS-PIBT is disabled in the primary protocol, so behavior af-ter a rejected action remains controlled by the learned policy. A rollout ends when all agents finish or the common horizon is reached. The separate evaluation in Appendix H applies CS-PIBT to the learned methods shown there. 
+
+Metrics and Statistical Summaries 
+
+CSR, ISR, and SoC follow Equation 3. Reaching the horizon is unfinished, not unsolvable. SoC assigns H to each unfin-ished agent and therefore retains failures in unconditional cost summaries. Relative SoC is computed only for scenarios completed by both the learned method and LaCAM3: 
+
+RelSoC = 1
+
+|J | ∑︂ I∈J 
+
+SoC π (I)SoC e(I) (10) where J is the set of jointly completed scenarios. Because 
+
+J can differ across methods, Relative SoC is interpreted to-gether with CSR. The figures display a Relative-SoC point whenever |J | ≥ 1 to expose all observed successful be-havior. Aggregate comparisons use the stricter requirement 
+
+|J | ≥ 16 at a 32-scenario point. Collision proposals are the sum of agent-agent and obstacle-blocked move proposals over all scenarios, includ-ing unfinished ones. The metric records rejected actions; agents do not execute these collisions. LaCAM3 is excluded because its planner output does not provide a comparable proposal count. Within each setting, each scenario counts as a success or failure. We use a 95% Wilson confidence interval for the resulting success proportion. For Relative SoC and rejected move proposals, we resample scenarios within each setting, preserving the pairing, and take the 2.5th and 97.5th per-centiles of 10,000 bootstrap estimates. For the aggregate CSR difference, we resample test settings 10,000 times, weight-ing each setting equally. All intervals refer to the evaluated checkpoints. Aggregate Relative SoC gives equal weight to each jointly eligible setting. 
+
+## Appendix G: Direct-Execution Results 
+
+Direct execution leaves recovery from rejected actions to the learned policy. Figure 8 reports completion, Relative SoC, and rejected move proposals across all map families and population sizes. The gains are largest near LC-MAPF’s operating limits. On Dense Warehouse with 128 agents, CSR rises from 41% to 97%, Relative SoC falls from 3.19 to 1.54, and mean rejected proposals fall from 27,678 to 7,460. Both policies solve all Dense Room scenarios at 128 agents, while Evo-MAPF reduces Relative SoC by 31% and rejected proposals by 50%. Benefits persist when both policies complete every sce-nario. On Sparse Warehouse with 128 agents, Relative SoC falls from 3.21 to 2.16 and mean rejected proposals from 3,035 to 1,241. At 512 agents on Paris and Berlin, Evo-MAPF achieves Relative SoC of 1.025 and 1.022, respectively, and reduces rejected proposals by 74% on both maps. Evo-MAPF solves every 512-agent scenario on ost003d ,
+
+lak303d , Paris, and Berlin. At this load on ost003d , LC-MAPF reaches 56% CSR. On lak303d , Evo-MAGAT+ completes 9 of 32 scenarios and the other learned compara-tors complete none. Relative to LC-MAPF, Evo-MAPF re-duces mean rejected proposals on lak303d from 228,327 to 2,941, a 99% reduction. At the highest load in each of the ten families, reductions range from 33% on Dense Maze to 99% on ost003d and lak303d . These proposals are counted before execution and would otherwise be converted into waits. 
+
+Interpreting Success-Conditioned SoC 
+
+Relative SoC measures trajectory quality only on scenarios completed by both a learned policy and LaCAM3. Near a policy’s operating limit, an estimate based on only a few successful scenarios can look favorable because it excludes the harder failures. Figure 8 shows every point with at least one jointly completed scenario, but such low-support esti-mates must be read together with CSR. A missing endpoint denotes no shared successful scenario, not an unevaluated setting. For aggregate analysis, we require at least 16 of 32 joint completions. Evo-MAPF satisfies the aggregate requirement at all 60 settings, whereas LC-MAPF satisfies it at 54. The aggregate comparison uses these 54 common settings, so both policies are evaluated on the same map-family and population-size points. On this common support, mean Relative SoC de-creases from 2.004 for LC-MAPF to 1.654 for Evo-MAPF. Evo-MAPF’s broader eligibility additionally makes solution-quality comparisons possible at the highest loads where LC-MAPF no longer completes enough scenarios for a stable estimate. 
+
+Application to MAGAT+ 
+
+We apply the same framework to MAGAT+ to test whether generator evolution can improve a policy with a different communication architecture. We keep the architecture fixed and fine-tune the policy on expert trajectories from candi-date generators. The LaCAM3 expert–policy gap guides the allocation of fine-tuning, and SoC on a fixed validation set measures the resulting policy improvement. Figure 9 traces 93 evaluated generator programs. Scoring the candidate checkpoints with a common evaluator gives successive SoC records at candidates 3, 7, 26, and 84. All four descend from room-based generators, and the map pairs illustrate how different programs within that family sample different layouts. The final active checkpoint, from candi-date 84, reduces validation SoC by 17.82% relative to the starting policy. Figure 8 shows Evo-MAGAT+ under direct execution. In a paired comparison with its starting policy on the same 1,920 test scenarios, mean SoC including failures decreases by 6.37% (from 46,547 to 43,580), while CSR falls from 73.59% to 71.98%. On ost003d with 512 agents, com-pleted scenarios increase from 18 to 27 out of 32 and mean Figure 8: Direct execution on 1,920 held-out scenarios across 60 settings. Rows show CSR, Relative SoC on scenarios jointly solved with LaCAM3, and rejected move proposals (agent-agent and obstacle-blocked). Shaded bands show 95% confidence intervals. Callouts point to Evo-MAPF and compare it with the best original learned baseline at the highest shared load per metric. H-MAGAT has no Paris curves after 30-minute preprocessing timeouts, which count as failures in full-suite CSR. Evo-MAGAT+ is the fine-tuned MAGAT+ policy. Asterisks mark families represented in policy-selection validation by smaller Paris and Berlin crops or other shelf-and-aisle warehouse layouts. SoC decreases by 35.1%. In Dense Room with 128 agents, completions fall from four to three out of 32. The cost reduc-tion therefore transfers to a second policy architecture, with completion gains concentrated in particular settings. Adding CS-PIBT to the same Evo-MAGAT+ checkpoint raises CSR to 91.1% on this suite (Figure 10). 
+
+## Appendix H: Evaluation with CS-PIBT Shielding 
+
+We test each policy with CS-PIBT (Veerapaneni et al. 2024) on the same scenarios, with the same starts, goals, and hori-zons as in direct execution. At each step, the policy’s action probabilities guide the order in which the shield tries moves for each agent. When moves conflict, the shield uses pri-ority inheritance and backtracking to find a collision-free joint move. Figure 10 shows the results with this centralized 1 10 20 30 40 50 60 70 80 90             
+
+> Evaluated map-generator program
+> 0.3 1.5 3.0 4.2 -5 0510 15 20
+> LaCAM3 Gap  SoC Reduction, %  #7 +3.4%
+> seed1 seed4
+> #26 +5.5%
+> seed1 seed4
+> #84 +4.9%
+> seed1 seed4
+> Active Checkpoint Fine-tuning threshold (LaCAM3 Gap ≥ 0.3)
+> Point color = root ancestry: Rooms Mazes Warehouse Rings Random
+
+Figure 9: Generator evolution for Evo-MAGAT+. The lower panel shows LaCAM3 expert–policy gaps and the 0.3 fine-tuning threshold. The upper panel shows validation SoC reductions relative to initial MAGAT+. The green staircase tracks the best SoC so far, with stars marking new records. The final record at candidate 84 is the checkpoint used for held-out evaluation. Point colors show root-generator ancestry. Paired layouts from candidates 7, 26, and 84 illustrate three generators, with gains measured from the preceding record. shield. CS-PIBT improves CSR and lowers mean SoC for every policy (Table 6). With the shield, Evo-MAPF and MAPF-GPT-DDG both reach 99.8% CSR, but their mean costs dif-fer: 23,984 for Evo-MAPF and 25,459 for MAPF-GPT-DDG. Evo-MAPF’s mean cost is also 4.7% below that of shielded LC-MAPF. H-MAGAT gains 31.3 percentage points in CSR. It solves 97.2% of the scenarios where its map coloring fin-ishes, or 85.9% of the full suite when the Paris timeouts are included. 
+
+CSR (%) ↑ Mean SoC ↓
+
+Policy Direct Shielded ∆ (pp) Direct Shielded MAGAT+ 76.9 97.0 +20 .1 56,105 32,995 H-MAGAT † 54.6 85.9 +31 .3 58,382 21,364 MAPF-GPT-DDG 79.5 99.8 +20 .4 59,697 25,459 LC-MAPF 89.6 99.5 +9 .9 47,066 25,162 Evo-MAPF 97.5 99.8 +2 .3 33,369 23,984 Evo-MAGAT+ 72.0 91.1 +19 .2 43,580 28,511 
+
+Table 6: Direct execution and CS-PIBT on 1,920 test sce-narios. CSR changes use unrounded rates. Mean SoC counts each unfinished agent at the episode horizon. †H-MAGAT’s 224 Paris preprocessing timeouts count as failures for CSR. Its mean costs cover the 1,696 scenarios with rollouts in both modes. No method dominates every success-conditioned Relative-SoC point under shielding. H-MAGAT obtains slightly lower ratios in some settings where both methods have high com-pletion. On Empty Room with 224 agents, both H-MAGAT and Evo-MAPF achieve 100% CSR, while their Relative SoC values are 1.27 and 1.32, respectively. On Sparse Maze with 224 agents, H-MAGAT achieves 97% CSR and Relative SoC 1.35, compared with 94% and 1.38 for Evo-MAPF. These re-sults show that H-MAGAT can produce slightly lower-cost solutions in some CS-PIBT-assisted settings. Coverage re-mains essential to interpreting this conditional metric: at 160 agents on Dense Maze, H-MAGAT attains 53% CSR and Relative SoC 1.22, while Evo-MAPF attains 100% CSR and Relative SoC 1.23. Here the small Relative-SoC differ-ence is measured only over completed scenarios, whereas Evo-MAPF solves all 32 instances. With CS-PIBT, Evo-MAGAT+ has lower Relative SoC than MAGAT+ at all 40 settings where both policies and LaCAM3 solve all 32 sce-narios (Figure 10), with 91.1% versus 97.0% CSR overall. The 512-agent lak303d results make this effect partic-ularly clear. Under direct execution, Evo-MAPF completes every scenario, Evo-MAGAT+ completes 9 of 32, and the other learned comparators complete none. With CS-PIBT, all plotted learned methods complete all 32 scenarios, and H-MAGAT and Evo-MAPF reach nearly identical Relative SoC values of 1.036 and 1.033. Evo-MAGAT+ also reaches 1.036. On 128-agent Dense Warehouse, Evo-MAGAT+ com-pletes no scenarios in either mode. The compared policies also differ in the information re-quired by their inference pipelines. H-MAGAT computes a map-wide coloring and constructs a directed communi-cation hypergraph from that coloring and the current joint agent configuration (Jain et al. 2026). Evo-MAPF retains LC-MAPF’s decentralized execution from local observations and bounded local communication (Vyaltsev et al. 2026). Adding CS-PIBT introduces centralized prioritized action selection after either policy has produced its preferences. On Paris, H-MAGAT produces no action preferences because the preceding map-coloring stage does not finish. CS-PIBT therefore cannot recover these scenarios: it can resolve con-flicts between policy actions, but it cannot replace a missing policy rollout. The shielded evaluation is therefore useful Figure 10: CS-PIBT-assisted results on the same 1,920 test scenarios, using the same Evo-MAGAT+ checkpoint as in Figure 8. Rows show CSR and LaCAM3-relative SoC on joint successes. Intervals, callouts, asterisks, and the treatment of H-MAGAT’s Paris preprocessing timeouts follow the direct-execution conventions. for measuring assisted system performance, while the direct-execution evaluation more directly measures the coordination learned by the policy itself. 
+
+## Appendix I: Conventional-Data Fine-Tuning Control 
+
+Control design. We ran a control experiment to test whether extra fine-tuning on conventional procedural data can reproduce the gains from LLM-guided generator evo-lution. This ablation starts from pretrained LC-MAPF and uses the same per-attempt adaptation recipe as Evo-MAPF (Table 2), including base-data replay and KL regularization toward the active policy. To test the role of data generation, we replace evolved generators with 17 conventional candi-dates sampled from predefined parameter ranges: seven ran-dom, five maze, and five warehouse. Each candidate supplies 2,050 expert-solved 32-agent scenarios for 20,000 optimizer updates. Every 2,000 updates, we score the checkpoints on the same 604 fixed validation scenarios, weighting city and warehouse domains equally and penalizing unfinished agents at the hori-zon. We accept an attempt’s best checkpoint if it lowers the active policy’s validation SoC by more than 100. 
+
+Validation outcomes. Table 7 reports the best checkpoint from each attempt and whether it was accepted. All 17 re-ductions use the control’s initial LC-MAPF score as their baseline. Four accepted updates bring the control’s valida-tion SoC to 9,385.7 (a 15.0% reduction). Evo-MAPF reaches 8,917.4 (a 23.6% reduction). 
+
+Held-out generalization. We evaluate the validation-selected control on the same 1,120 held-out scenarios as in Figure 4 of the main paper. Despite the validation gains, CSR falls from 86.79% for initial LC-MAPF to 83.30% for the control ( −3.48 percentage points, paired 95% interval 
+
+[−6.61 , −0.45] ). The control’s mean SoC across all episodes, including fail-ures, is 6.76% higher than initial LC-MAPF, with a paired 95% interval spanning zero ( [−4.35 , 17 .26]% ). We estimate the intervals with 10,000 paired resamples of the 35 test set-tings for these checkpoints. The main figure reports success-conditioned Relative SoC, a different measure. Evo-MAPF reaches 95.71% CSR and lowers mean all-episode SoC by 30.76% from initial LC-MAPF. Its CSR is higher and its SoC lower than the control’s in all six map fam-ilies, including ost003d , where conventional fine-tuning also reduces SoC by 16.8% from initial LC-MAPF. This broader transfer supports the contribution of evolved train-ing data beyond the gains from extra fine-tuning alone. 
+
+Attempt Training family Validation SoC reduction (%) Accepted update Initial LC-MAPF 0.0 —1 Warehouse 6.6 Yes 2 Random −2.9 No 3 Random 2.3 No 4 Warehouse 10.9 Yes 5 Warehouse 6.3 No 6 Maze 9.2 No 7 Random 2.2 No 8 Random 6.5 No 9 Maze 9.6 No 10 Warehouse 3.9 No 11 Maze 8.7 No 12 Maze 8.0 No 13 Random 2.6 No 14 Maze 12.0 Yes 15 Random −0.4 No 16 Random 6.4 No 17 Warehouse 15.0 Yes 
+
+Evo-MAPF 23.6 —
+
+Table 7: Extra fine-tuning control for LC-MAPF using con-ventional training data, with Evo-MAPF for comparison. Validation SoC reductions are relative to each run’s start-ing policy. Accepted updates replace the active policy. 
+
+## Appendix J: Discovered Generator Dataset 
+
+Evo-MAPF produces a dataset that couples evolved procedural-generator source code with sampled MAPF sce-narios, expert trajectories, structural descriptors, and down-stream policy-adaptation outcomes. Table 8 summarizes its composition by root-family ancestry. An ancestry label records the broad construction strategy from which a lineage descends. Evolution can replace or combine construction mechanisms, so descendants within a lineage can produce substantially different graph structures.                          
+
+> Root-family ancestry Share Obs.Dens. Branching Open 2×2
+> Rooms / districts 38.1% 50.3% 57.2 34.4 Organic / random 22.6% 48.6% 57.2 34.9 Mazes / tunnels 21.4% 43.9% 54.5 33.4 Warehouse / lattice 13.1% 57.7% 54.2 34.8 Rings / rivers 4.8% 27.4% 87.9 60.7
+
+Table 8: Dataset composition and structural statistics. Share is the percentage of generator programs in each root-family ancestry. Obs.Dens. is the obstacle density. Branching is the number of free cells with 3 or 4 free neighbors per 100 free cells, and Open 2×2 is the number of fully free 2×2
+
+regions per 100 free cells. Statistics are averaged within each generator before ancestry aggregation. Table 9 provides an exploratory view of how generator descriptors vary with downstream adaptation. We group gen-erators according to whether fine-tuning on their expert tra-jectories reduced or increased validation SoC. Map and tra-jectory samples are aggregated within each generator before the 2 outcome groups are compared. Nearby-agent pairs have Manhattan distance at most 2, and bottleneck traversals count moves incident to articulation cells or bridge edges. 
+
+Per-generator descriptor Validation SoC decreased Validation SoC increased 
+
+Evaluator measurements 
+
+Expert–policy gap 0.820 ± 0.448 0.669 ± 0.246 
+
+Graph topology per 100 free cells 
+
+Open 2 × 2 regions 27 .6 ± 13 .8 29 .2 ± 16 .8
+
+Branching cells 49 .9 ± 13 .6 51 .1 ± 20 .8
+
+Articulation cells 17 .3 ± 3.1 23 .7 ± 18 .9
+
+Expert-trajectory interactions 
+
+Wait actions / agent-step 0.537 ± 0.048 0.544 ± 0.046 
+
+Nearby-agent pairs / step 22 .59 ± 7.69 20 .93 ± 7.15 
+
+Crossings / step 1.953 ± 1.001 1.809 ± 1.044 2 × 2 rotations / step 0.151 ± 0.117 0.115 ± 0.108 
+
+Bottleneck traversals / step 5.588 ± 1.516 6.530 ± 3.429 
+
+Table 9: Generator descriptors by validation SoC outcome after fine-tuning on each generator’s expert trajectories. We first aggregate map and trajectory samples within each gener-ator, then report mean ± standard deviation across generators in each group. Generators associated with lower validation SoC contain somewhat more nearby-agent pairs, crossing events, and 2×2
+
+rotations on average, while their articulation density and bot-tleneck traversal rate are lower. Substantial variation remains across the outcome groups, indicating that no individual de-scriptor is sufficient to identify useful training data. The dataset connects these structural and behavioral summaries to downstream policy outcomes, allowing generator utility to be studied beyond visual map categories alone. 
+
+## Appendix K: Extended Related Work 
+
+Learnable MAPF Methods 
+
+Early learnable MAPF methods established that a shared policy can coordinate agents from local observations. PRI-MAL combines reinforcement learning with occasional im-itation of a centralized planner, and PRIMAL2 extends this approach to lifelong operation with conventions for resolv-ing corridor interactions (Sartoretti et al. 2019; Damani et al. 2021). Subsequent work makes communication an explicit learned component. DCC uses a request-reply protocol and learns which neighbors can alter an agent’s decision, limit-ing redundant messages during decentralized execution (Ma, Luo, and Pan 2022). SCRIMP uses a modified transformer to fuse messages among agents, together with value-based tie-breaking and intrinsic rewards for difficult partially observed interactions (Wang et al. 2023). These methods primarily change how a policy represents and exchanges information during execution. Graph-based methods impose additional structure on this exchange. MAGAT applies graph attention to messages from nearby agents, while H-MAGAT constructs directed hyper-edges to represent interactions involving more than two agents (Li et al. 2021; Jain et al. 2026). LC-MAPF incor-porates several rounds of bounded local communication into a transformer policy, allowing information to propagate be-yond one agent’s observation while preserving decentralized execution (Vyaltsev et al. 2026). Hybrid methods assign a different role to the learned policy. Learn to Follow com-bines local policy predictions with decentralized planning, whereas LaGAT uses MAGAT predictions to guide succes-sor generation inside LaCAM (Skrynnik et al. 2024; Jain et al. 2025). Their online search components can correct pol-icy proposals, so their inference contract differs from direct execution of a learned policy. MAPF-GPT demonstrated that large-scale behavioral cloning alone can produce a strong decentralized solver by converting LaCAM solutions into local observation-action pairs and training a transformer on approximately one bil-lion such pairs (Andreychuk et al. 2025b). MAPF-GPT-DDG subsequently showed that a small pretrained model can be improved through targeted expert correction (Andreychuk et al. 2025a). LC-MAPF develops the complementary archi-tectural direction by adding latent local communication to a pretrained imitation policy. Collectively, these results es-tablish architecture, communication, and data acquisition as important sources of progress. Evo-MAPF studies another source: the procedural distribution from which expert trajec-tories are collected. 
+
+Training Distributions and MAPF Curricula 
+
+The training distributions used by these methods are speci-fied before policy optimization. MAGAT trains on 20 × 20 
+
+randomly obstructed grids with ten agents and a fixed ob-stacle density (Li et al. 2021). H-MAGAT and LaGAT use datasets containing 20% randomly obstructed scenarios and 80% maze scenarios (Jain et al. 2026, 2025). In the final MAPF-GPT training corpus, 90% of the observation-action pairs originate from maze generators and 10% from random generators (Andreychuk et al. 2025b). LC-MAPF expands the set of prescribed sources: its dataset combines maze, ran-dom, and house scenarios in a 60/20/20 proportion (Vyaltsev et al. 2026). These choices provide large and diverse corpora, but the relative frequency of coordination situations follows the selected generators and their manually chosen mixture. MAPF-GPT-DDG addresses which states should receive additional expert supervision. It executes the current policy, detects states associated with large changes in approximate solution cost, obtains short corrective trajectories from a more accurate solver, and mixes the resulting data with the original corpus to limit forgetting (Andreychuk et al. 2025a). This follows the broader principle of querying an expert on states encountered by the learned policy (Ross, Gordon, and Bagnell 2011), but improves data efficiency by concentrat-ing the query on selected trajectory segments. In the resulting fine-tuning data, 10% of the observation-action pairs come from random maps and 90% from mazes. DDG and Evo-MAPF therefore operate on complementary parts of the data pipeline: DDG selects informative states within generated scenarios, while Evo-MAPF optimizes the procedural gener-ators that determine which scenarios and interaction patterns reach the expert. MAPF curriculum methods modify task difficulty more directly. CACTUS expands the distance between starts and goals as policy competence increases, while PARCEL grows the spatial regions across which agents must coordinate (Phan et al. 2024; Phan and Koenig 2026). Both organize experience inside prescribed map sources. VAULT learns a variational autoencoder from an existing map corpus and searches the resulting latent space for maps that support reinforcement-learning progress (Phan, Phan, and Koenig 2025). Its gen-erated curricula are consequently restricted by the learned representation and its source corpus. Evo-MAPF searches executable generator code and measures a generator through expert-supervised policy improvement on a fixed validation set. This permits the search to alter the procedural rules that determine topology, while retaining downstream MAPF per-formance as the selection criterion. 
+
+Environment Design 
+
+Environment-design research provides a broader view of adapting training experience. PAIRED uses regret between protagonist and antagonist policies to select environments that expose differences in competence (Dennis et al. 2020). DiCoDe uses critic-guided diffusion to co-design environ-ment configurations and multi-agent reinforcement-learning policies (Li, Amir, and Prorok 2025). Dreaming in Code uses a foundation model to synthesize executable Craftax levels and conditions later generation on agent competence to sus-tain long-horizon curriculum progression (Mitsides, Faldor, and Cully 2026). These approaches evaluate environments through reinforcement-learning signals such as regret, re-turn, or learnability. In Evo-MAPF, each program induces a stochastic family of MAPF scenarios, an expert converts sampled scenarios into demonstrations, and utility is deter-mined by the resulting policy’s validation performance. The discovered scenario distribution is therefore grounded in the solution quality of an expert-supervised MAPF policy. 
+
+LLM-Guided Program Evolution 
+
+LLM-guided program evolution supplies the search machin-ery for this distribution-design problem. FunSearch and Al-phaEvolve condition code generation on selected programs and evaluator outcomes, using measured performance to determine which programs re-enter the evolutionary con-text (Romera-Paredes et al. 2024; Novikov et al. 2025). OpenEvolve can propagate metrics, execution errors, arti-facts, textual evaluator feedback, and optional LLM feed-back into later prompts (Sharma 2025). ShinkaEvolve peri-odically summarizes successful evaluations in a population-level meta-scratchpad that provides recommendations for subsequent mutations (Lange, Imajuku, and Cetin 2026). These systems establish that program archives can carry both executable solutions and textual evidence across generations. GigaEvo separates this semantic evidence into candidate and transition summaries (Khrulkov et al. 2025). Candi-date Reflection compresses a generator’s source code, met-rics, failures, and observed behavior. Lineage Reflection compares parent and child code together with their metric changes, converting an individual transition into a reusable mutation lesson. This transition analysis semantically in-terprets evolutionary provenance; a stored parent identifier alone does not provide the same information. OpenEvolve’s standard feedback path directly replays evaluator artifacts, while ShinkaEvolve’s meta-scratchpad operates periodically at the population level. GigaEvo’s two summaries are at-tached to individual candidates and parent-child transitions. Their role is to condense evaluation evidence into targeted context for future generation, while measured evaluator out-comes determine program fitness. EvoX addresses a separate search decision by evolving the program that samples parents and context from the archive (Liu et al. 2026). Its meta-search can redirect the inner evo-lution toward underexplored families or refine productive lineages as progress changes, balancing exploration and ex-ploitation beyond a fixed archive-sampling rule. Evo-MAPF combines EvoX sampling with Candidate and Lineage Re-flection. Semantic memory changes what evidence the gen-erator sees; meta-search changes which evolutionary history is selected for the next mutation.

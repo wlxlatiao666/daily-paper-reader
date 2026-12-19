@@ -1,0 +1,413 @@
+Title: Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence
+
+URL Source: https://arxiv.org/pdf/2612.20695v1
+
+Published Time: Tue, 15 Dec 2026 03:35:32 GMT
+
+Number of Pages: 11
+
+Markdown Content:
+# Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence 
+
+## Wenzhe Zhang 1,2,* Jiaxin Qi 1,* Jiaying Li 3 Baisheng Lai 1 Jianqiang Huang 1
+
+> 1
+
+Computer Network Information Center (CNIC) of the Chinese Academy of Sciences (CAS) 
+
+> 2
+
+Dalian University of Technology 
+
+> 3
+
+Durham University 
+
+## Abstract 
+
+Skill evolution effectively enhances foundation model agents by distilling execution feedback from target tasks into reusable operational rules. However, existing optimizers incur substantial token costs as they process training exam-ples over multiple batches or epochs. We trace this overhead to sample redundancy from untargeted, repeated rollouts and process redundancy from continual revision and vali-dation. To address these issues, we propose Skill Evolution with Selection and Empirical Convergence (Skill-SEC), a token-efficient closed-loop framework. Given a training set, Skill-SEC uses the current Skill and repair history to in-fer uncovered failure modes before execution and prioritize tasks that test them. It accepts edits when execution evidence supports their transferability and triggers termination once fresh-task outcomes under an unchanged Skill reach empir-ical stability, avoiding recurrent validation. Across four benchmarks and five foundation models, Skill-SEC achieves performance comparable to strong iterative optimizers, with median reductions in evolution token use of 35 .7× relative to SkillOpt and 20 .7× relative to SkillOpt-Lite. 
+
+## 1. Introduction 
+
+Skill-guided foundation model agents, which steer frozen models using editable textual instructions and tool-use con-ventions, have demonstrated strong performance across di-verse benchmarks [31, 44]. Building on these capabilities, performing Skill evolution on target tasks further enhances agent performance by adapting the Skill from real task ex-perience [17, 25, 27, 37]. Concretely, the agent executes training tasks under the current Skill and collects execution feedback such as interaction traces, error messages, and eval-uation outcomes. An optimizer uses this feedback to identify why a task failed, then edits the Skill text directly to turn 
+
+> *Equal contribution.
+
+lessons from that execution into operational rules the agent can reuse on subsequent tasks. However, acquiring such rules through existing iterative Skill optimizers incurs substantial token costs [1, 25, 37]. Because converting raw task failures into generalizable tex-tual instructions requires repeated trial and verification, these optimizers typically roll out training tasks sample by sample across multiple batches or epochs, collect execution feed-back to continually rewrite the Skill, and recurrently evaluate candidate revisions on a validation split to gate updates. As a result, token expenditure during the evolution process of-ten far exceeds runtime inference costs, which indicates a critical issue in practice, yet it has long been overlooked. For instance, on OfficeQA [19] with Qwen3.8-Flash, evolving a single Skill with SkillOpt [37] consumes 77 .4M tokens, compared to test-time evaluation across the entire test split, which requires only 12 .6M tokens. Moreover, Skill evolution is not a one-time process. Because agents must repeatedly re-evolve Skills whenever target tasks, tool interfaces, or backbone models change, this recurring adaptation overhead compounds quickly, making the token efficiency of evolution essential to address. Our SpreadsheetBench probes illustrate two forms of re-dundancy in Skill evolution, sample redundancy and process redundancy . Sample redundancy arises because a rule dis-tilled from a single failure often generalizes to unseen tasks with shared operational semantics, making unselective roll-outs on already resolved tasks unproductive. To measure this overlap, we independently revised the same initial Skill from each source failure and evaluated every resulting Skill on the same target tasks. In Figure 1(a) on SpreadsheetBench [15], the rule distilled from task #1 for computing cached cell val-ues repairs 76 .9% of the 13 targets repaired by at least one update. Across the displayed source–target pairs excluding self-evaluations, the repair rate is 45 .6% , and the updates from tasks #1–#3 ( 18 .8% of sources) together cover all 13 targets. In parallel, process redundancy emerges because fixed schedules continue rewriting the shared Skill to ac-1arXiv:2612.20695v1 [cs.LG] 13 Dec 2026 (a) Cross-Task Transfer & Sample Redundancy                                                                                                                           
+
+> Single-sample update &selection Fail on #1 (S0)
+> Sheet sum writes =SUM(...) Eval reads cache →None
+> Distill rule
+> +1 Rule (from #1 only)
+> "Compute sum in Python, write literal &verify cell."
+> Transfer
+> Fixes 10/13 tasks (Row 1)
+> Shared uncached-formula fail
+> Select cover
+> Prioritize #1, #2, #3 (High coverage)
+> Full matrix cover (100%), leaving #4–#16 redundant
+> Pass Fail Self Source  task 12345678910 11 12 13 14 15 16 High coverage Med. coverage Low coverage
+> 12 14 712568915 11 10 3
+> Evaluation task
+> (b) Repeated Rewrites &Validation Instability
+> Batch flip-flop example B1 (Val 17% →58%, Increase)
+> +"Write computed values, not Excel formulas."
+> Batch 2rewrite
+> B2 (58% →25%, Drop -33.3 pp)
+> Rewrite "Must write '=' formulas, not numbers."
+> →Breaks earlier solved Val tasks Later batches
+> B8 (Ends 42% <Peak)
+> Revert "Rewrite failed formulas back to values."
+> Validation trajectories (4 runs) Increase Drop Flat Mean ±1 SD
+> 04812 16 020 40 60 80
+> Validation  accuracy  (%) Cumulative training tasks B1 B2 ·Drop (-33.3 pp) Drop (-33.3 pp) B8
+
+Figure 1. Probes on SpreadsheetBench [15]. (a) Task #1 trace and matrix, where blue shades rank source coverage and black frames mark Self cells. (b) Batch flip-flop trace and four validation runs. 
+
+commodate isolated or conflicting local failures, which can overturn previously effective rules and destabilize overall performance. In the trace in Figure 1(b), batch B2 replaced the computed-value rule from B1 with a strict formula re-quirement, and validation accuracy fell by 33 .3 percentage points. Each run started from the same Skill, processed the same training tasks in shuffled batches, and evaluated each checkpoint once on the same validation set. Across the four runs shown, validation accuracy fell after 34 .4% of batch updates, and three runs finished below their own peak. To resolve both sources of overhead, we propose Skill Evolution with Selection and Empirical Convergence (Skill-SEC), a token-efficient closed-loop framework that prior-itizes informative tasks by Skill state and halts upon two-window outcome stability. First, we observe that each trans-ferable update dynamically expands the capability boundary of the current Skill, meaning that task informativeness is not static but depends on what weaknesses remain unresolved under the evolving Skill. Guided by this principle, during tar-geted selection Skill-SEC uses the current Skill and its repair history to propose specific failure hypotheses, filters them for falsifiability before execution, and prioritizes tasks that can test the surviving hypotheses. Second, a fixed schedule continues to revise the Skill even when recent updates yield little further improvement, and later edits can undo earlier gains. Guided by this observation, Skill-SEC uses execu-tion evidence to assess proposed edits and tracks fresh-task outcomes across two adjacent windows, resetting both after each applied edit. Skill-SEC stops when the observed failure rates stabilize across these windows under the same Skill. We evaluate Skill-SEC across four benchmarks span-ning spreadsheet, visual document, enterprise document, and search tasks with five foundation models. Across these settings, it achieves test performance comparable to Skil-lOpt and SkillOpt-Lite while reducing effective evolution tokens by median factors of 35 .7× and 20 .7×. Extensive ablations further confirm the effectiveness of our selection and convergence designs. Our contributions are threefold. • We highlight the substantial, overlooked token cost of Skill evolution and characterize its causes through empirical probes, attributing adaptation overhead to Skill-dependent sample redundancy and process redundancy. • We propose Skill-SEC, a token-efficient closed-loop frame-work that pairs Skill-conditioned experience selection with empirical convergence control based on the stability of task outcomes across two adjacent windows. • We demonstrate across four benchmarks and five founda-tion models that Skill-SEC matches strong iterative op-timizers at median token savings of 35 .7× and 20 .7×,supported by evolution dynamics and ablations of selec-tion, contrastive updating, and stopping. 
+
+## 2. Related Work 
+
+Skill and Prompt Evolution. Prompt optimizers search over candidate instructions [36, 49], revise them from ex-ecution feedback [1, 21, 33, 42], or tune instructions and demonstrations jointly [9, 18]. Agents retain experience as reflections and workflows [27, 35, 48], compile it into manu-als or playbooks [3, 29, 44], and derive rules for later tasks from past mistakes [6, 20, 39, 46]. Recent work formal-izes and benchmarks procedural Skills [8, 10], extracts them from trajectories [12, 17, 22, 38, 41], and refines them over successive training batches [25, 37]. Generated Skills can also cause regressions [4, 7]. To assess revisions, methods compare execution outcomes [2, 14], generate independent checks [43], or trace successful outcomes to the procedures that produced them [11]. Skill-SEC targets the cost of gather-ing this experience, achieving test performance comparable to strong iterative optimizers with fewer evolution tokens. 
+
+Experience Selection and Convergence in Agents. At in-ference time, agents can use successful trajectories as demon-strations [23], and DICE selects such trajectories at each reasoning step [32]. For training, EDGE selects examples by guideline effectiveness [47], while Zhang et al. [45] se-lect representative tasks and compare different orderings by difficulty. Prompt optimizers allocate a limited evaluation budget among candidate prompts [26], select examples that distinguish those candidates [13], or use performance across prompt revisions to choose examples for the next edit [30]. Skill optimizers use iteration budgets to bound training [37] 21.12 (selected task) Pass #51042 
+
+(a) Skill-Conditioned Experience Selection 
+
+> Dropped Symbols Wrong Row
+
+Programmatic Candidate Ranking On-Demand Reviewer Pre-Execution Filtering   
+
+> �(#ퟔퟐ�� )
+> #62995 Task Score ��(�)
+> 0.68
+
+(b) Empirical Convergence Control 
+
+Skill-Conditioned Convergence Assessment Transferable Revision Gating                  
+
+> �풆�� ≤ �
+> Execute & Evaluate
+> DocVQA #62995 “What is the amount claimed?”
+> Hypothesis :
+> Dropped symbols
+> Monetary amount requested Trigger Predicted error May omit a comma symbol
+> Observable e.g., $1,250.00 —— 1250.00
+> Witness
+> Input-only Index
+> Current Skill
+> Skill Repair History Candidate Batch Candidate Hypotheses Final Skill Hypothesis (0/1) Pattern Priority Diversity Cost Proxy
+> 푬 . (�)
+> Falsifiability Check
+> Same Skill ��
+> Fail
+> Contrastive Diagnosis Skill Execution Empty-Skill Run
+> Reusable Edit
+> Justified No-Change Transferable Edit
+> ... PPPPPPFF
+> �ퟐ
+> Convergence !
+
+Figure 2. Overview of Skill Evolution with Selection and Empirical Convergence (Skill-SEC). In Skill-conditioned experience selection (a), the reviewer proposes failure hypotheses from the current Skill, input-only index, and repair history, and the selector uses Eq. (3) to rank valid hypotheses ( H = 1 ) and choose among eligible tasks ( H = 0 ). In empirical convergence control (b), failures ( Fail ) route into transferable revision gating against a verified empty-Skill run when available, whereas passes ( Pass ) and justified no-change outcomes accumulate observations under the same Skill across trailing windows W (1) and W (2) until convergence assessment evaluates ∆err and outputs the final Skill. Shown scores and window outcomes are schematic, with exact formulations given in Eqs. (2)–(4). 
+
+and validation or acceptance gates to decide which updates to retain [24, 25, 34]. Other stopping rules limit reasoning within a query [28] or apply sequential tests to rollout his-tories [40]. Prior work has largely studied task selection and stopping separately, leaving open how to reduce both redundant rollouts and low-yield revisions during Skill evo-lution. Skill-SEC addresses both sources of cost through adaptive experience selection and empirical convergence, us-ing fewer evolution tokens while achieving test performance comparable to iterative baselines. 
+
+## 3. Method 
+
+3.1. Problem Setup 
+
+A Skill is a set of editable natural-language instructions that steer a frozen foundation model M without updating its weights. Let Si denote the Skill after i ∈ { 0, 1, . . . } text edits, with initial Skill S0. Given an execution harness h, a task x, and Si, executing x yields a trajectory τ and a binary pass score r according to 
+
+(τ, r ) = h(M, x, S i), r ∈ { 0, 1}. (1) Given a training set Dtr , an initial Skill S0, a frozen model M , and a harness h, Skill-SEC initializes the unexe-cuted pool U = Dtr and adapts the Skill over new-task steps 
+
+t = 1 , 2, . . . while U̸ = ∅. At each step t, Skill-SEC invokes a dynamic selection operator to draw one unexecuted task 
+
+xt ∈ U , runs (τ, r t) = h(M, x t, S i) via Eq. (1), applies a gated edit when execution evidence supports a transferable rule update, and outputs the frozen final Skill Sfinal = Si
+
+upon termination. Our goal is to obtain a high-performing 
+
+Sfinal while minimizing evolution token consumption over 
+
+Dtr . Figure 2 and Algorithms 1–2 present the overall archi-tecture, where Section 3.2 details Skill-conditioned selection (S ELECT TASK ) and Section 3.3 develops revision gating and empirical convergence control. 
+
+3.2. Skill-Conditioned Experience Selection 
+
+Each transferable edit shifts the capability boundary of Si,so the informative value of remaining tasks changes dynam-ically with the current Skill. Before evolution starts, Skill-SEC builds an offline input-only index over Dtr without model calls, recording instruction lengths ℓ(x) with median 
+
+ℓmed > 0, pairwise input similarities sim( x, x ′) ∈ [0 , 1] ,and structural condition patterns Π that are later augmented by applicability conditions of accepted edits. To combine exploration outside indexed features with targeted probing, SELECT TASK alternates uniform draws from U on odd steps with the three-stage Skill-conditioned selection pipeline be-low on even steps. 
+
+On-Demand Reviewer. Because static features alone can-not anticipate every instruction flaw introduced or exposed under Si, Skill-SEC invokes an on-demand reviewer con-ditioned on the input-only index, the current Skill Si, and compact repair history. To amortize review cost, review runs 3Algorithm 1 Skill-SEC Closed-Loop Evolution 
+
+Inputs Dtr , S 0, M, h Output Sfinal Hyperparams k, ϵ 
+
+1 Precompute ℓ, sim , and initial Π over Dtr 
+
+2 U ← Dtr , i ← 0, Q ← [ ] , V0 ← ∅
+
+3 (np, m p) ← (0 , 0) ∀p ∈ Π
+
+4 for t = 1 , 2, . . . while U̸ = ∅ do 
+
+5 (xt, Vi) ← SELECT TASK (t, U, S i, Vi, Π) // Alg. 2 
+
+6 (τ, r t) ← h(M, x t, S i), U ← U \ { xt}
+
+7 Prune hypotheses tested by xt from Vi
+
+8 if rt = 0 then Diagnose h(M, x t, ∅) and try edit 9 if Si updates to Si+1 then 
+
+10 i ← i + 1 , Q ← [ ] , Vi ← ∅, audit h(M, x t, S i)
+
+11 Augment Π with edit conditions, (np, m p) ← (0 , 0) ∀p ∈ Π
+
+12 else 
+
+13 Append (t, r t) to Q, update (np, m p) for w(xt, p ) = 1 
+
+14 end if 
+
+15 if i ≥ 1 and |Q| ≥ 2k then 
+
+16 Partition trailing 2k of Q into (W1, W 2)
+
+17 if Eq. (4) holds on (W1, W 2) then return Si
+
+18 end if 
+
+19 return Si
+
+Algorithm 2 Skill-Conditioned Task Selection 
+
+Role Dynamic task-selection subroutine for Algorithm 1 
+
+Scoring Eqs. (2)–(3) using index (ℓ, sim) and (np, m p)
+
+1 function SELECT TASK (t, U, S i, Vi, Π)2 if t is odd then 
+
+3 Sample xt ∼ Uniform( U), return (xt, Vi)
+
+4 end if 
+
+5 Evaluate R(x), D (x), C (x) ∀x ∈ U via Eq. (2) 6 if Vi = ∅ then 
+
+// Amortized on-demand review 
+
+7 Form batch B ⊆ U via Eq. (3) ( H = 0 ) with boundary probe 8 Query reviewer on (Si, B) and compact repair history 9 Vi ← tasks supporting the top three distinct valid hypotheses 10 end if 
+
+11 if Vi̸ = ∅ then 
+
+12 xt ← arg max x∈V i s0(x)
+
+13 else 
+
+14 xt ← arg max x∈B s0(x)
+
+15 end if 
+
+16 return (xt, Vi)
+
+17 end function Overview of Algorithms 1 and 2. (Left) Algorithm 1 executes the closed evolution loop over Dtr , selecting a task (line 5), running Eq. (1) and pruning tested hypotheses (lines 6–7), gating atomic edits through empty-Skill diagnosis on failures (line 8), resetting stability and pattern counters while logging one audit run upon accepted edits (lines 9–11) or appending unchanged outcomes to Q (line 13), and halting once two adjacent windows satisfy Eq. (4) (lines 15–18). 
+
+(Right) SELECT TASK alternates uniform exploration on odd steps (lines 2–3) with Skill-conditioned ranking on even steps, amortizing on-demand falsifiable hypothesis filtering whenever Vi empties (lines 6–10) before choosing the top candidate in Vi or falling back to B under Eq. (3) (lines 11–15). 
+
+only when the active hypothesis pool Vi ⊆ U is empty. In that case, Skill-SEC retrieves a small candidate batch B ⊆ U 
+
+using the programmatic input-only score introduced below, reserving one boundary-probe slot for an unexecuted task matching the latest repair condition when available, and asks the reviewer to propose hypotheses about how the agent might fail on tasks in B under the current Skill. 
+
+Pre-Execution Filtering. To prevent ungrounded specu-lation from misdirecting selection, pre-execution filtering enforces a four-part falsifiability contract on every proposed hypothesis. Each retained hypothesis must specify a con-crete input trigger, a predicted failure mode, an observable discrepancy, and a supporting subset in B. Tasks supported by surviving hypotheses form Vi ⊆ B ∩ U , which persists across subsequent even steps until a supporting task executes or a Skill edit clears prior hypotheses. 
+
+Programmatic Candidate Ranking. On even steps, S E-
+
+LECT TASK scores candidates x ∈ U using pattern priority 
+
+R(x), execution novelty D(x), and length proxy C(x).
+
+R(x) = max  
+
+> p∈Π
+
+w(x, p ) mp + 1 (np + 2) √︁ 1 + np
+
+,D(x) = 1 − max  
+
+> x′∈Dtr \U
+
+sim( x, x ′),C(x) = 1 + min (︃ 1, ℓ(x)
+
+ℓmed )︃ .
+
+(2) Here w(x, p ) ∈ { 0, 0.5, 1} marks incompatible, uncertain, and confirmed matches of x to pattern p ∈ Π, while (np, m p)
+
+count confirmed trials and failures under Si and reset upon each Skill edit. By convention, R(x) = 0 when Π = ∅,and D(x) = 1 before the first execution when U = Dtr .Mathematically, (mp + 1) /(np + 2) computes a Laplace-smoothed empirical failure rate under a uniform prior, scaled by confidence decay (1+ np)−1/2 so R(x) favors both recur-ring unresolved patterns and newly introduced repair condi-tions with zero trials. Meanwhile, D(x) implements greedy farthest-first diversity relative to executed tasks Dtr \ U , and 
+
+C(x) ∈ [1 , 2] bounds the influence of overly long instruc-tions. We score each candidate task x as 
+
+sH (x) = H + R(x) + D(x)
+
+C(x) , H ∈ { 0, 1}. (3) The base score s0(x) guides retrieval for the review batch B.We rank each valid hypothesis by the highest s1(x) among its supporting tasks. Algorithm 2 selects the task with the highest s0(x) from Vi when nonempty, or from B otherwise. 
+
+3.3. Empirical Convergence Control 
+
+To eliminate process redundancy from continual rewrit-ing without auxiliary held-out sweeps, Skill-SEC pairs execution-verified revision gating with a two-window empir-ical stability test. 
+
+Transferable Revision Gating. A passing task ( rt = 1 )leaves Si unchanged. On failure ( rt = 0 ), Skill-SEC runs 4one empty-Skill diagnostic rollout h(M, x t, ∅) under train-ing supervision to find a solution to the same task. Once the diagnostic output passes the benchmark scorer, a separate call to the editor LLM returns a binary authenticity judgment and a brief reason. The judge checks that spreadsheet scripts compute the result from workbook data and that QA answers have support in the supplied document or snippets. The edi-tor compares the verified trace with the original failure trace 
+
+τ to look for a reusable correction, using τ alone if either check fails. When the evidence supports such a correction, the editor issues bounded atomic edits ( APPEND , REPLACE ,or DELETE ). Otherwise, it keeps Si and records why the failure warrants no edit (justified no-change). For passes and justified no-change decisions, Skill-SEC appends the original outcome (t, r t) to Q and updates confirmed pattern counts, so a failure still enters the window with rt = 0 . An accepted edit advances Si to Si+1 and resets the queue and pattern counts (Algorithm 1). Skill-SEC reruns the source task once with Si+1 and retains the edit because the source outcome alone cannot establish whether the edit transfers to other tasks. If the task still fails, Skill-SEC records it as unresolved and resumes selection on fresh tasks. Failures on new tasks can prompt further edits, and only first attempts under an unchanged Skill enter the stability windows. 
+
+Skill-Conditioned Convergence Assessment. Conver-gence assessment activates only after at least one edit ( i ≥ 1)to prevent premature stopping before any rule is learned. Given an even window size k and tolerance ϵ, reaching 
+
+|Q| ≥ 2k certifies that Si has remained unaltered across 2k
+
+consecutive fresh tasks, yielding two consecutive trailing windows W1 and W2 of size k that each balance k/ 2 odd ex-ploration steps and k/ 2 even Skill-conditioned steps. Defin-ing the window failure rate err( W ) = 1
+
+> k
+
+∑︁ (t′,r )∈W (1 − r),Skill-SEC applies the two-window stopping criterion 
+
+∆err =⃓⃓ err( W2) − err( W1)⃓⃓ ≤ ϵ, (4) equivalently requiring |k err( W2) − k err( W1)| ≤ ⌊ kϵ ⌋ in discrete failure counts. At the default k = 4 and ϵ = 0 .25 ,Skill-SEC returns Sfinal = Si when the two windows differ by at most one failure. Each window contains equal numbers of matching and exploration tasks, while the observed failure rates also depend on the difficulty of the selected tasks. Ex-haustion of U likewise triggers termination with Sfinal = Si.
+
+## 4. Experiments 
+
+4.1. Experimental Setup 
+
+Benchmarks and Metrics. We evaluate Skill-SEC across four benchmarks following the task interfaces and splits of SkillOpt [37] and SkillOpt-Lite [25], covering multi-turn Python spreadsheet manipulation on SpreadsheetBench [15], single-turn document image understanding on DocVQA [16], multi-turn local document search and enterprise reasoning on OfficeQA [19], and single-turn noisy-evidence question answering on SearchQA [5]. During evolution, training trajectories are drawn only from Dtr , the validation split is accessed exclusively by SkillOpt and SkillOpt-Lite for candidate gating, and each method is evaluated under its frozen final Skill Sfinal on the disjoint held-out test split. We measure test performance ( Perf. ) using execution accuracy ( Score ) on SpreadsheetBench, answer accuracy (Acc ) on DocVQA and OfficeQA, and exact match ( EM ) on SearchQA. On DocVQA, we count an answer as correct if its ANLS is at least 0.999 . We report effective evolution cost 
+
+Ctotal in millions of tokens ( Evol. (M) ). Pool (%) is the percentage of the training pool processed by termination, counting each task once. Cross-benchmark averages weight all four benchmarks equally. 
+
+Models and Baselines. Experiments cover five founda-tion models, namely GLM-5.3-Flash, DeepSeek-Flash-v4.1-1017, GPT-6-Luna, Qwen3.8-Flash, and Qwen3.8-Max. Within each model block, all compared methods run the same backbone model for both task execution and Skill opti-mization under the same configuration, sharing the same ini-tial Skill S0, execution harness, and evaluator. We compare Skill-SEC against two static baselines, No Skill ( S = ∅) and Init Skill ( S0), together with two iterative evolution baselines following their published protocols, namely multi-epoch validation-gated SkillOpt [37] and ten-batch file-system tra-jectory optimizer SkillOpt-Lite [25]. 
+
+Implementation Details. For the offline index in Eq. (2), task similarity combines character n-gram TF-IDF cosine similarity (weight 0.7) and structural-tag Jaccard overlap (weight 0.3). Each review considers up to four tasks (two retrieval slots and two uniform draws) and retains up to three deduplicated hypotheses ranked by their best supporting-task score s1 in Eq. (3). For execution and prompt hygiene, Skill-SEC permits at most one empty-Skill diagnostic rollout per initial failure, omits ground-truth answer blocks from Skill-editing prompts, and logs one post-edit source-task re-evaluation. Across all benchmarks and models, Skill-SEC fixes default convergence parameters to window size k = 4 
+
+and discrepancy tolerance ϵ = 0 .25 without per-benchmark tuning. For each method, we sum prompt and completion tokens for training rollouts, on-demand review, diagnosis, Skill updates, post-edit rechecks, and any validation calls used to evaluate candidate Skills. This total includes calls for failed tasks and rejected candidate updates. When an infrastructure failure triggers a retry, we count only the final attempt whose result the run uses. We account for held-out test calls separately from evolution. 5Table 1. Test performance and evolution cost across four benchmarks and five backbones. Bold indicates the best value in each column for each backbone, including ties.                                                                                                                                                                                                                                                                          
+
+> Model Method SpreadsheetBench DocVQA OfficeQA SearchQA Average Evol. (M) Score Evol. (M) Acc Evol. (M) Acc Evol. (M) EM Evol. (M) Perf.
+> GLM-5.3-Flash No Skill —0.4413 —0.8503 —0.4324 —0.7721 —0.6240 Init Skill —0.4698 —0.9064 —0.4189 —0.7757 —0.6427 SkillOpt 10.209 0.7438 7.794 0.9305 36.043 0.5473 37.480 0.8257 22.882 0.7618 SkillOpt-Lite 13.957 0.7189 5.855 0.9332 23.993 0.4932 6.106 0.8107 12.478 0.7390
+> Skill-SEC 0.234 0.7544 0.105 0.9358 2.040 0.5608 0.027 0.8221 0.602 0.7683
+> DeepSeek-Flash-v4.1-1017 No Skill —0.4555 —0.7273 —0.4797 —0.7571 —0.6049 Init Skill —0.4662 —0.8182 —0.5338 —0.7579 —0.6440 SkillOpt 16.378 0.7651 4.134 0.8824 60.554 0.6757 42.354 0.8421 30.855 0.7913 SkillOpt-Lite 12.582 0.7580 4.160 0.8904 49.426 0.6689 21.304 0.8257 21.868 0.7858
+> Skill-SEC 0.315 0.7687 0.070 0.8930 5.587 0.6824 0.446 0.8236 1.605 0.7919
+> GPT-6-Luna No Skill —0.3950 —0.5882 —0.2365 —0.6743 —0.4735 Init Skill —0.3737 —0.7193 —0.2770 —0.6929 —0.5157 SkillOpt 29.517 0.5979 6.075 0.8449 41.932 0.5541 19.906 0.7550 24.358 0.6880
+> SkillOpt-Lite 6.179 0.6548 5.576 0.8342 34.777 0.4324 3.860 0.7057 12.598 0.6568
+> Skill-SEC 0.279 0.5409 0.291 0.8449 5.563 0.5811 0.221 0.7436 1.589 0.6776 Qwen3.8-Flash No Skill —0.5089 —0.9037 —0.5270 —0.7886 —0.6821 Init Skill —0.4662 —0.9305 —0.5541 —0.7771 —0.6820 SkillOpt 12.333 0.7331 5.233 0.9358 77.366 0.5473 49.504 0.8271 36.109 0.7608 SkillOpt-Lite 10.004 0.7367 4.842 0.9385 66.939 0.5946 9.436 0.8143 22.805 0.7710
+> Skill-SEC 0.904 0.7616 0.189 0.9385 4.760 0.6419 0.247 0.8379 1.525 0.7950
+> Qwen3.8-Max No Skill —0.6584 —0.9492 —0.3243 —0.8121 —0.6860 Init Skill —0.5338 —0.9519 —0.3919 —0.8200 —0.6744 SkillOpt 12.054 0.7758 4.274 0.9465 33.553 0.5946 40.702 0.8529 22.646 0.7925 SkillOpt-Lite 9.229 0.8043 3.579 0.9519 45.644 0.6284 9.187 0.8571 16.910 0.8104
+> Skill-SEC 0.767 0.8185 0.215 0.9572 2.773 0.6486 0.251 0.8607 1.002 0.8213
+
+4.2. Main Results 
+
+Overall Performance and Efficiency. Table 1 summa-rizes held-out test performance and effective evolution to-ken expenditure across four benchmarks and five founda-tion models. Across every backbone, Skill evolution lifts four-benchmark average performance by 11 .29 to 20 .41 per-centage points over No Skill and 11 .30 to 16 .19 percentage points over static Init Skill ( S0). Against the multi-epoch baselines, Skill-SEC achieves comparable overall perfor-mance while lowering four-benchmark mean evolution cost by 15 .3× to 38 .0× relative to SkillOpt and 7.9× to 20 .7×
+
+relative to SkillOpt-Lite. Skill-SEC ranks first or joint first on sixteen of twenty benchmark–model pairs and achieves the highest four-benchmark average on four of five models (trailing SkillOpt on GPT-6-Luna by 1.04 percentage points at 15 .3× lower cost), cutting evolution token consumption by median factors of 35 .7× against SkillOpt and 20 .7×
+
+against SkillOpt-Lite. 
+
+Generalization Across Domains and Backbones. An-alyzing the results across task domains reveals that static 
+
+S0 degrades five-model mean accuracy on tool-intensive SpreadsheetBench ( −2.99 percentage points relative to No Skill, including −12 .46 points on Qwen3.8-Max) and occa-sionally on OfficeQA when hand-crafted instructions con-flict with execution conventions. Skill-SEC repairs these mismatches directly from execution feedback, boosting five-model mean performance over No Skill by +23 .70 points on SpreadsheetBench and +22 .30 points on OfficeQA, where it ranks best across all five backbones with an average +3 .92 -point margin over SkillOpt. On large-pool DocVQA and noisy SearchQA, Skill-SEC reaches the highest five-model mean on DocVQA and stays within 0.30 percentage points of SkillOpt on SearchQA while compressing evolution to-kens by 13 .6×–105 .8× on SpreadsheetBench and more than 
+
+90 × across every model relative to SkillOpt on SearchQA, confirming strong cross-domain generality. Across model families and capability tiers, gains remain consistent with-out backbone-specific tuning, elevating lower-baseline mod-els such as GPT-6-Luna and DeepSeek-Flash-v4.1-1017 by 
+
++20 .41 and +18 .70 points on average while also lifting stronger models like Qwen3.8-Max by +13 .53 points at 
+
+22 .6× lower cost than SkillOpt. Taken together, these trends verify that Skill-SEC is both domain-general and backbone-agnostic in trading redundant sweeps for targeted adaptation. 6Table 2. Window resets and full-pool continuation on Qwen3.8-Flash. Full-Pool Continue resumes from the Full Skill-SEC stopping point and processes the remaining training tasks. ∆ and +Evol. give the change in test performance and the additional evolution cost incurred after that point. 
+
+Benchmark w/o Window Reset Full Skill-SEC (Stop) Full-Pool Continue Pool (%) Perf. (%) Evol. (M) Pool (%) Perf. (%) Evol. (M) Perf. (%) ∆ (pp) +Evol. (M) 
+
+SpreadsheetBench 33.8 75.09 0.4678 68.8 76.16 0.9041 76.87 +0 .71 +0 .4407 
+
+DocVQA 24.3 92.51 0.0973 41.1 93.85 0.1889 93.85 0.00 +0 .3087 
+
+OfficeQA 42.9 64.19 4.6517 46.9 64.19 4.7603 61.49 −2.70 +3 .5739 
+
+SearchQA 3.5 83.57 0.0942 9.5 83.79 0.2468 83.29 −0.50 +1 .9637 
+
+Average 26.1 78.84 1.3278 41.6 79.50 1.5250 78.88 −0.62 +1 .5718 
+
+Table 3. Ablations of task selection and Skill revision on DocVQA. In the upper block, each variant stops at empirical convergence. In the lower block, each selection strategy processes the same number of training tasks as Full Skill-SEC on the same backbone.                                 
+
+> Variant GLM-5.3-Flash Qwen3.8-Flash Acc (%) Evol. (M) Acc (%) Evol. (M)
+> Empirical convergence termination
+> Full Skill-SEC 93.58 0.1054 93.85 0.1889 Uniform selection 92.78 0.2030 91.98 0.1029 w/o on-demand review 93.32 0.2357 92.51 0.0539 Failure-only update 92.51 0.0513 92.51 0.0960
+> Fixed task budget matching Full Skill-SEC horizon ( 15 .9% /41 .1% pool)
+> Exploration-only 90.64 0.0810 93.05 0.1773 Matching-only 93.32 0.1134 93.32 0.2058
+
+4.3. Ablation Study 
+
+We examine window resets and full-pool continuation (Ta-ble 2), task selection and revision (Table 3), and sensitivity to window size (Table 4). 
+
+Skill-Conditioned Selection and Alternating Search. 
+
+Under empirical convergence on DocVQA (Table 3, top), replacing Skill-conditioned selection with uniform draws (Uniform selection ) or disabling on-demand hypoth-esis filtering ( w/o on-demand review ) degrades per-formance across both backbones, lowering Qwen3.8-Flash accuracy by 1.87 and 1.34 percentage points via premature convergence on sparse failures while raising GLM-5.3-Flash token cost by 1.93 × and 2.24 ×. Under a fixed task budget matched to Full Skill-SEC’s horizon (Table 3, bottom), pure uniform exploration ( Exploration-only ) trails Full Skill-SEC by 2.94 points on GLM-5.3-Flash and 0.80 points on Qwen3.8-Flash. On GLM-5.3-Flash, Matching-only 
+
+uses 7.6% more evolution tokens than Full Skill-SEC and scores 0.26 points lower. On Qwen3.8-Flash, it uses 8.9% 
+
+more evolution tokens and scores 0.53 points lower. These comparisons establish that Skill-conditioned scoring, hy-pothesis filtering, and alternating exploration with targeted matching work jointly to direct rollouts toward falsifiable 
+
+Table 4. Window-size sensitivity on DocVQA (GLM-5.3-Flash).                    
+
+> Stopping Setting Pool (%) Acc (%) Evol. (M)
+> k= 4 (default) 15.9 93.58 0.1054
+> k= 8 23.4 93.58 0.1508
+> k= 12 60.7 93.85 0.4129 No stopping (Full pool) 100.0 93.58 0.7599
+
+weaknesses without collapsing into redundant probing. 
+
+Contrastive Execution Diagnosis. Disabling empty-Skill diagnostic rollouts and editing directly from raw failure traces under the same atomic edit constraints (Failure-only update in Table 3) reduces evolution tokens but lowers test accuracy on both backbones by 1.07 
+
+percentage points on GLM-5.3-Flash and 1.34 points on Qwen3.8-Flash. Comparing the original failure with a veri-fied empty-Skill execution on the same task helps the editor identify steps worth revising. 
+
+Window Reset and Convergence Termination. Across all four benchmarks on Qwen3.8-Flash (Table 2), omit-ting post-edit window resets ( w/o Window Reset ) lets stale pre-edit observations trigger premature termination after inspecting only 26 .1% of the training pool on av-erage compared to 41 .6% under Full Skill-SEC, reduc-ing four-benchmark mean performance by 0.66 percentage points (most notably −1.34 points on DocVQA and −1.07 
+
+points on SpreadsheetBench). Continuing from the Full Skill-SEC stopping point to pool exhaustion ( Full-Pool Continue ) raised SpreadsheetBench performance by 0.71 
+
+percentage points, left DocVQA unchanged, and lowered performance by 2.70 points on OfficeQA and 0.50 points on SearchQA. Continuation consumed additional tokens on every benchmark, bringing mean evolution cost to 2.03 × its value at the stopping point while mean test performance fell by 0.62 percentage points. 7Table 5. Evolution dynamics and token use on Qwen3.8-Flash. Paired counts give reviewer calls and retained hypotheses, then first-attempt failures and applied Skill edits. ∆err is the absolute difference in failure rates between the final two windows. Percentages in parentheses give each stage’s share of evolution tokens. 
+
+Benchmark Evolution Dynamics Token Breakdown ( Ctotal )Pool (%) Reviews / Hyps Fails / Edits ∆err 
+
+Rollout & Recheck (k) Diag. & Update (k) On-Demand Review (k) Evol. (M) 
+
+SpreadsheetBench 68.8 12 / 29 18 / 15 0.25 405.7 (44.9%) 433.8 (48.0%) 64.6 (7.1%) 0.904 DocVQA 41.1 10 / 30 3 / 3 0.00 131.5 (69.6%) 27.6 (14.6%) 29.8 (15.8%) 0.189 OfficeQA 46.9 9 / 27 16 / 10 0.00 3126.3 (65.7%) 1587.0 (33.3%) 47.0 (1.0%) 4.760 SearchQA 9.5 13 / 34 11 / 10 0.00 91.6 (37.1%) 78.2 (31.7%) 77.0 (31.2%) 0.247 GLM-F DS-F GLM-F DS-F Qwen-F Qwen-M Qwen-F Qwen-M    
+
+> 1× 4× 16× 64× 256×
+> Relative evolution cost (log scale)
+> Spreadsheet Bench DocVQA OfficeQA SearchQA
+> Skill-SEC (1× pre-final) SkillOpt-Lite SkillOpt After final Skill
+
+Figure 3. Evolution cost across eight benchmark–model pairs (DS = DeepSeek, F = Flash, M = Max). Solid segments show cumulative cost through the step that produced each method’s final Skill, and hatched segments show subsequent cost. Costs are relative to Skill-SEC’s solid segment within each pair (dashed 1× line). 
+
+Sensitivity to Window Length k. On DocVQA with GLM-5.3-Flash (Table 4), Skill-SEC processes 15 .9% of the training pool at the default window size ( k = 4 ). At 
+
+k = 8 , it processes 23 .4% of the pool and reaches the same accuracy at 1.43 × the default evolution cost. At k = 12 ,it processes 60 .7% of the pool and gains 0.27 percentage points in accuracy at 3.92 × the default cost. Processing the full pool matches accuracy at k = 4 and costs 7.21 × as much, leaving k = 4 the cheapest setting tested. 
+
+4.4. Evolution Dynamics 
+
+Task Selection and Repair History. We reconstructed the repair patterns available before each of the 160 fresh tasks selected in the four Qwen3.8-Flash runs. Among tasks chosen by matching whose inputs satisfied a recorded repair pattern, 35% still failed on the first attempt. Exploration led to six Skill edits on tasks that matched no recorded pattern, four before the first pattern was recorded and two after a repair history was already available. The later edits on SpreadsheetBench and SearchQA each added a new pattern. 
+
+Execution Dynamics and Token Breakdown. Across the four runs in Table 5, 38 of 48 first-attempt failures led to Skill edits. Skill-SEC reaches empirical stability after inspecting 
+
+9.5% of SearchQA, 41 .1% of DocVQA, 46 .9% of OfficeQA, and 68 .8% of SpreadsheetBench. The final two windows have identical failure rates on the first three benchmarks and differ by 0.25 on SpreadsheetBench. Each OfficeQA window still had a 75% failure rate, while every task passed in both SearchQA windows. Task rollouts, rechecks, diagnosis, and updates account for 68 .8% –99 .0% of evolution tokens, while on-demand review uses 29 .8k– 77 .0k tokens, from 1.0% of the total on OfficeQA to 31 .2% on SearchQA. OfficeQA and SearchQA each applied ten Skill edits, yet OfficeQA spent 3.126 M tokens on rollouts and rechecks compared with 0.092 M on SearchQA. Across initial attempts and post-edit rechecks, 33 OfficeQA executions with local document search took 215 model turns. Each of the 48 SearchQA executions took one turn with the supplied evidence. 
+
+Cost of Producing the Final Skill. Across the eight benchmark–model pairs in Figure 3, SkillOpt and SkillOpt-Lite used 5.6 to 202 .3 times as many evolution tokens as Skill-SEC to produce their final Skills. On Spreadsheet-Bench, the ratios for SkillOpt-Lite were 94 .3× on GLM-5.3-Flash and 50 .0× on DeepSeek-Flash, with no further evolution cost on either backbone. On the same benchmark with GLM-5.3-Flash, SkillOpt spent 88 .4% of its evolution tokens after producing its final Skill. 
+
+## 5. Conclusion 
+
+Skill evolution spends tokens on covered tasks and low-yield edits. Skill-SEC selects tasks using the current Skill and repair history, stopping when adjacent windows un-der that Skill show stable failure rates. Across the 20 benchmark–model pairs, the median baseline-to-Skill-SEC 8evolution token ratios were 35 .7× for SkillOpt and 20 .7×
+
+for SkillOpt-Lite. At equal task budgets on DocVQA, al-ternating matching and exploration outscored either alone. In the four Qwen3.8-Flash runs, matching found failures on tasks that fit recorded patterns, while exploration led to edits on tasks outside those patterns. Retaining pre-edit outcomes in the stopping windows led to earlier stops and lowered the four-benchmark mean test score by 
+
+0.66 percentage points. Full-pool continuation improved Qwen3.8-Flash scores only on SpreadsheetBench. Contin-uation roughly doubled mean evolution cost. The mean test score fell by 0.62 percentage points. With ten ed-its each, OfficeQA used about 34 × as many rollout and recheck tokens as SearchQA. Each SearchQA execution took a single model turn. Instruction length and tool use may help predict the number of tokens needed for a roll-out. 
+
+## References 
+
+[1] Lakshya A. Agrawal, Shangyin Tan, Dilara Soylu, Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi, Herumb Shandilya, Michael J. Ryan, Meng Jiang, Christo-pher Potts, Koushik Sen, Alex Dimakis, Ion Stoica, Dan Klein, Matei Zaharia, and Omar Khattab. GEPA: reflective prompt evolution can outperform reinforcement learning. In ICLR .proceedings.iclr.cc, 2026. 1, 2 [2] Kunfeng Chen, Qihuang Zhong, Juhua Liu, and Bo Du. Skill-cat: Contrastive assessment and topology-aware skill self-evolution for LLM agents. CoRR , abs/2606.13317, 2026. 2[3] Minghao Chen, Yihang Li, Yanting Yang, Shiyu Yu, Binbin Lin, and Xiaofei He. Automanual: Constructing instruction manuals by LLM agents via interactive environmental learn-ing. In NeurIPS , 2024. 2 [4] Gen Dong, Yanjie Gao, Liqun Li, Tianyin Xu, Yu Hua, and Fan Yang. Agent skills can be harmful: An empirical study of skill-induced failures in LLM agents. CoRR , abs/2608.11888, 2026. 2 [5] Matthew Dunn, Levent Sagun, Mike Higgins, V. Ugur G¨ uney, Volkan Cirik, and Kyunghyun Cho. Searchqa: A new q&a dataset augmented with context from a search engine. CoRR ,abs/1704.05179, 2017. 5 [6] Yao Fu, Dong-Ki Kim, Jaekyeom Kim, Sungryull Sohn, La-janugen Logeswaran, Kyunghoon Bae, and Honglak Lee. Autoguide: Automated generation and selection of context-aware guidelines for large language model agents. In NeurIPS ,2024. 2 [7] Zisu Huang, Jingwen Xu, Yifan Yang, Ziyang Gong, Qihao Yang, Muzhao Tian, Xiaohua Wang, Changze Lv, Xuemei Gao, Qi Dai, Bei Liu, Kai Qiu, Xue Yang, Dongdong Chen, Xiaoqing Zheng, and Chong Luo. From raw experience to skill consumption: A systematic study of model-generated agent skills. CoRR , abs/2605.23899, 2026. 2 [8] Yanna Jiang, Delong Li, Haiyu Deng, Baihe Ma, Xu Wang, Qin Wang, and Guangsheng Yu. Sok: Agentic skills - beyond tool use in LLM agents. CoRR , abs/2602.20867, 2026. 2 [9] Omar Khattab, Arnav Singhvi, Paridhi Maheshwari, Zhiyuan Zhang, Keshav Santhanam, Sri Vardhamanan, Saiful Haq, Ashutosh Sharma, Thomas T. Joshi, Hanna Moazam, Heather Miller, Matei Zaharia, and Christopher Potts. Dspy: Com-piling declarative language model calls into self-improving pipelines. CoRR , abs/2310.03714, 2023. 2 [10] Xiangyi Li, Wenbo Chen, Yimin Liu, Shenghan Zheng, Xi-aokun Chen, Yifeng He, Yubo Li, Bingran You, Haotian Shen, Jiankai Sun, Shuyi Wang, Qunhong Zeng, Di Wang, Xuandong Zhao, Yuanli Wang, Roey Ben Chaim, Zonglin Di, Yipeng Gao, Junwei He, Yizhuo He, Liqiang Jing, Luyang Kong, Xin Lan, Jiachen Li, Songlin Li, Yijiang Li, Yueqian Lin, Xinyi Liu, Xuanqing Liu, Haoran Lyu, Ze Ma, Bowei Wang, Runhui Wang, Tianfu Wang, Wengao Ye, Yue Zhang, Hanwen Xing, Yiqi Xue, Steven Dillmann, and Han-Chung Lee. Skillsbench: Benchmarking how well agent skills work across diverse tasks. CoRR , abs/2602.12670, 2026. 2 [11] Hongyi Liu, Haoyan Yang, Tao Jiang, Bo Tang, Feiyu Xiong, Yuyu Luo, and Zhiyu li. Skillsvote: Lifecycle governance of agent skills from collection, recommendation to evolution. In 
+
+EMNLP , pages 6401–6462. Association for Computational Linguistics, 2026. 2 [12] Xingyan Liu, Xiyue Luo, Linyu Li, Ganghong Huang, Jian-feng Liu, and Honglin Qiao. Skillforge: Forging domain-specific, self-evolving agent skills in cloud technical support. In SIGIR , pages 4763–4768. ACM, 2026. 2 [13] Xiaoyu Ma, Yiwen Li, Haoyue Liu, Zhichao Wang, Ye Chen, Yongxin Guo, and Xiaoying Tang. Select smarter, not more: Prompt-aware evaluation scheduling with submodular guar-antees. CoRR , abs/2604.11328, 2026. 2 [14] Yuchen Ma, Yue Huang, Han Bao, Haomin Zhuang, Swad-heen Shukla, Michel Galley, Xiangliang Zhang, and Stefan Feuerriegel. Skillgen: Verified inference-time agent skill synthesis. CoRR , abs/2605.10999, 2026. 2 [15] Zeyao Ma, Bohan Zhang, Jing Zhang, Jifan Yu, Xiaokang Zhang, Xiaohan Zhang, Sijia Luo, Xi Wang, and Jie Tang. Spreadsheetbench: Towards challenging real world spread-sheet manipulation. In NeurIPS , 2024. 1, 2, 5 [16] Minesh Mathew, Dimosthenis Karatzas, and C. V. Jawahar. Docvqa: A dataset for VQA on document images. In WACV ,pages 2199–2208. IEEE, 2021. 5 [17] Jingwei Ni, Yihao Liu, Xinpeng Liu, Yutao Sun, Mengyu Zhou, Pengyu Cheng, Dexin Wang, Erchao Zhao, Xiaoxi Jiang, and Guanjun Jiang. Trace2skill: Distill trajectory-local lessons into transferable agent skills. CoRR , abs/2603.25158, 2026. 1, 2 [18] Krista Opsahl-Ong, Michael J. Ryan, Josh Purtell, David Broman, Christopher Potts, Matei Zaharia, and Omar Khattab. Optimizing instructions and demonstrations for multi-stage language model programs. In EMNLP , pages 9340–9366. Association for Computational Linguistics, 2024. 2 [19] Krista Opsahl-Ong, Arnav Singhvi, Jasmine Collins, Ivan Zhou, Cindy Wang, Ashutosh Baheti, Owen Oertell, Ja-cob Portes, Sam Havens, Erich Elsen, Michael Bendersky, Matei Zaharia, and Xing Chen. Officeqa pro: An enter-prise benchmark for end-to-end grounded reasoning. CoRR ,abs/2603.08655, 2026. 1, 5 
+
+9[20] Siru Ouyang, Jun Yan, I-Hung Hsu, Yanfei Chen, Ke Jiang, Zifeng Wang, Rujun Han, Long T. Le, Samira Daruki, Xi-angru Tang, Vishy Tirumalashetty, George Lee, Mahsan Ro-fouei, Hangfei Lin, Jiawei Han, Chen-Yu Lee, and Tomas Pfister. Reasoningbank: Scaling agent self-evolving with reasoning memory. In ICLR . proceedings.iclr.cc, 2026. 2 [21] Reid Pryzant, Dan Iter, Jerry Li, Yin Tat Lee, Chenguang Zhu, and Michael Zeng. Automatic prompt optimization with ”gradient descent” and beam search. In EMNLP , pages 7957–7968. Association for Computational Linguistics, 2023. 2[22] Libin Qiu, Zhirong Gao, Junfu Chen, Yuhang Ye, Weizhi Huang, Xiaobo Xue, Wenkai Qiu, and Shuo Tang. Autorefine: From trajectories to reusable expertise for continual LLM agent refinement. CoRR , abs/2601.22758, 2026. 2 [23] Vishnu Sarukkai, Zhiqiang Xie, and Kayvon Fatahalian. Self-generated in-context examples improve LLM agents for se-quential decision-making tasks. In NeurIPS , 2025. 2 [24] Linfang Shang, Ming Xu, Yiding Sun, Tianle Xia, Lingxiang Hu, Lan Xu, and Ning Zheng. When self-evolution backfires: Pre-commit gating against skill contamination in LLM agents. 
+
+CoRR , abs/2608.05810, 2026. 3 [25] Yifei Shen, Bo Li, and Xinjie Zhang. Skillopt-lite: Better and faster agent self-evolution via one line of vibe. CoRR ,abs/2607.03451, 2026. 1, 2, 3, 5 [26] Chengshuai Shi, Kun Yang, Zihan Chen, Jundong Li, Jing Yang, and Cong Shen. Efficient prompt optimization through the lens of best arm identification. In NeurIPS , 2024. 2 [27] Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflexion: language agents with verbal reinforcement learning. In NeurIPS , 2023. 1, 2 [28] Sahil Shrivastava. Semantic early-stopping for iterative LLM agent loops. CoRR , abs/2606.27009, 2026. 3 [29] Mirac Suzgun, Mert Y¨ uksekg¨ on¨ ul, Federico Bianchi, Dan Jurafsky, and James Zou. Dynamic cheatsheet: Test-time learning with adaptive memory. In EACL , pages 7080–7106. Association for Computational Linguistics, 2026. 2 [30] Fei Wang, Si Si, Cho-Jui Hsieh, and Inderjit S. Dhillon. APEX: automated prompt engineering expert with dynamic data selection. CoRR , abs/2606.11459, 2026. 2 [31] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Mandlekar, Chaowei Xiao, Yuke Zhu, Linxi Fan, and Anima Anandkumar. Voyager: An open-ended embodied agent with large language models. Trans. Mach. Learn. Res. , 2024, 2024. 1 [32] Ruoyu Wang, Junda Wu, Yu Xia, Tong Yu, Ryan A. Rossi, Julian J. McAuley, and Lina Yao. DICE: dynamic in-context example selection in LLM agents via efficient knowledge transfer. In KDD , pages 4999–5010. ACM, 2026. 2 [33] Xinyuan Wang, Chenxi Li, Zhen Wang, Fan Bai, Haotian Luo, Jiayou Zhang, Nebojsa Jojic, Eric P. Xing, and Zhiting Hu. Promptagent: Strategic planning with language models enables expert-level prompt optimization. In ICLR . OpenRe-view.net, 2024. 2 [34] Yihao Wang, Linhan Xia, Rui Liu, Zhaofeng Zhang, Hongyu Wu, Yang Yang, Jinglu He, Yu Guo, and Kai Lei. SAGE: A statistical acceptance gate for self-evolving agents. CoRR ,abs/2609.36043, 2026. 3 [35] Zora Zhiruo Wang, Jiayuan Mao, Daniel Fried, and Graham Neubig. Agent workflow memory. In ICML , pages 63897– 63911. PMLR, 2025. 2 [36] Chengrun Yang, Xuezhi Wang, Yifeng Lu, Hanxiao Liu, Quoc V. Le, Denny Zhou, and Xinyun Chen. Large lan-guage models as optimizers. In ICLR . OpenReview.net, 2024. 2[37] Yifan Yang, Ziyang Gong, Weiquan Huang, Qihao Yang, Ziwei Zhou, Zisu Huang, Yan Li, Xuemei Gao, Qi Dai, Bei Liu, Kai Qiu, Yuqing Yang, Dongdong Chen, Xue Yang, and Chong Luo. Skillopt: Executive strategy for self-evolving agent skills. CoRR , abs/2605.23904, 2026. 1, 2, 5 [38] Yutao Yang, Junsong Li, Qianjun Pan, Bihao Zhan, Yuxuan Cai, Lin Du, Jie Zhou, Kai Chen, Qin Chen, Xin Li, Bo Zhang, and Liang He. Autoskill: Experience-driven lifelong learning via skill self-evolution. CoRR , abs/2603.01145, 2026. 2 [39] Zeyuan Yang, Peng Li, and Yang Liu. Failures pave the way: Enhancing large language models through tuning-free rule accumulation. In EMNLP , pages 1751–1777. Association for Computational Linguistics, 2023. 2 [40] Enoch Yin, Bin Liu, and Zhengling Qi. When is enough enough in self-evolving LLM systems? CoRR ,abs/2610.04756, 2026. 3 [41] Zhuoyun Yu, Xin Xie, Wuguannan Yao, Chenxi Wang, Lei Liang, Xiang Qi, and Shumin Deng. Skilladaptor: Self-adapting skills for LLM agents from trajectories. CoRR ,abs/2606.01311, 2026. 2 [42] Mert Y¨ uksekg¨ on¨ ul, Federico Bianchi, Joseph Boen, Sheng Liu, Pan Lu, Zhi Huang, Carlos Guestrin, and James Zou. Op-timizing generative AI by backpropagating language model feedback. Nat. , 639(8055):609–616, 2025. 2 [43] Hanrong Zhang, Shicheng Fan, Henry Peng Zou, Yankai Chen, Zhenting Wang, Jiayu Zhou, Chengze Li, Wei-Chieh Huang, Yifei Yao, Kening Zheng, Xue Liu, Xiaoxiao Li, and Philip S. Yu. Coevoskills: Self-evolving agent skills via co-evolutionary verification. CoRR , abs/2604.01687, 2026. 2 [44] Qizheng Zhang, Changran Hu, Shubhangi Upasani, Boyuan Ma, Fenglu Hong, Vamsidhar Kamanuru, Jay Rainton, Chen Wu, Mengmeng Ji, Hanchen Li, Urmish Thakker, James Y. Zou, and Kunle Olukotun. Agentic context engineering: Evolving contexts for self-improving language models. In 
+
+ICLR . proceedings.iclr.cc, 2026. 1, 2 [45] Qizheng Zhang, Sherry Ruan, Shubhangi Upasani, Fenglu Hong, Changxiu Ji, Changran Hu, Bo Li, Hanchen Li, and Kunle Olukotun. Learning what to learn: Curriculum curation for test-time agent learning. In ICLR 2026 Workshop on Memory for LLM-Based Agentic Systems , 2026. 2 [46] Tianjun Zhang, Aman Madaan, Luyu Gao, Steven Zheng, Swaroop Mishra, Yiming Yang, Niket Tandon, and Uri Alon. In-context principle learning from mistakes. In ICML , pages 59520–59558. PMLR / OpenReview.net, 2024. 2 [47] Yunxiao Zhang, Guanming Xiong, Haochen Li, and Wen Zhao. EDGE: efficient data selection for LLM agents via guideline effectiveness. In IJCAI , pages 8384–8392. ijcai.org, 2025. 2 [48] Andrew Zhao, Daniel Huang, Quentin Xu, Matthieu Lin, Yong-Jin Liu, and Gao Huang. Expel: LLM agents are expe-
+
+10 riential learners. In AAAI , pages 19632–19642. AAAI Press, 2024. 2 [49] Yongchao Zhou, Andrei Ioan Muresanu, Ziwen Han, Keiran Paster, Silviu Pitis, Harris Chan, and Jimmy Ba. Large lan-guage models are human-level prompt engineers. In ICLR .OpenReview.net, 2023. 2 
+
+11

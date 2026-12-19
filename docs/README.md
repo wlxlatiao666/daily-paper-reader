@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-17</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-19</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 32 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>18</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-18 00:08:11 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-19 00:13:18 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精选32篇（精读14、速读18），重点集中在搜索智能体的自我改进机制，以及多智能体协作中的漂移与协调问题。最值得关注《Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement》（9.0/10）和《Learning Coordination from Drift in LLM-Based Multi-Agent Systems》（9.0/10）；此外，关于递归集体智能和用帕累托前沿通信拓扑减少错误、保留真实性的两篇速读文章（均为8.0/10），也是很好的补充。普通读者可以先精读这两篇高分论文，再选读上述两篇速读文章，重点体会“不依赖权重、靠外部框架和拓扑设计”提升智能体能力的思路。</p>
+<p>今日筛选21篇论文（精读8篇、速读13篇），聚焦智能体自我进化与推理强化学习。最值得看的是满分《Recurva：显式递归自改进的嵌套循环》和9分《MO3：推理强化学习中的奖励触发式专家监督》，分别指向递归自改进与推理RL训练信号设计两个方向。普通读者可先读这两篇精读，再浏览速读中的“从生产故障中自我进化的智能体架构蓝图”，留意智能体如何把失败转化为学习。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">14 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement">Rethinking Search Agents Beyond Weights: Harness Evolution via Recursive Self-Improvement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Coordination from Drift in LLM-Based Multi-Agent Systems">Learning Coordination from Drift in LLM-Based Multi-Agent Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?">RSI-Drift: Do Recursively Self-Improving Agents Evolve in the Right Direction When the World Changes?</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Recurva: Explicit Recursive Self-Improvement via Nested Loops">Recurva: Explicit Recursive Self-Improvement via Nested Loops</span></li><li><span class="dpr-home-dashboard-paper-title" title="MO3: Reward-Triggered Expert Supervision during Reasoning Reinforcement Learning">MO3: Reward-Triggered Expert Supervision during Reasoning Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="GLaD: Global Latent Diffusion for Flexible Reasoning">GLaD: Global Latent Diffusion for Flexible Reasoning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rsi-agents <strong>6</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">18 篇</strong>
+    <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups">Learning to Share, Not to Reason: What Recursive Collective Intelligence Teaches LLM Agent Groups</span></li><li><span class="dpr-home-dashboard-paper-title" title="On the science of autonomous research and discovery I">On the science of autonomous research and discovery I</span></li><li><span class="dpr-home-dashboard-paper-title" title="Retaining Truth while Correcting Errors: Pareto-Frontier Communication Topologies for LLM-Based Multi-Agent Systems">Retaining Truth while Correcting Errors: Pareto-Frontier Communication Topologies for LLM-Based Multi-Agent Systems</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Position: A Blueprint for the Reflect-Abstract-Integrate Architecture for Agent Self-Evolution from Production Failures">Position: A Blueprint for the Reflect-Abstract-Integrate Architecture for Agent Self-Evolution from Production Failures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence">Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding">Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>7</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>2</strong></span></div>
 </section>
 </div>
 

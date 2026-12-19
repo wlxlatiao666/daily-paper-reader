@@ -1,0 +1,2661 @@
+Think Silently, Zoom-In Out Loud:
+Hybrid Latent Reasoning for Long-Video Agents
+Ines Riahi
+Abduljalil Radman
+Jorma Laaksonen
+Department of Computer Science, Aalto University, Finland
+{ines.riahi, abduljalil.saif, jorma.laaksonen}@aalto.fi
+Abstract
+Latent reasoning lets multimodal models carry out interme-
+diate reasoning steps in a continuous latent space instead
+of in written text. Latent visual reasoning methods, how-
+ever, largely assume that the required evidence is already
+in the given image or frames. In long videos it often is
+not: the decisive moment may last only seconds and fall
+between sampled frames, yet the video agents that zoom in
+to find it reason entirely in written text. We introduce Silent-
+Zoom, an agentic model that thinks silently and zooms out
+loud: it writes out the reasoning behind each zoom and the
+decisive evidence, and carries other steps as latent states.
+In the training trajectories, each reasoning sentence is la-
+belled by its role; a sentence is assigned to latent reason-
+ing only when its role allows it and the base model predicts
+it with high confidence. After supervised fine-tuning and
+reinforcement learning with an answer-only reward, Silent-
+Zoom improves its base model by 11.1 points on seven long-
+video and video-reasoning benchmarks. Training on hybrid
+trajectories also outperforms training on their fully textual
+counterparts by 1.8 points when a small share of the rea-
+soning is latent. We will release the cleaned and hybrid
+trajectories of both the training and the held-out split, their
+sentence labels, and the trained model.
+1. Introduction
+Large language models reason better when they write out
+intermediate steps, and training with reinforcement learning
+has extended this chain-of-thought approach to long rea-
+soning traces [13, 42]. Not every step needs words, how-
+ever: latent reasoning carries some steps in a continuous
+latent space instead of discrete written tokens [7, 15, 34].
+In vision-language models, Mirage [47] and LVR [22] train
+latent tokens to reproduce features of helper images or of
+the image regions that answer the question. Monet [39] and
+ILVR [9] interleave latent visual steps with written ones,
+and LIVR [23] learns latent tokens without intermediate tar-
+gets. These methods share one assumption: the evidence is
+Agentic
+ReAct
+Toolformer
+Latent
+Coconut
+Visual
+Video-R1
+VideoRFT
+Open-o3-Video
+ATLAS
+CapImagine
+HybridAgent
+Agentic + Visual
+ViperGPT
+Sketchpad
+DeepEyes
+VideoZoomer†
+VideoAgent†
+Latent + Visual
+LVR
+Monet
+Mirage
+LIVR
+VideoLatent
+Mull-Tokens
+LatentOmni
+text
+image
+video
+†built for long video
+SilentZoom†
+T
+T
+T
+V
+V
+V
+I
+I
+T
+V
+I V
+I
+I
+V
+V
+I
+I
+I
+I
+V
+I V
+V
+T
+I
+V
+Figure 1. Which thoughts can stay silent? SilentZoom combines
+visual input, tool use, and latent reasoning.
+† Designed for long
+video.
+already in the input and the latent tokens re-encode what the
+model can already see.
+Long videos break the assumption on readily-available
+evidence. A model can afford only a sparse set of frames, so
+a brief but decisive event is often absent from its input, and
+no internal reasoning can recover a moment the model never
+saw. Video agents [27, 50] therefore make evidence gather-
+ing part of reasoning: they decide where to look and request
+more frames before answering. VideoAgent [41] retrieves
+frames with external models, while FrameThinker [16],
+LongVT [46] and VideoZoomer [8] learn to revisit selected
+moments after a coarse overview. All of them reason en-
+tirely in written text between observations. Latent reasoning
+for video, in contrast, has so far operated on frames sampled
+in advance and cannot request new ones [19, 26, 44].
+Combining evidence-gathering video agents with latent
+reasoning, as shown in Figure 1, raises a question that nei-
+ther line of work alone answers: when the model must also
+decide where to look, which of its reasoning can be latent?
+Among text-only tool-using agents, ALAR [21] and Hy-
+1
+arXiv:2612.24034v1  [cs.CV]  15 Dec 2026
+
+
+bridAgent [56] mix written and latent steps; HybridAgent
+keeps tool interactions written, since latent vectors have no
+native path to tool calls, and restores decision-critical steps
+to text so that its decisions remain inspectable.
+In mul-
+timodal settings, HyLaR [5] interleaves written and latent
+steps on images without tools. Building a video agent that
+writes the reasoning behind its actions, reasons silently else-
+where, reads the evidence it fetches, and is trained with re-
+inforcement learning therefore remains open.
+We address this gap with SilentZoom, a long-video agent
+that mixes written and latent reasoning while it gathers evi-
+dence with a temporal zoom tool (Figure 4). The reasoning
+behind each zooming operation and the decisive evidence
+remain written, while steps that neither guide a zoom nor
+decide the answer, such as restating the task or weighing the
+options, become latent when the base model predicts them
+with high confidence. We convert existing zoom trajecto-
+ries [8] into such hybrid combinations of textual and latent
+and train our model with supervised fine-tuning followed by
+reinforcement learning. Our contributions are:
+1. We introduce SilentZoom, to our knowledge the first
+long-video agent that combines written and latent rea-
+soning with active evidence gathering: it keeps the rea-
+soning behind each zoom decision written, carries part
+of the remaining reasoning as latent states, and reads the
+frames it requests directly.
+2. We build a hybrid reasoning dataset for long-video tool
+use by labelling, in the VideoZoomer trajectories, which
+reasoning remains written and which becomes latent; we
+will release it together with the trained model.
+3. In extensive evaluations on seven long-video and video-
+reasoning benchmarks, our SilentZoom improves the
+base model by 11.1 points on average; after reinforce-
+ment learning, training on hybrid trajectories outper-
+forms training on the same trajectories written in full
+when a small share of the reasoning is latent (23% of
+the model-written tokens).
+2. Related Work
+Latent reasoning.
+Latent reasoning carries intermediate
+computation in hidden representations without expressing
+every step in text. Language models learn this through dis-
+tillation from written reasoning [7, 34] or by progressively
+replacing written steps with continuous states [15]; learned
+pause tokens provide another way to add computation be-
+fore an answer [12]. For images, methods supervise la-
+tent tokens with visual features [22, 47], interleave visual
+latents with text [9, 39], or learn them without explicit in-
+termediate supervision [23]. However, causal analyses of
+selected visual latent models find weak dependencies be-
+tween their inputs, latent tokens, and answers [24]. For
+video, Mull-Tokens uses modality-agnostic latent tokens for
+spatial reasoning [31], while VideoLatent aligns latents with
+video and question representations [19]. Other approaches
+use generated-video supervision [26], separate perception
+and reasoning latents [44], maintain latent visual memo-
+ries [51], or interleave text with audio-visual latents [6].
+Latent visual reasoning has also been applied to video event
+prediction [20]. These video methods reason over supplied
+observations without tool calls to retrieve additional frames
+during reasoning.
+Hybrid written and latent reasoning.
+Rather than mak-
+ing all reasoning latent, hybrid methods keep part of it
+written, either by mixing latent and text tokens [36] or
+by blending hidden states with token embeddings under
+reinforcement learning [49].
+Which steps become latent
+is often decided by the model’s confidence: low-entropy
+steps are mostly routine and can be pruned or compressed,
+while uncertain steps carry the content the answer depends
+on [25, 45, 53]; HyRea [52] makes the confident steps la-
+tent. In tool-using language agents, ALAR [21] reasons
+latently on routine turns and writes out its reasoning for
+harder decisions, and HybridAgent [56] combines entropy
+with an LLM judge that labels each step as written or la-
+tent, keeping tool interactions written because latent vec-
+tors lack a native path to tool calls and restoring decision-
+critical steps to text after a critic check. In multimodal rea-
+soning, HyLaR [5] interleaves text with visual latents and
+trains both with reinforcement learning, without tools, and
+ATLAS [14] uses a single token as both a visual operation
+and a latent reasoning step.
+We bring hybrid reasoning into a multimodal tool loop.
+Unlike HybridAgent, whose judge assigns each step to text
+or latent, our judge only names the role of each sentence;
+as in HybridAgent, confidence comes from the base model
+that is then fine-tuned.
+Tool use and video agents.
+Language models can call ex-
+ternal tools while they reason [32, 48], and visual models
+extend this to images by invoking vision modules, generat-
+ing intermediate sketches, or cropping and enlarging image
+regions [18, 37, 54]. Video-R1 [10], VideoRFT [38] and
+Open-o3-Video [28] improve reasoning over pre-sampled
+frames with reinforcement learning but cannot request new
+frames.
+Video agents gather evidence actively, with external re-
+trieval and captioning models or with learned strategies [27,
+41, 50], and some start from a coarse overview of a long
+video and then retrieve selected clips at finer temporal reso-
+lution [8, 46].
+In this paper, we introduce SilentZoom, bringing se-
+lective latent reasoning to long-video question answering
+within an agent that interleaves written reasoning, continu-
+ous latent steps, and visual tool use. Like VideoZoomer [8],
+SilentZoom starts from a coarse overview of the video and
+2
+
+
+1
+Source trajectory VideoZoomer SFT
+Q: A viewer uses a Grillaholics Grill Mat on a Weber
+charcoal grill where the thermometer reads 250°F. Based on
+the video, which potential issue is most likely?
+A. The mat cannot be used on charcoal grills as per the
+product instructions.
+B. The mat is too small to cover the grill's cooking surface.
+C. The mat's PTFE material could degrade due to high
+heat.
+D. The mat's non-stick properties will cause the food to
+stick.
+64 overview frames over 389 s
+“…I need to examine the product's heat limitations…”
+zoom 37–45 s
+zoomed clip: 16 frames, 37–45 s
+package: “safe at temperatures NO higher than 500°F”
+Answer: C
+11,219 conversations on 8,248 videos
+2
+Cleaning
+11,219
+8,682
+rules + 
+Qwen3.5
+removes broken
+answers, questions
+and tool calls;
+repairs failed zooms
+split by video:
+8,251 train
+431 held-out
+3
+Selecting latent sentences
+LLM judge: the role of each sentence
+base model: entropy H (low = confident)
+12 sentence roles
+may become latent
+Repetition
+Task restatement
+Generic plan
+Filler
+Background knowledge
+Option analysis
+Non-decisive observation
+always text
+Zoom motivation
+Decisive evidence
+Zoom outcome
+Final conclusion
+Error handling
+Three of its sentences (H30 = 1.01):
+“The user is asking to identify the…”
+latent
+      Task restatement ✓
+H = 0.73 < H30 ✓
+“This is a design feature (size), not…”
+text
+      Option analysis ✓
+H = 2.55 > H30 ×
+“The text reads: "Mat is safe at…”
+text
+      Decisive evidence ×
+H = 0.73 < H30 ✓
+latent  =  allowed role  and  H<H30
+4
+Hybrid trajectory
+This example
+30% latent
+same sample as
+Other training samples
+2 zooms
+24% latent
+3 zooms
+27% latent
+4 zooms
+32% latent
+latent
+text
+zoom
+1
+2
+3
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+2
+6
+9
+Figure 2. Data pipeline, followed on one training sample.
+1 A source VideoZoomer trajectory: the model sees 64 overview frames,
+reasons, zooms into a segment, and answers.
+2 Rules and Qwen3.5 clean the data (Sec. 3).
+3 Two LLM judges label the role of each
+sentence and the base model gives its entropy H; a sentence becomes latent only if its role may become latent (roles 1–7) and H < H30,
+the 30th percentile of H (Sec. 3).
+4 The example of
+1 – 3 and three training samples with more zoom calls as hybrid trajectories (blue:
+latent spans, grey: written text).
+zooms into selected clips. SilentZoom extends this work-
+flow by carrying part of its reasoning in latent steps. Our
+hybrid training trajectories preserve decision-critical rea-
+soning in words while turning other sentences into latent
+spans according to their role and the base model’s confi-
+dence. Supervised fine-tuning establishes this hybrid rea-
+soning policy, which is then refined through reinforcement
+learning with an answer-only reward.
+3. Data
+Training SilentZoom requires long-video tool-use trajec-
+tories in which part of the reasoning is latent. We build
+them from the fully written VideoZoomer [8] SFT trajec-
+tories and will release the cleaned trajectories, the sentence
+labels, and the hybrid training set. Figure 2 follows one
+training sample through this pipeline:
+1 the source trajec-
+tory,
+2 cleaning,
+3 the selection of latent sentences, and
+4 the resulting hybrid trajectories.
+Source trajectories.
+Each sample is a multi-turn conver-
+sation about one multiple-choice question from LongVideo-
+Reason [4] (Figure 2
+1 ). The model sees 64 timestamped
+overview frames sampled uniformly over the video; in each
+turn it reasons and then either answers or calls a zoom tool
+on a time segment, which returns up to 16 frames of that
+segment. The source data contain 11,219 conversations on
+8,248 videos.
+Cleaning.
+The source trajectories are cleaned in six steps,
+summarized in Figure 2
+2 . Text rules bring all final an-
+swers to one format (step 1), remove questions with blank
+or malformed options (step 2), shuffle the options so that
+each letter is the correct answer equally often (step 3), and
+remove conversations that misuse the zoom tool, e.g. by re-
+peating a request (step 4). Qwen3.5-397B-A17B [29] then
+flags broken questions and a text rule flags questions whose
+answer can be guessed from the options alone; both are re-
+moved (step 5). Finally, Qwen3.5 rewrites the turns that
+follow failed zoom calls in the original data, with the clip
+of the corrected request cut from the source video (step 6).
+All six steps are detailed in the supplementary material.
+The remaining 8,682 samples are split by video into 8,251
+questions for training and 431 held-out validation questions
+whose videos never appear in training.
+Selecting latent sentences.
+At this stage, shown in Fig-
+ure 2
+3 , we decide which parts of the reasoning be-
+come latent and which remain as text.
+The zoom-tool
+call (<video_zoom>...</video_zoom>) and the an-
+swer (<answer>...</answer>) that end a turn are com-
+mands, not reasoning: they are never labelled and are al-
+ways kept as text, because the zoom tool and the answer
+parser read them.
+Two LLM judges, GPT-5.6-Luna and
+Claude Sonnet 5.5, assign each sentence u one of 12 role
+labels c(u).
+Seven roles may become latent, the set A: repetition,
+3
+
+
+1
+2
+3
+4
+5
+6
+12
+11
+10
+9
+8
+7
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+21.3%
+of sentences
+are latent
+% of all
+% latent
+may become latent
+Repetition
+17.8
+33.2
+Task restatement
+5.0
+51.0
+Generic plan
+4.5
+16.2
+Filler
+4.0
+27.5
+Background knowledge
+1.6
+10.7
+Option analysis
+30.5
+23.1
+Non-decisive observation
+13.7
+27.7
+always text
+Zoom motivation
+7.3
+0
+Decisive evidence
+7.2
+0
+Zoom outcome
+3.6
+0
+Final conclusion
+2.6
+0
+Error handling
+2.2
+0
+Figure 3. Sentence roles in the hybrid training set (numbered as
+in Figure 2). Each wedge is a role’s share of the 315,397 training
+sentences, with the part that becomes latent in blue; the outer arc
+marks the roles that may become latent. Right: each role’s share
+of all training sentences, and the share of the role’s own sentences
+that becomes latent.
+task restatement, generic plan, filler and background knowl-
+edge, which add no new information about the video, and
+option analysis and non-decisive observation, which de-
+scribe the video without deciding the answer. The other
+five roles always remain as text, because the answer and the
+tool use rest on them: zoom motivation, decisive evidence,
+zoom outcome, final conclusion and error handling; zoom
+motivation and zoom outcome are the reasoning before and
+after a zoom call, not the call itself. A sentence u becomes
+latent if and only if
+c(u) ∈A ∧H(u) < Hk,
+(1)
+where Hk is the k-th percentile of H over the sentences
+whose role is in A, and H(u) is the mean entropy of pt over
+the tokens t of u,
+H(u) = −1
+|u|
+∑︂
+t∈u
+∑︂
+v
+pt(v) log pt(v).
+(2)
+Here pt is the distribution that the base model (Sec. 5.1)
+predicts for token t from everything before it in the conver-
+sation: the question, the overview frames, the earlier rea-
+soning and the zoomed clips returned so far. Low entropy
+means the model is confident about the sentence. Silent-
+Zoom uses k = 30 (H30 = 1.01); the effect of the role set
+and of k is analysed in Sec. 5.3. Figure 3 shows how often
+each role occurs and how much of it becomes latent.
+Hybrid
+trajectories.
+Adjacent
+latent
+sentences
+are
+merged into one latent span, and spans shorter than 16 to-
+kens are reverted back to text. Latent spans can appear in
+every turn, both before a zoom call and after the zoomed
+frames return; the zoom calls and the final answer them-
+selves are always kept in the textual form. Figure 2
+4
+shows the example of panels
+1 – 3 and three training sam-
+ples with varying numbers of zoom calls; over the whole
+training set, 22.9% of the model-written tokens lie in latent
+spans.
+4. SilentZoom
+SilentZoom is a long-video agent built on a vision-language
+model M (Figure 4a). Given a video and a question, M
+first reads overview frames sampled over the whole video.
+It then reasons in text and replaces part of this reasoning
+with latent spans, which are carried in hidden states instead
+of written tokens. Meanwhile, it may call a zoom tool, pos-
+sibly several times; each call requests a segment of the video
+and returns frames of that segment. Training has two phases
+(Figure 4c): supervised fine-tuning (SFT) on the hybrid tra-
+jectories of Sec. 3, in three stages, followed by reinforce-
+ment learning (RL).
+4.1. Problem formulation
+Let V be a video and q a question about V , accompanied
+by a set of answer options from which the model M must
+select one.
+The input consists of the question q and N
+overview frames F0 = {(fi, si)}N
+i=1 sampled uniformly
+over V , where si is the timestamp of frame fi. The frames
+are encoded by the vision encoder of M and combined
+with the text into a single sequence, which its language
+model processes from left to right (Figure 4a). The model
+then proceeds in turns: in each turn, it reasons between
+<think> and </think> and generates either a zoom call
+(<video_zoom>) or an answer (<answer>). A zoom
+call specifies a temporal segment [sa, sb] of V and a frame
+rate ρ. The j-th zoom call returns a set of zoomed frames
+Fj, which are appended to the sequence before the next
+turn. The resulting sequence of turns and zoomed frames
+forms a trajectory y.
+4.2. Interleaved text and latent reasoning
+Let et denote the input embedding at sequence position t
+and ht the last-layer hidden state of the language model M
+at that position. The next input et+1 is obtained from ht
+in one of two ways (Figure 4b). (i) In text reasoning, the
+LM head, the output layer of the language model, maps
+ht to a distribution over the vocabulary; the next token
+wt+1 is chosen from this distribution, and its embedding
+et+1 = E(wt+1), with E the input embedding table, is the
+next input.
+(ii) In latent reasoning, no token is generated; instead,
+the hidden state ht is used to compute the next input, as in
+Coconut [15] and CODI [34]. Because hidden states and
+token embeddings differ in norm and distribution, we use a
+learnable latent projector P to map ht to the input embed-
+ding space, et+1 = P(ht). Following HybridAgent [56],
+4
+
+
+(a)
+SilentZoom as a long-video agent
+LM head: picks the next text token
+P
+projector P: gives the next latent input
+...
+<think>
+<latent>
+</latent>
+</think>
+<video_zoom>
+...
+<think>
+<latent>
+</latent>
+</think>
+<answer>
+C
+language model of 
+vision encoder
+vision encoder
+P
+P
+P
+P
+LM head
+projector P
+LM head
+LM head
+projector P
+LM head
+q:  “... which potential issue is most likely?”
+“... I will request a closer look at this section.”
+“... NO higher than 500°F ...”
+Turn 1
+Turn 2
+see (b)
+see (b)
+Zoom tool
+frames of [sa,sb] at rate ρ
+{"segment": [37.0, 45.0], "fps": 2}
+zoom call
+Fj:  zoomed frames
+zoom result
+F0:  N overview frames (uniform)
+Video V
+segment [sa,sb]
+text token
+latent step
+zoom call token
+video frame
+(b)
+Inside the dashed boxes: the next input
+language model
+input
+embedding
+head
+output
+<think>
+E
+LM head
+<latent>
+opens the span
+<latent>
+E
+P
+projector
+ht
+P
+projector
+LM head
+</latent>
+closes the span
+</latent>
+E
+LM head
+...
+LM head: picks a token wt+ 1;  next input et+ 1 = E(wt+ 1)
+P
+projector: no token;  next input et+ 1 = P(ht)
+ht
+LN1
+Linear W1
+GELU
+Linear W2
+LN2
+skip connection
+et+1
+(c)
+Training
+input at latent steps
+LM
+P
+objective
+Phase 1:  supervised fine-tuning
+Stage 1:  format
+learns the hybrid format
+span's original text
+–
+cross-entropy
+all tokens
+Stage 2:  projector
+warm start of P
+span's original text
+latent loss t
+P(ht) matches E(wt+1)
+Stage 3:  self-conditioned
+reads P(ht) of a first pass
+P(ht)
+cross-entropy + t
+text + latent steps
+Phase 2:  reinforcement learning
+GRPO
+own trajectories, zoom tool
+P(ht)
+answer reward r(y)
++1 correct, −1 bad format
+trained
+frozen
+vision encoder frozen throughout
+token of the original text, read in place of a latent step
+Figure 4. Overview of SilentZoom. (a) The agent reads the question q, uniformly sampled overview frames F0 from video V , and
+subsequent turns in one sequence. The LM head generates text tokens, while projector P supplies latent inputs. Zoom calls append frames
+Fj from segment [sa, sb]. (b) The dashed boxes in (a), unrolled, and the architecture of P. (c) Three SFT stages followed by RL with an
+answer-only reward.
+we implement P as a small residual network, shown in Fig-
+ure 4b.
+During text reasoning, M opens a latent span by gener-
+ating the token <latent>. Within the span, each subse-
+quent input is P(ht) rather than a token embedding; each
+such position is a latent step. At each latent step, the LM
+head is applied to ht solely to determine whether to end the
+span. If the most likely token is </latent>, that token is
+appended to the sequence and text reasoning resumes. Sub-
+ject to limits on span length, M therefore determines when
+to enter and exit latent reasoning. A turn may contain mul-
+tiple latent spans, as illustrated in both turns of the example
+in Figure 2
+4 .
+4.3. Zoom calls
+Based on its reasoning, M decides at the end of each turn
+whether to answer or to issue a zoom call and, in the lat-
+ter case, which segment [sa, sb] to investigate and at which
+frame rate ρ. Latent spans are confined to the reasoning: the
+zoom call and the answer are always generated as text, so
+that the zoom tool receives each call in the format it expects.
+Given a zoom call, the zoom tool [8] samples frames
+from [sa, sb] at rate ρ and returns them with their times-
+tamps as the zoomed frames Fj (Figure 4a). The zoomed
+frames enter the sequence in the same way as the overview
+frames, as images encoded by the vision encoder.
+4.4. Training
+Phase 1: supervised fine-tuning.
+SFT uses the hybrid
+training trajectories of Sec. 3, in which each latent span re-
+places consecutive reasoning sentences. We retain the re-
+placed sentences as the span’s original text and use their
+tokens as supervision, assigning one token as the target for
+each latent step. At step t, the projected hidden state P(ht)
+serves as the next input in place of the target token’s em-
+bedding E(wt+1). Following HybridAgent [56], we train
+5
+
+
+P(ht) to match E(wt+1) using
+Lt = 1−cos(P(ht), E(wt+1))+λ∥P(ht)−E(wt+1)∥2, (3)
+where the cosine term aligns their directions, while the
+squared Euclidean distance also penalizes differences in
+norm. The coefficient λ controls the relative weight of the
+squared distance term. The target token at the final step of
+each span is </latent>. SFT proceeds in three stages
+(Figure 4c), following HybridAgent [56]:
+• Stage 1 (format). Every latent span is kept as its orig-
+inal text, and the language model is trained with next-
+token cross-entropy. It learns the hybrid format, including
+where spans open and close.
+• Stage 2 (projector). The language model is frozen, and
+only P is trained, with Eq. (3).
+• Stage 3 (self-conditioned). The language model and the
+projector are trained together, with the language model
+reading its own latent inputs.
+In Stages 1 and 2 the language model reads the original
+text at the latent positions, whereas at inference it reads
+P(ht), so errors can accumulate over a span (exposure
+bias [2, 30, 56]). Stage 3 therefore runs two forward passes:
+the first pass reads the original text at the latent positions
+and computes the latent inputs P(ht) there, and the second
+pass reads these latent inputs instead of the original text; the
+losses are computed on the second pass.
+Phase 2: reinforcement learning.
+For each question, M
+generates G trajectories using the zoom tool under the same
+limits as at test time. We then train M on these trajectories
+using GRPO [33]. The reward depends only on the final
+answer and its format:
+r(y) = a(y)
+⏞⏟⏟⏞
+answer
++ f(y)
+⏞⏟⏟⏞
+format
+,
+(4)
+where a(y) = 1 if the answer of y is correct and 0 other-
+wise, and f(y) = −1 if the final turn of y lacks a well-
+formed answer (<answer> with a boxed option letter) and
+0 otherwise. Zoom calls and latent spans receive no reward
+of their own. Latent steps are deterministic, so, as in Hy-
+bridAgent [56], the policy gradient acts only on the sampled
+text tokens, including <latent>; the latent steps change
+only through the updated language model. P and the vision
+encoder are frozen in this phase. Rewards with tool-use
+terms are compared in Sec. 5.3.
+5. Experiments
+5.1. Setup
+Benchmarks.
+We
+evaluate
+on
+Video-MME
+[11],
+LongVideoBench [43], LVBench [40], MLVU [55] (dev
+and test), Video-MMMU [17], and LongVideo-Reason [4].
+Avg. is the mean over the seven benchmark columns.
+Protocol.
+The base model is Qwen2.5-VL-7B [1], which
+also calculates the entropy H of Sec. 3. For each question,
+the model receives N = 64 overview frames with their
+timestamps and no subtitles. Checkpoints are selected on
+the held-out split of Sec. 3.
+Training.
+SFT uses λ = 0.2 in Eq. (3), the value used
+by HybridAgent [56], and RL samples G = 8 trajectories
+per question. The vision encoder is frozen in both SFT and
+RL. The RL questions come from the VideoZoomer [8] RL
+set, after removing the questions used in SFT, every ques-
+tion on a held-out video, and questions flagged as broken or
+answer-leaking by cleaning step (5) of Sec. 3; 12,636 ques-
+tions are used.
+Baselines.
+A number of baselines are compared with
+SilentZoom in Table 1. Text-only SFT trains on the same
+cleaned trajectories with every sentence written as text, and
+Text-only SFT + RL adds the same RL as SilentZoom. We
+also evaluate the released checkpoints of Video-R1 [10],
+VideoRFT [38], Open-o3-Video [28] and VideoZoomer [8],
+the latter both after its SFT stage and after RL. As video
+latent methods, we compare with VideoLatent [19], which
+releases no checkpoint and is reimplemented as closely to
+its paper as possible, and Mull-Tokens [31], run from its re-
+leased checkpoint.
+Implementation.
+Each supervised stage uses batches of
+16 conversations, and RL runs for 200 steps with 64 ques-
+tions per step. The supplementary material gives the full
+training and evaluation settings and describes the numerical
+adjustments used during training.
+5.2. Benchmark results
+Table 1 evaluates SilentZoom on long-video understanding
+and video reasoning against the base model and a number
+of existing video reasoning methods on seven benchmarks.
+Overall performance.
+After SFT and RL, SilentZoom
+achieves an average accuracy of 60.3%, improving over
+the base model by 11.1 percentage points. The improve-
+ment extends to every benchmark, with the largest gains on
+LVBench (+13.4 points) and the MLVU dev and test splits
+(+16.3 and +16.0 points).
+Comparison
+with
+existing
+methods.
+SilentZoom
+matches VideoZoomer’s average accuracy at the re-
+ported
+precision
+(60.3%),
+with
+higher
+accuracy
+on
+LongVideoBench and both MLVU splits, while Video-
+Zoomer performs better on the remaining benchmarks.
+Among methods without active evidence gathering, Open-
+o3-Video is the strongest on average; SilentZoom exceeds it
+6
+
+
+Long-video understanding
+Reasoning
+MLVU
+Model
+Video-MME
+LongVideoBench
+LVBench
+dev
+test
+Video-MMMU
+LongVideo-Reason
+Avg.
+Base model
+Qwen2.5-VL-7B
+53.3
+48.1
+29.2
+51.7
+42.0
+50.1
+70.1
+49.2
+Non-agentic & non-latent
+Video-R1 [10]
+59.3
+56.6
+38.9
+64.4
+49.4
+54.6
+77.1
+57.2
+VideoRFT [38]
+58.3
+55.3
+35.6
+60.0
+45.8
+52.1
+77.4
+54.9
+Open-o3-Video [28]
+61.0
+57.3
+40.7
+67.0
+49.2
+54.1
+76.0
+57.9
+Agentic & non-latent
+VideoZoomer (SFT) [8]
+52.8
+37.6
+31.8
+55.0
+42.2
+47.3
+69.7
+48.1
+VideoZoomer (SFT + RL) [8]
+63.6
+57.7
+43.1
+67.5
+56.4
+52.3
+81.8
+60.3
+Non-agentic & latent
+VideoLatent† [19]
+61.4
+55.8
+39.6
+65.6
+47.4
+45.1
+76.1
+55.9
+Mull-Tokens [31]
+60.7
+55.8
+38.0
+64.9
+46.0
+50.9
+75.3
+55.9
+Agentic & latent (Ours)
+Text-only SFT
+53.1
+39.6
+30.0
+53.9
+46.8
+44.4
+71.3
+48.4
+Text-only SFT + RL
+62.7
+57.7
+40.2
+66.9
+52.8
+51.0
+78.1
+58.5
+SilentZoom (SFT)
+54.3
+41.6
+31.7
+56.9
+48.0
+41.6
+71.9
+49.4
+SilentZoom (SFT + RL)
+62.3
+59.5
+42.6
+68.0
+58.0
+51.6
+80.1
+60.3
+Table 1. Accuracy (%), all evaluated by us with 64 frames (Sec. 5.1). Baselines use their own prompts. Avg.: mean of the seven columns.
+Bold: best; underlined: second best. †Without the zoom tool, with its own larger frames and forced-answer scoring.
+by 2.4 points. It also outperforms the latent-reasoning base-
+lines VideoLatent and Mull-Tokens on every benchmark,
+with a 4.4-point advantage in average accuracy over each.
+Published results of further latent-reasoning methods and
+video agents are compared in the supplementary material.
+Comparison with text-only training.
+After RL, training
+on hybrid trajectories yields higher average accuracy than
+training on the same trajectories written entirely as text
+(60.3% vs. 58.5%). SilentZoom outperforms the text-only
+model on six of the seven benchmark columns, with Video-
+MME as the exception. Among the hybrid training sets of
+Table 2, only that of SilentZoom remains above text-only
+training after RL (Sec. 5.3).
+5.3. Ablations
+The ablations study SilentZoom’s training pipeline and
+evaluate three design choices: which reasoning should be-
+come latent, which training stages supervised fine-tuning
+needs, and whether the RL reward would benefit from ad-
+ditional tool terms. Further ablations are reported in the
+supplementary material.
+Which reasoning should become latent, and which
+should remain text?
+Table 2 compares five hybrid train-
+ing sets with text-only training on the same trajectories.
+Four sets allow all seven roles of A (Sec. 3) and vary the
+Latent
+Avg. (%)
+Training set
+(%)
+SFT
+RL
+Text-only
+0.0
+48.4
+58.5
+Five roles of A
+e50
+14.1
+51.0
+54.9
+All roles of A
+e30 (SilentZoom)
+22.9
+49.4
+60.3
+e50
+38.5
+50.6
+56.6
+e70
+52.7
+50.5
+56.7
+no cut
+70.4
+51.8
+53.0
+Table 2. Training set. Latent: share of model-written tokens in
+latent spans. Avg.: as in Table 1.
+cut: ek keeps only the allowed sentences below the k-th per-
+centile of their entropy, and no cut drops this condition. One
+set allows only the five roles of A that add no new informa-
+tion about the video (repetition, task restatement, generic
+plan, filler and background knowledge), with the e50 cut.
+After SFT, the hybrid sets lie within 2.4 points of each other
+(49.4–51.8%). After RL, e30 (SilentZoom) is best (60.3%,
+1.8 points above text-only), whereas the sets with a larger
+latent share fall below text-only (53.0–56.7%) and gain less
+from RL (10.9 points for e30, 1.2 for no cut). A small share
+of latent reasoning can thus improve on text-only training,
+7
+
+
+Training stages
+Avg.
+All three stages
+50.5
+w/o Stage 2
+27.6
+w/o Stage 3
+38.6
+Table 3. SFT training-stage ablation on the e70 dataset. All three
+stages are used in SilentZoom.
+whereas a large share does not.
+Which training stages does supervised fine-tuning need?
+Table 3 ablates the necessity of Stage 2 and Stage 3 of SFT
+(Sec. 4.4); Stage 1 is kept in both variants. These two stages
+determine how latent inputs are produced and read, so we
+ablate them on the e70 training dataset seen in Table 2, in
+which about half of the model-generated tokens are latent
+(52.7%), and evaluate directly after SFT. Both stages are
+necessary. Without Stage 2, Stage 3 starts from an untrained
+projector, and the average drops by 22.9 points, to 27.6%.
+Without Stage 3, the model never reads its own latent in-
+puts during training, and the average drops by 11.9 points,
+to 38.6%, in line with the exposure bias that this stage ad-
+dresses.
+Does the reward need additional tool terms?
+Tool-
+using agents are often trained with rewards that encourage
+tool calls [8, 54]. Table 4 studies the effects of adding such
+terms to the answer-only reward of SilentZoom (Eq. (4)),
+all RL trained from the same SFT weights. The reward is
+now of the form:
+r∗(y) = r(y)
+⏞⏟⏟⏞
+Eq. (4)
++a(y) (0.5 [n > 0]
+⏞
+⏟⏟
+⏞
+zoom bonus
+−0.1 (n −1)+
+⏞
+⏟⏟
+⏞
+zoom cost
++ 0.3 z
+⏞⏟⏟⏞
+suff.
+),
+(5)
+with r(y) and a(y) as in Eq. (4), and n the number of
+zoom calls. The zoom bonus rewards calling the tool at all.
+The zoom cost charges each call after the first one, with
+(n −1)+ = max(0, n −1). The sufficiency term rewards
+zooming to the evidence: the model is asked the same ques-
+tion again, this time without tools and with only the zoomed
+frames instead of the overview frames. Then, z = 1 if the
+model still answers correctly and z = 0 if there were no
+zoom calls or the answer is incorrect.
+All three tool terms apply only to correct answers and
+together add at most 0.8, so a correct answer always scores
+above a wrong one. The answer-only reward does not sup-
+press zooming: after RL, the model makes more zoom calls
+than after SFT (0.30 vs. 0.12 per question). The tool terms
+raise this figure further, to at least one call per question, but
+not the accuracy: every variant with tool terms is below the
+answer-only reward on both MLVU test and LongVideo-
+Reason. Without the zoom cost, the model zooms most of-
+Tool terms
+Zoom
+MLVU
+LV-
+Reward
+bonus
+cost
+suff.
+calls
+test
+Reason
+SFT training only
+0.12
+48.0
+71.9
+Answer only
+0.30
+58.0
+80.1
+Answer + tool terms
+All three
+✓
+✓
+✓
+1.00
+55.2
+78.0
+w/o zoom bonus
+✓
+✓
+1.00
+55.4
+77.1
+w/o zoom cost
+✓
+✓
+1.28
+52.4
+76.7
+w/o sufficiency
+✓
+✓
+1.00
+56.6
+78.9
+Table 4. Different tool-based rewards for RL, tool terms as in
+Eq. (5), zoom calls per benchmark question, and accuracies of
+MLVU test and LongVideo-Reason are shown.
+ten (1.28 calls per question) and is the least accurate. The
+tool terms thus increase how often the model zooms without
+improving its accuracy. Text-only SFT + RL uses the same
+reward, so the comparison in Sec. 5.2 does not depend on
+this choice. Further reward ablations are in the supplemen-
+tary material.
+6. Conclusions
+We presented SilentZoom, which integrates written reason-
+ing, continuous latent states, and temporal zooming for
+long-video question answering. Its hybrid training trajec-
+tories preserve tool-use reasoning and decisive evidence in
+text while assigning selected sentences to latent spans ac-
+cording to their role and the base model’s predictive en-
+tropy. SilentZoom significantly outperforms its base model
+by 11.1 points after supervised fine-tuning and answer-only
+reinforcement learning, using the same zoom tool. Training
+with our mixed latent and textual hybrid trajectories also
+outperforms fully textual trajectories by 1.8 points after re-
+inforcement learning. This advantage depends on the la-
+tent share: among the evaluated training sets, the best result
+is obtained when 23% of the model-written tokens are la-
+tent and 77% remain textual. The evaluated tool-reward RL
+variants increase zoom frequency but fail to surpass the ac-
+curacy achieved with answer-only rewards. These findings
+support selective hybrid training for video agentic models
+and motivate learning which parts of reasoning to express
+as text and which as latent states.
+Limitations.
+The experiments use a single backbone and
+a single source of training trajectories, and the assignment
+of reasoning steps to text or latent spans is fixed in the train-
+ing data. Future work could learn this assignment during
+reinforcement learning and evaluate whether the approach
+generalizes across backbones, datasets, and tools.
+8
+
+
+LLM Usage Statement
+LLMs were used in data construction, code development
+and writing. GPT-5.6-Luna (through Codex) and Claude
+Sonnet 5.5 labelled the role of each reasoning sentence used
+to decide which sentences become latent, and Qwen3.5-
+397B-A17B flagged ill-posed questions and generated re-
+paired continuations for failed tool calls; repaired and
+flagged samples were double-verified using Claude Opus
+5.5.
+Codex (mainly GPT-6-Astra and GPT-6.1-Sol) and
+Claude Code were used to write and debug data-processing,
+training and evaluation code and to run experiments, and
+both Claude and GPT-6.1-Sol were used to draft the paper.
+All outputs were reviewed by the authors, who take full re-
+sponsibility for the content of this paper.
+References
+[1] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun
+Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhao-
+hai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren
+Fu, Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen
+Cheng, Hang Zhang, Zhibo Yang, Haiyang Xu, and Jun-
+yang Lin. Qwen2.5-VL Technical Report. arXiv preprint
+arXiv:2502.13923, 2025. 6, 16
+[2] Samy Bengio, Oriol Vinyals, Navdeep Jaitly, and Noam
+Shazeer. Scheduled Sampling for Sequence Prediction with
+Recurrent Neural Networks. In NeurIPS, 2015. 6
+[3] Kerui Chen, Jinglu Wang, Jianrong Zhang, Ming Li, Yan
+Lu, and Hehe Fan. Scaling Video Understanding via Com-
+pact Latent Multi-Agent Collaboration.
+arXiv preprint
+arXiv:2605.00444, 2026. 16
+[4] Yukang Chen, Wei Huang, Baifeng Shi, Qinghao Hu, Han-
+rong Ye, Ligeng Zhu, Zhijian Liu, Pavlo Molchanov, Jan
+Kautz, Xiaojuan Qi, Sifei Liu, Hongxu Yin, Yao Lu, and
+Song Han. Scaling RL to Long Videos. In NeurIPS, 2025.
+3, 6, 12
+[5] Tao Cheng, Shi-Zhe Chen, Hao Zhang, Yixin Qin, Jinwen
+Luo, and Zheng Wei. HyLaR: Hybrid Latent Reasoning with
+Decoupled Policy Optimization. In ECCV, 2026. 2
+[6] Yifan Dai, Zhenhua Wu, Bohan Zeng, Daili Hua, Jial-
+ing Liu, Bozhou Li, Yuran Wang, Chengzhuo Tong, Hao
+Liang, Xiaochen Ma, Junbo Niu, Tianyu Guo, Yang Shi,
+Yue Ding, Yiyan Ji, Bingyin Mei, Yushuo Guan, Yuanxing
+Zhang, Pengfei Wan, Fangcheng Fu, and Wentao Zhang.
+LatentOmni: Rethinking Omni-Modal Understanding via
+Unified Audio-Visual Latent Reasoning.
+arXiv preprint
+arXiv:2605.22012, 2026. 2
+[7] Yuntian Deng, Kiran Prasad, Roland Fernandez, Paul
+Smolensky, Vishrav Chaudhary, and Stuart Shieber.
+Im-
+plicit Chain of Thought Reasoning via Knowledge Distilla-
+tion. arXiv preprint arXiv:2311.01460, 2023. 1, 2
+[8] Yang Ding, Xin Lai, Yizhen Zhang, Wei Li, Ruihang Chu,
+and Yujiu Yang.
+VideoZoomer: Reinforcement-Learned
+Temporal Focusing for Long Video Reasoning.
+In ICLR,
+2026. 1, 2, 3, 5, 6, 7, 8, 12, 14, 16
+[9] Shuai Dong, Siyuan Wang, Xingyu Liu, Chenglin Li,
+Haowen Hou, and Zhongyu Wei.
+Interleaved Latent Vi-
+sual Reasoning with Selective Perceptual Modeling. In ACL,
+2026. 1, 2
+[10] Kaituo Feng, Kaixiong Gong, Bohao Li, Zonghao Guo,
+Yibing Wang, Tianshuo Peng, Junfei Wu, Xiaoying Zhang,
+Benyou Wang, and Xiangyu Yue. Video-R1: Reinforcing
+Video Reasoning in MLLMs. In NeurIPS, 2025. 2, 6, 7, 16,
+17
+[11] Chaoyou Fu, Yuhan Dai, Yongdong Luo, Lei Li, Shuhuai
+Ren, Renrui Zhang, Zihan Wang, Chenyu Zhou, Yunhang
+Shen, Mengdan Zhang, Peixian Chen, Yanwei Li, Shao-
+hui Lin, Sirui Zhao, Ke Li, Tong Xu, Xiawu Zheng, En-
+hong Chen, Caifeng Shan, Ran He, and Xing Sun. Video-
+MME: The First-Ever Comprehensive Evaluation Bench-
+mark of Multi-modal LLMs in Video Analysis. In CVPR,
+2025. 6
+[12] Sachin Goyal, Ziwei Ji, Ankit Singh Rawat, Aditya Krishna
+Menon, Sanjiv Kumar, and Vaishnavh Nagarajan. Think be-
+fore you speak: Training Language Models With Pause To-
+kens. In ICLR, 2024. 2
+[13] Daya Guo, Dejian Yang, Haowei Zhang, et al. DeepSeek-
+R1 Incentivizes Reasoning in LLMs through Reinforcement
+Learning. Nature, 645(8081):633–638, 2025. 1
+[14] Ziyu Guo, Rain Liu, Xinyan Chen, and Pheng-Ann Heng.
+ATLAS: Agentic or Latent Visual Reasoning? One Word is
+Enough for Both. arXiv preprint arXiv:2605.15198, 2026. 2
+[15] Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li, Zhit-
+ing Hu, Jason Weston, and Yuandong Tian. Training Large
+Language Models to Reason in a Continuous Latent Space.
+In COLM, 2025. 1, 2, 4
+[16] Zefeng He, Xiaoye Qu, Yafu Li, Siyuan Huang, Daizong Liu,
+and Yu Cheng. FrameThinker: Learning to Think with Long
+Videos via Multi-Turn Frame Spotlighting. In ICLR, 2026.
+1
+[17] Kairui Hu, Penghao Wu, Fanyi Pu, Wang Xiao, Xiang Yue,
+Bo Li, Yuanhan Zhang, and Ziwei Liu.
+Video-MMMU:
+Evaluating Knowledge Acquisition from Multidisciplinary
+Professional Videos. In ACL, 2026. 6
+[18] Yushi Hu, Weijia Shi, Xingyu Fu, Dan Roth, Mari Ostendorf,
+Luke Zettlemoyer, Noah A. Smith, and Ranjay Krishna. Vi-
+sual Sketchpad: Sketching as a Visual Chain of Thought for
+Multimodal Language Models. In NeurIPS, 2024. 2
+[19] Zi-Yuan Hu, Zicong Tang, Shijia Huang, Yanyang Li,
+Michael R. Lyu, and Liwei Wang.
+VideoLatent: Video-
+Language Learning via Latent Self-Forcing. arXiv preprint
+arXiv:2606.22870, 2026. 1, 2, 6, 7, 16, 17
+[20] Tianxiang Jiang, Linquan Wu, Sheng Xia, Songze Li, Ziang
+Yan, Haoyu Yang, Yu Qiao, and Yi Wang. Imagine Before
+You Predict: Interleaved Latent Visual Reasoning for Video
+Event Prediction. In EMNLP, 2026. 2
+[21] Dongwon Jung, Peng Shi, Yi Zhang, Junshan Zhang, and
+Muhao Chen. Adaptive Latent Agentic Reasoning. arXiv
+preprint arXiv:2606.02871, 2026. 1, 2
+[22] Bangzheng Li, Ximeng Sun, Jiang Liu, Ze Wang, Jialian Wu,
+Xiaodong Yu, Emad Barsoum, Muhao Chen, and Zicheng
+Liu. Latent Visual Reasoning. In ICLR, 2026. 1, 2
+9
+
+
+[23] Kelvin Li, Chuyi Shang, Leonid Karlinsky, Rogerio Feris,
+Trevor Darrell, and Roei Herzig. Latent Implicit Visual Rea-
+soning. In CVPR, 2026. 1, 2
+[24] You Li, Chi Chen, Yanghao Li, Fanhu Zeng, Kaiyu Huang,
+Jinan Xu, and Maosong Sun. Imagination Helps Visual Rea-
+soning, But Not Yet in Latent Space. In ICML, 2026. 2
+[25] Zeju Li, Jianyuan Zhong, Ziyang Zheng, Xiangyu Wen, Zhi-
+jian Xu, Yingying Cheng, Fan Zhang, and Qiang Xu. Making
+Slow Thinking Faster: Compressing LLM Chain-of-Thought
+via Step Entropy. In ICLR, 2026. 2
+[26] Yiming Liang, Yixiao Chen, Yiyang Zhou, Yixuan Wang,
+Shoubin Yu, Andong Deng, Fuxiao Liu, Qin Zhang, Chen
+Chen, Mohit Bansal, and Huaxiu Yao. STORM: Internal-
+ized Modeling for Spatial-Temporal Reasoning in Video-
+Language Models. arXiv preprint arXiv:2605.26014, 2026.
+1, 2, 16, 17
+[27] Ye Liu, Kevin Qinghong Lin, Chang Wen Chen, and
+Mike Zheng Shou. VideoMind: A Chain-of-LoRA Agent
+for Temporal-Grounded Video Reasoning. In ICLR, 2026. 1,
+2, 16
+[28] Jiahao Meng, Xiangtai Li, Haochen Wang, Yue Tan, Tao
+Zhang, Lingdong Kong, Yunhai Tong, Anran Wang, Zhiyang
+Teng, Yujing Wang, and Zhuochen Wang. Open-o3-Video:
+Grounded Video Reasoning with Explicit Spatio-Temporal
+Evidence. In ICML, 2026. 2, 6, 7, 16, 17
+[29] Qwen Team. Qwen3.5: Towards Native Multimodal Agents.
+https://qwen.ai/blog?id=qwen3.5, 2026. 3, 12
+[30] Marc’Aurelio Ranzato, Sumit Chopra, Michael Auli, and
+Wojciech Zaremba. Sequence Level Training with Recurrent
+Neural Networks. In ICLR, 2016. 6
+[31] Arijit Ray, Ahmed Abdelkader, Chengzhi Mao, Bryan A.
+Plummer, Kate Saenko, Ranjay Krishna, Leonidas Guibas,
+and Wen-Sheng Chu. Mull-Tokens: Modality-Agnostic La-
+tent Thinking. In CVPR Findings, 2026. 2, 6, 7, 16, 17
+[32] Timo Schick, Jane Dwivedi-Yu, Roberto Dessì, Roberta
+Raileanu, Maria Lomeli, Eric Hambro, Luke Zettlemoyer,
+Nicola Cancedda, and Thomas Scialom. Toolformer: Lan-
+guage Models Can Teach Themselves to Use Tools.
+In
+NeurIPS, 2023. 2
+[33] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the Lim-
+its of Mathematical Reasoning in Open Language Models.
+arXiv preprint arXiv:2402.03300, 2024. 6
+[34] Zhenyi Shen, Hanqi Yan, Linhai Zhang, Zhanghao Hu, Yali
+Du, and Yulan He. CODI: Compressing Chain-of-Thought
+into Continuous Space via Self-Distillation.
+In EMNLP,
+2025. 1, 2, 4
+[35] Yudi Shi, Shangzhe Di, Qirui Chen, Qinian Wang, Jiayin
+Cai, Xiaolong Jiang, Yao Hu, and Weidi Xie. Weaver: End-
+to-End Agentic System Training for Video Interleaved Rea-
+soning. In CVPR Findings, 2026. 16
+[36] DiJia Su, Hanlin Zhu, Yingchen Xu, Jiantao Jiao, Yuandong
+Tian, and Qinqing Zheng. Token Assorted: Mixing Latent
+and Text Tokens for Improved Language Model Reasoning.
+In ICML, 2025. 2
+[37] Dídac Surís, Sachit Menon, and Carl Vondrick. ViperGPT:
+Visual Inference via Python Execution for Reasoning.
+In
+ICCV, 2023. 2
+[38] Qi Wang, Yanrui Yu, Ye Yuan, Rui Mao, and Tianfei
+Zhou. VideoRFT: Incentivizing Video Reasoning Capability
+in MLLMs via Reinforced Fine-Tuning. In NeurIPS, 2025.
+2, 6, 7
+[39] Qixun Wang, Yang Shi, Yifei Wang, Yuanxing Zhang,
+Pengfei Wan, Kun Gai, Xianghua Ying, and Yisen Wang.
+Monet: Reasoning in Latent Visual Space Beyond Image and
+Language. In CVPR, 2026. 1, 2
+[40] Weihan Wang, Zehai He, Wenyi Hong, Yean Cheng, Xiao-
+han Zhang, Ji Qi, Ming Ding, Xiaotao Gu, Shiyu Huang,
+Bin Xu, Yuxiao Dong, and Jie Tang. LVBench: An Extreme
+Long Video Understanding Benchmark. In ICCV, 2025. 6
+[41] Xiaohan Wang, Yuhui Zhang, Orr Zohar, and Serena Yeung-
+Levy. VideoAgent: Long-form Video Understanding with
+Large Language Model as Agent. In ECCV, 2024. 1, 2
+[42] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+Bosma, Brian Ichter, Fei Xia, Ed Chi, Quoc V. Le, and
+Denny Zhou. Chain-of-Thought Prompting Elicits Reason-
+ing in Large Language Models. In NeurIPS, 2022. 1
+[43] Haoning Wu, Dongxu Li, Bei Chen, and Junnan Li.
+LongVideoBench: A Benchmark for Long-context Inter-
+leaved Video-Language Understanding. In NeurIPS, 2024.
+6
+[44] Haotian Xia, Zilin Xiao, Junbo Zou, Vicente Ordonez, and
+Hanjie Chen. Perception Before Reasoning: Dynamic La-
+tent Reasoning for Video Understanding and Question An-
+swering. arXiv preprint arXiv:2608.04124, 2026. 1, 2, 16,
+17
+[45] Xin Xu, Tong Yu, Xiang Chen, Haoliang Wang, Julian
+McAuley, and Saayan Mitra. ThinkRouter: Efficient Rea-
+soning via Routing Thinking between Latent and Discrete
+Spaces. arXiv preprint arXiv:2602.11683, 2026. 2
+[46] Zuhao Yang, Sudong Wang, Kaichen Zhang, Keming Wu,
+Sicong Leng, Yifan Zhang, Bo Li, Chengwei Qin, Shijian
+Lu, Xingxuan Li, and Lidong Bing. LongVT: Incentivizing
+“Thinking with Long Videos” via Native Tool Calling. In
+CVPR, 2026. 1, 2
+[47] Zeyuan Yang, Xueyang Yu, Delin Chen, Maohao Shen, and
+Chuang Gan. Machine Mental Imagery: Empower Multi-
+modal Reasoning with Latent Visual Tokens. In CVPR, 2026.
+1, 2
+[48] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran,
+Karthik Narasimhan, and Yuan Cao.
+ReAct: Synergizing
+Reasoning and Acting in Language Models. In ICLR, 2023.
+2
+[49] Zhenrui Yue, Bowen Jin, Huimin Zeng, Honglei Zhuang,
+Zhen Qin, Jinsung Yoon, Lanyu Shang, Jiawei Han, and
+Dong Wang. Hybrid Latent Reasoning via Reinforcement
+Learning. In NeurIPS, 2025. 2
+[50] Yaolun Zhang, Ruohui Wang, Jiahao Wang, Yepeng Tang,
+Xuanyu Zheng, Haonan Duan, Hao Lu, Hanming Deng, and
+Lewei Lu. EVA: Efficient Reinforcement Learning for End-
+to-End Video Agent. In CVPR, 2026. 1, 2, 16
+10
+
+
+[51] Yongheng Zhang, Zhipeng Xu, Hao Wu, Yinghui Li, Di Yin,
+Xing Sun, and Philip S. Yu. Latent Visual Cache for Video
+Reasoning. arXiv preprint arXiv:2607.02607, 2026. 2
+[52] Yiran Zhao, Yuhui Xu, Doyen Sahoo, Caiming Xiong, and
+Junnan Li. Learning to Reason over Continuous Tokens with
+Reinforcement Learning. In ICLR, 2026. 2
+[53] Zhenyu Zhao, Sander Land, Daniel M. Bikel, and Waseem
+Alshikh. Shorthand for Thought: Compressing LLM Rea-
+soning via Entropy-Guided Supertokens. In COLM, 2026.
+2
+[54] Ziwei Zheng, Michael Yang, Jack Hong, Chenxiao Zhao,
+Guohai Xu, Le Yang, Chao Shen, and Xing Yu.
+Deep-
+Eyes: Incentivizing “Thinking with Images” via Reinforce-
+ment Learning. In ICLR, 2026. 2, 8
+[55] Junjie Zhou, Yan Shu, Bo Zhao, Boya Wu, Zhengyang
+Liang, Shitao Xiao, Minghao Qin, Xi Yang, Yongping
+Xiong, Bo Zhang, Tiejun Huang, and Zheng Liu. MLVU:
+Benchmarking Multi-task Long Video Understanding.
+In
+CVPR, 2025. 6
+[56] Jiaru Zou, Yunzhe Qi, Sirui Chen, Federico Bianchi, Shang
+Zhu, Pan Lu, Jingrui He, and James Zou. Hybrid Reasoning
+Agents. arXiv preprint arXiv:2610.18861, 2026. 2, 4, 5, 6
+11
+
+
+Think Silently, Zoom-In Out Loud:
+Hybrid Latent Reasoning for Long-Video Agents
+Supplementary Material
+7. Data cleaning
+We sourced 11,219 supervised fine-tuning trajectories covering 8,248 videos from the VideoZoomer release [8].
+The
+multiple-choice questions in these trajectories come from LongVideo-Reason [4] (Sec. 3). Table 5 summarises our six
+cleaning steps introduced in Sec. 3. Steps 1–4 use deterministic text rules. Steps 5 and 6 use Qwen3.5-397B-A17B [29]. We
+reproduce its prompts in Prompts 1 to 3, with placeholders highlighted.
+Prompt 1 Question check
+Qwen3.5 · step 5
+Below is a multiple-choice question from a video question-answering dataset. Some questions in this dataset were
+generated badly: an option may be blank, may be a piece of explanation or reasoning instead of an answer (for
+example "##### From [0:01:00 to 0:01:10]:", "- The lack of explicit cues ... rules out B", "Neither segment
+critiques consumerism (A) nor ..., making C the correct answer"), may refer to other options by letter, or may
+contain leftover formatting such as "**" or "#####". Normal answers can be phrases, sentences, names, titles in
+italics, or timestamps.
+QUESTION AND OPTIONS:
+{question}
+Is any option broken in this way? Reply with JSON only:
+{"broken": "yes" or "no", "options": ["letters of broken options"], "reason": "at most 20 words"}
+Prompt 2 Failure classification
+Qwen3.5 · step 6
+In a training example for a video question-answering agent, the agent requested a high-frame-rate clip but the
+request failed (the tool returned an error and no frames). Below: the end of the agent’s reasoning before the
+request, the tool’s error message, and the agent’s next turn.
+REASONING BEFORE THE REQUEST (end):
+{before}
+TOOL REPLY:
+{tool}
+AGENT’S NEXT TURN (start):
+{after}
+Classify the next turn:
+- "coherent_fallback": it recognises that the request failed (or that no new frames arrived) and explains why the
+frames it already has are enough to answer, or answers explicitly from those frames while noting the clip is
+unavailable.
+- "ignores_failure": it carries on as if nothing happened (starts its analysis over, or never mentions the failed
+request), or it describes clip content it never received.
+Reply with JSON only: {"label": "...", "reason": "at most 25 words"}
+Prompt 3 Repair note (generation only)
+Qwen3.5 · step 6
+[Instruction for writing your next turn - not part of the tool output] Begin with <think>. First describe what
+the clip frames above actually show, citing their timestamps, and say whether they show what you requested them
+for; if they do not, say so plainly and do not claim details you cannot see. Do not restart your analysis from
+scratch: continue from your previous turn. Then either request one more clip with <video_zoom> (if you still
+need it) or finish with </think> and <answer>\boxed{X}</answer> where X is the option letter.
+12
+
+
+Step
+Problem in the source data
+Action
+Method
+Removed
+Remaining
+1
+Answer format
+Final answers in at least seven for-
+mats; a simple parser finds no op-
+tion letter in 1,602 trajectories
+Extract the selected option from the
+model’s text only, without the reference
+answer; remove trajectories whose answer
+is missing or disagrees with the reference;
+rewrite the final turn in one format
+Rules
+280
+10,939
+2
+Malformed
+questions
+Blank, duplicate or unlabelled op-
+tions, a missing correct option, or
+options that are fragments of the
+generator’s reasoning
+Remove the trajectory
+Rules
+520
+10,419
+3
+Answer
+posi-
+tions
+The correct answer is B in 41.5%
+of the trajectories (B or C in 71%)
+Permute the options in 8,089 trajectories
+and remap the letters in the reasoning;
+keep the order in 2,330 with position ref-
+erences or ambiguous letters (e.g. “Scene
+B”)
+Rules
+0
+10,419
+4
+Tool misuse
+Duplicate zoom requests, answers
+inside zoom turns, windows out-
+side the video, clips described af-
+ter failed calls, inconsistent option
+choices, repeated sentences
+Remove the trajectory
+Rules
+346
+10,073
+5a
+Malformed op-
+tions
+Malformed options that the rules
+of step 2 miss, e.g. timestamp
+headings copied from the genera-
+tor’s notes
+Remove the trajectory
+Qwen3.5
+(Prompt 1)
+1,120
+8,953
+5b
+Answer cues
+The correct option can be recog-
+nised by its form alone
+Remove the trajectory if the correct op-
+tion is the only one without **bold**
+markers, or shorter than 40% of the next-
+shortest option (when that one exceeds 40
+characters); such an option is correct in
+94% and 87% of cases, against 25% by
+chance
+Rules
+145
+8,808
+6a
+Error messages
+A failed zoom call (two requests
+in one turn, more than 16 frames,
+a clip under one frame, invalid
+JSON) returns an empty error
+message
+Rewrite the 437 empty messages to state
+the cause
+Rules
+0
+8,808
+6b
+Ignored
+fail-
+ures
+316 turns answer directly after a
+failed call, often as if a clip had
+arrived
+Keep the 26 turns that acknowledge the
+failure; send the other 290 to repair (6c),
+except 35 already removed in step 5
+Qwen3.5
+(Prompt 2)
+0
+8,808
+6c
+Repair
+The 255 remaining continuations
+that ignore the failure; all failed
+because of two requests in one
+turn or more than 16 frames
+Correct the request (keep the last valid
+request, or lower the frame rate to at
+most 16 frames), cut its clip from the
+source video, and let Qwen3.5 regenerate
+the continuation without the reference an-
+swer, guided by a note placed after the clip
+frames (Prompt 3; removed from the train-
+ing data); keep it only if the answer is cor-
+rect (208 of 255) and every clip descrip-
+tion matches the clip frames (129 of 208)
+Rules and Qwen3.5
+(Prompt 3)
+126
+8,682
+Table 5. The six cleaning steps; steps 5 and 6 are split into their parts. The initial dataset contains 11,219 trajectories. Removed: trajectories
+removed by the row; Remaining: trajectories after it. Qwen3.5: Qwen3.5-397B-A17B; its prompts are Prompts 1 to 3.
+13
+
+
+RL question filtering.
+For the RL experiments in
+Sec. 5.1, we filtered the VideoZoomer RL data to obtain
+12,636 training questions. Table 6 lists the filters and the
+number of questions remaining after each step.
+Filter
+Removed
+Remaining
+RL set of VideoZoomer [8]
+49,974
+Question also in the SFT data
+10,437
+39,537
+Video of the held-out split
+642
+38,895
+Malformed question (rules of step 2)
+1,680
+37,215
+Answer cue (rules of step 5b)
+848
+36,367
+Video not in the SFT data
+23,648
+12,719
+Unreadable frames
+19
+12,700
+Held back to monitor training
+64
+12,636
+Table 6. Sequential filters for the VideoZoomer RL questions from
+LongVideo-Reason (Table 5). We shuffle the answer options after
+filtering.
+8. Sentence roles and latent selection
+Table 7 shows how we split reasoning text into sentences, label each sentence by role, and select sentences for latent reasoning
+(Sec. 3). Both judges use the instructions in Prompt 4. For the five training sets compared in Table 2, we show the share of
+sentences selected for latent reasoning by role in Figure 5.
+Step
+Procedure
+Model
+Sentences
+Split each model turn at line breaks and sentence boundaries; merge pieces shorter
+than 40 characters with a neighbour
+Rules
+Judge input
+Each
+conversation
+as
+text
+without
+frames,
+every
+sentence
+marked
+[[U<id>]]...[[/U<id>]]
+Rules
+Role labels
+One of the 12 roles of Figure 2 per sentence (Prompt 4)
+GPT-5.6-Luna or Claude Sonnet 5.5
+Entropy
+Mean token entropy H(u) of each sentence
+Qwen2.5-VL-7B
+Selection
+Latent if the role may become latent and H(u) < Hk; adjacent latent sentences
+form one span
+Rules
+Table 7. From reasoning text to latent spans (Sec. 3). Hk: k-th percentile of H(u) over the training sentences whose role may become
+latent in the respective set. The prompt of Prompt 4 is given in its original wording.
+Prompt 4 Sentence roles
+GPT-5.6-Luna, Sonnet 5.5
+You are annotating a training trajectory of a video question-answering agent. The agent sees 64 overview frames
+of a video, reasons inside <think>, may request a short high-frame-rate clip with <video_zoom>, receives the
+clip frames (or an error), and finally answers a multiple-choice question. Each piece of the agent’s reasoning
+is marked [[U<id>]]...[[/U<id>]]. Give EVERY marked unit exactly one category. Judge each unit by what it does
+at that point of the trajectory.
+- task_restatement: restates the question, the options or the task.
+- plan_generic: a generic statement of what to do next, not tied to a specific interval or detail ("I will
+analyze the frames", "Let’s evaluate the options", "Let me check the video again").
+- observation: the first statement of something seen in the overview frames (a caption, object, person, action,
+number), when it is NOT the evidence the final answer rests on.
+- decisive_evidence: the first statement of an observation that the final answer actually rests on.
+- option_analysis: weighing options or interpretations, ruling an option in or out with a reason, comparing
+scenes, combining evidence from several frames, intermediate inferences. (Use final_conclusion only for the
+final commitment.)
+- background_knowledge: general world knowledge not read from the frames (film plots, facts about brands, typical
+practices).
+- zoom_motivation: why a clip is needed, why this interval or frame rate is chosen, or a decision that no clip is
+needed.
+- zoom_outcome: what a returned clip showed, or that it did not show what was looked for (also when it confirms
+something seen before).
+- error_handling: diagnosis of a tool error or of an incorrect previous request, and how the request is changed.
+- final_conclusion: the last statement that commits to the chosen answer, directly before the answer. Earlier
+statements of the same conclusion are repetition.
+- repetition: repeats content (an observation, verdict or conclusion) already stated EARLIER in this trajectory,
+for example in a second analysis pass or a recap ("Here is a breakdown", "Reasoning:", "The correct answer is
+X" before a recap). Set "rep" to the id of the earlier unit it repeats. The FIRST statement of anything is
+never repetition.
+14
+
+
+- filler: headers, transitions or hedges with no content ("**Evaluate the options:**", "This is a key point."),
+and garbled or off-topic text.
+"rep" is null unless cat is repetition. "why": at most 10 words. Do not run any commands; answer with the JSON
+only.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Latent share of the role's sentences (%)
+Five roles
+All roles
+Share of all
+Role
+e50
+e30
+e50
+e70
+no cut
+sentences (%)
+may become latent
+77.1
+Repetition
+17.8
+47
+33
+58
+79
+99
+Task restatement
+5.0
+67
+51
+77
+89
+99
+Generic plan
+4.5
+14
+16
+34
+55
+98
+Filler
+4.0
+20
+27
+49
+71
+97
+Background knowledge
+1.6
+17
+11
+27
+51
+98
+Option analysis
+30.5
+–
+23
+38
+59
+99
+Non-decisive observation
+13.7
+–
+28
+51
+72
+99
+always text
+22.9
+Zoom motivation
+7.3
+Decisive evidence
+7.2
+Zoom outcome
+3.6
+Final conclusion
+2.6
+Error handling
+2.2
+always text (0)
+All sentences
+n = 315,397
+13.5
+21.3
+36.7
+52.5
+76.2
+Model-written tokens
+14.1
+22.9
+38.5
+52.7
+70.4
+Figure 5. Sentence roles (numbered as in Figure 2): share of the 315,397 training sentences and, for each training set, the share of each
+role’s sentences that becomes latent (ek: entropy cut at the k-th percentile; five or all roles of A, as in Table 2). The solid outline marks
+e30, the primary training set. The dashed outline marks e70, used for additional ablations.
+9. Training and evaluation details
+Supervised fine-tuning
+SilentZoom
+Text-only SFT
+Stage 1
+Format
+Stage 2
+Projector
+Stage 3
+Self-conditioned
+Initialization
+Qwen2.5-VL-7B-Instruct
+Stage 1
+Stage 2
+Trainable modules
+Language model
+Language model
+Latent projector
+Both
+LR, language model
+7 × 10−6
+7 × 10−6
+–
+7 × 10−6
+LR, latent projector
+–
+–
+2 × 10−4
+5 × 10−5
+Duration
+1 epoch
+1 epoch
+2 epochs
+1 epoch
+GPUs
+8 (2 accumulation steps)
+16
+16
+16
+Training set
+8,250 conversations
+Batch size
+16 conversations
+Optimizer
+AdamW, β = (0.9, 0.95), weight decay 0, gradient clipping 1.0
+LR schedule
+10% linear warm-up, then cosine decay
+Table 8. Supervised fine-tuning (SFT) settings.
+Training.
+The SFT settings are listed in Table 8. SFT and RL use bf16 with a context limit of 24,576 tokens, including
+video frames. RL samples eight trajectories per question in batches of 64 questions.
+15
+
+
+Evaluation.
+The standard overview uses 64 evenly spaced frames at 422 × 237 pixels. The zoom tool allows up to six calls
+and returns up to 16 frames per call at the same resolution. We decode greedily with a joint budget of 4,096 text and latent
+steps per question. A latent span ends on </latent> after at least 16 steps or at the 256-step cap.
+Platform-specific numerical issues.
+On PyTorch 2.5.1 with ROCm 6.2, fused scaled dot-product attention produced over-
+sized gradients, and unfused attention exceeded available memory on long trajectories. During training, we computed full
+attention in float32 in blocks of 1,024 query positions and recomputed the blocks during backpropagation. Fused attention
+agreed with the unfused reference in forward checks, so we used it for evaluation.
+Qwen2.5-VL’s 3D patch embedding produced incorrect and nondeterministic outputs in our tests. We used an equivalent
+matrix multiplication for training, evaluation, and entropy estimation.
+10. Comparison with published results
+For Table 1, we evaluated released checkpoints for Video-R1, VideoRFT, Open-o3-Video, VideoZoomer (SFT and SFT +
+RL), and Mull-Tokens, and reimplemented VideoLatent. On the same seven benchmarks, Table 9 reports published scores
+for 7B models grouped by whether they are agentic and whether they use latent reasoning.
+Long-video understanding
+Reasoning
+MLVU
+Model
+Input frames Video-MME LongVideoBench
+LVBench
+dev
+test
+Video-MMMU LongVideo-Reason
+Base model
+Qwen2.5-VL-7B [1]
+64
+53.3
+48.1
+29.2
+51.7
+42.0
+50.1
+70.1
+Non-agentic & non-latent
+Video-R1 [10]
+64
+61.4
+57.6[19]
+40.5[35]
+64.4*
+42.5[35]
+52.4
+68.9[28]
+Open-o3-Video [28]
+64
+63.6
+59.7[19]
+40.7*
+67.0*
+49.2*
+52.3
+69.4
+VideoZoomer (no zoom) [8]
+64
+–
+52.7
+38.7
+65.0
+52.6
+–
+64.8
+Agentic & non-latent
+VideoZoomer (SFT) [8]
+64
+54.4
+42.0
+26.0
+56.4
+45.6
+46.6
+63.3
+VideoZoomer (SFT + RL) [8]
+64
+65.2
+57.7
+41.5
+68.8
+55.8
+52.2
+80.3
+EVA [50]
+NR
+60.2
+55.0
+43.3
+68.3
+–
+–
+–
+VideoMind [27]
+NR
+58.2
+56.3
+40.8
+64.4
+–
+–
+–
+Non-agentic & latent
+VideoLatent [19]
+64
+63.8
+60.1
+39.6*
+65.6*
+47.4*
+45.1*
+76.1*
+Mull-Tokens [31][19]
+64
+62.1
+58.3
+38.0*
+64.9*
+46.0*
+50.9*
+75.3*
+STORM [26]
+32
+61.0
+–
+–
+–
+–
+–
+–
+DyLaR [44]
+16
+59.8
+57.4
+41.2
+–
+–
+–
+74.6
+MACF [3]
+6×16
+58.2
+52.5
+37.7
+–
+47.6
+–
+–
+Agentic & latent (Ours)
+SilentZoom (SFT + RL)
+64
+62.3
+59.5
+42.6
+68.0
+58.0
+51.6
+80.1
+Table 9. Accuracy (%) on the benchmarks in Table 1. An asterisk marks a gap filled with our evaluation. Published scores follow the
+model citation unless a superscript cites a different source for the row or score. Input frames are counted before zooming (NR denotes an
+unreported count). For MLVU, EVA leaves the split unspecified, VideoMind reports M-Avg, and MACF uses the multiple-choice test set.
+16
+
+
+Model
+Input frames
+TempCompass
+Video-TT
+VCR
+VideoMathQA
+Non-agentic & non-latent
+Video-R1 [10]
+64
+73.2
+41.8[19]
+50.8[19]
+25.2[19]
+Open-o3-Video [28][19]
+64
+–
+39.7
+49.2
+25.0
+Non-agentic & latent
+VideoLatent [19]
+64
+74.2
+43.9
+52.5
+29.5
+Mull-Tokens [31][19]
+64
+73.6
+41.1
+50.6
+25.0
+STORM [26]
+32
+74.3
+–
+–
+–
+DyLaR [44]
+16
+72.4
+40.0
+–
+–
+Agentic & latent (Ours)
+SilentZoom (SFT + RL)
+64+zoom
+72.0
+41.1
+52.5
+22.6
+Table 10. Accuracy (%) on four additional benchmarks, with source citations as in Table 9.
+11. Additional ablations
+Latent
+MLVU
+Training set
+(%)
+Phase
+Video-MME
+LongVB
+LVBench
+dev
+test
+VMMMU
+LV-Reason
+Avg.
+Text-only
+0.0
+SFT
+53.1
+39.6
+30.0
+53.9
+46.8
+44.4
+71.3
+48.4
+SFT + RL
+62.7
+57.7
+40.2
+66.9
+52.8
+51.0
+78.1
+58.5
+Five roles of A
+e50
+14.1
+SFT
+55.1
+46.3
+32.9
+57.5
+47.4
+47.4
+70.6
+51.0
+SFT + RL
+58.7
+49.2
+36.9
+61.5
+51.2
+49.8
+76.7
+54.9
+All roles of A
+e30 (SilentZoom)
+22.9
+SFT
+54.3
+41.6
+31.7
+56.9
+48.0
+41.6
+71.9
+49.4
+SFT + RL
+62.3
+59.5
+42.6
+68.0
+58.0
+51.6
+80.1
+60.3
+e50
+38.5
+SFT
+54.1
+45.1
+33.4
+58.6
+50.0
+42.1
+70.6
+50.6
+SFT + RL
+61.2
+52.0
+38.3
+67.0
+53.0
+46.2
+78.7
+56.6
+e70
+52.7
+SFT
+55.1
+47.3
+34.9
+58.3
+47.8
+42.4
+67.4
+50.5
+SFT + RL
+60.8
+53.9
+38.5
+65.5
+51.6
+49.0
+77.7
+56.7
+no cut
+70.4
+SFT
+54.0
+47.9
+38.0
+57.5
+48.2
+46.1
+71.1
+51.8
+SFT + RL
+57.2
+51.5
+37.8
+59.6
+47.2
+44.1
+73.6
+53.0
+Table 11. Training sets of Table 2 on every benchmark, after SFT and after RL (accuracy, %). Latent: share of model-written tokens in
+latent spans. Avg.: as in Table 1.
+Table 11 shows that all hybrid training sets outperform the text-only baseline on
+average after SFT. After RL, e30 achieves the highest mean accuracy (60.3%).
+The training-stage ablation in Table 12 extends the e70 comparison in Table 3
+to e30. Table 13 shows that the answer-only reward achieves the highest mean
+accuracy (60.3% vs. 57.3–60.0%) and uses the fewest zoom calls per question
+(0.43 vs. 1.00–1.29). For each RL run, we evaluate the earliest checkpoint that
+attains the highest held-out accuracy.
+Training stages
+Avg. (e70)
+Avg. (e30)
+All three stages
+50.5
+49.4
+w/o Stage 2
+27.6
+39.1
+w/o Stage 3
+38.6
+38.4
+Table 12. SFT training-stage ablation on the
+e70 and e30 datasets. All three stages are used
+in SilentZoom.
+17
+
+
+Zoom
+MLVU
+Reward
+calls
+Video-MME
+LongVB
+LVBench
+dev
+test
+VMMMU
+LV-Reason
+Avg.
+SFT only, no RL
+0.23
+54.3
+41.6
+31.7
+56.9
+48.0
+41.6
+71.9
+49.4
+Answer only (SilentZoom)
+0.43
+62.3
+59.5
+42.6
+68.0
+58.0
+51.6
+80.1
+60.3
+All three tool terms
+1.00
+62.8
+58.1
+43.0
+67.8
+55.2
+52.6
+78.0
+59.6
+w/o zoom bonus
+1.00
+61.9
+55.9
+42.1
+67.0
+55.4
+50.3
+77.1
+58.5
+w/o zoom cost
+1.29
+61.6
+55.3
+39.1
+65.1
+52.4
+51.2
+76.7
+57.3
+w/o sufficiency
+1.00
+63.4
+57.8
+44.2
+67.3
+56.6
+51.5
+78.9
+60.0
+Table 13. Reward variants of Table 4 on all seven benchmarks (accuracy, %). Zoom calls are averaged per question over the seven
+benchmarks. Avg. follows Table 1. Bold marks the highest accuracy in each column.
+12. Behaviour of SilentZoom
+When does SilentZoom zoom?
+Across the seven benchmarks in
+Table 1, SilentZoom calls the zoom tool on an average of 36.8%
+of questions. On every benchmark, SilentZoom zooms more often
+on questions the base model answers incorrectly. The mean zoom
+rate is 41.8% for those questions and 30.9% for questions the base
+model answers correctly, as in Table 14.
+Base model answer
+Benchmark
+Incorrect
+Correct
+All
+Video-MME
+34.1
+22.8
+28.1
+LongVideoBench
+53.0
+40.6
+47.0
+LVBench
+62.7
+46.8
+58.0
+MLVU dev
+52.2
+41.7
+46.8
+MLVU test
+46.7
+34.1
+41.4
+Video-MMMU
+29.6
+22.0
+25.8
+LongVideo-Reason
+14.3
+8.3
+10.1
+Mean
+41.8
+30.9
+36.8
+Table 14. Percentage of questions on which SilentZoom
+makes at least one zoom call.
+The Incorrect and Cor-
+rect columns group questions by whether the base model
+(Qwen2.5-VL-7B with the same zoom tool) answers cor-
+rectly. The mean weights each benchmark equally.
+13. Qualitative examples
+Figures 6 to 8 show three trajectories of SilentZoom, one from MLVU dev and two from LVBench. Each example shows the
+overview frames, the requested clip, and the model’s written reasoning, with latent spans marked in blue.
+18
+
+
+Question
+MLVU dev, video of 10:11
+What happened to the painting of the fat man in the video?
+A. Torn
+B. Smeared
+C. Burned
+D. Disappeared
+Answers
+SilentZoom
+C
+✓ correct
+Base model
+D
+× wrong
+Text-only SFT + RL
+D
+× wrong
+1
+Turn 1
+the model reads the question and 64 overview frames, one every 10 s; 4 shown
+0:00
+10:11
+Frame 39  372.3 s
+Frame 40  381.9 s
+Frame 41  391.4 s
+Frame 42  401 s
+zoom window, 380–392 s
+Model output
+The user is asking about the fate of a painting in the video.
+1. I will first scan the provided frames to see if the painting is shown and what happens to it.
+2. Frame 39 (372.33s) shows a man in a studio with a painting on a table.
+3. Frame 40 (381.88s) shows the same man, now in a state of shock, with the painting on the floor.
+4. Frame 41 (391.42s) shows the studio in a state of chaos, with the painting on the floor and the room in disarray.
+5. This sequence of events strongly suggests that the painting was stolen or destroyed.
+6. To confirm the details of the event (e.g., was it stolen, was it burned, was it just taken away), I will request a higher frame rate clip around this moment.
+I’ll request a clip from 380s to 392s to see the action more clearly.
+zoom call:  segment 380–392 s at 1 fps
+2
+Turn 2
+the zoom tool returns 380–392 s at 1 fps: 12 frames; 4 shown
+381.09 s
+384.36 s
+388.73 s
+390.91 s
+Model output
+The zoomed-in frames confirm the initial observation.
+•
+At 381.09s, the subtitle says, “Someone broke in and stole it.”
+•
+At 384.36s, the camera cuts to the floor, which is covered in soot and what looks like burnt paper.
+•
+At 388.73s, the subtitle says, “They set fire to his other paintings.”
+•
+At 390.91s, the man is seen throwing a piece of paper into the fire.
+Based on this, the painting was stolen and then burned.
+27 latent steps
+and the options, it’s the most accurate description of the event.
+The correct answer is C. Burned.
+•
+Torn: The painting is shown on the floor, but the video explicitly states it was stolen and then set on fire.
+•
+Smeared: The video shows the painting being destroyed, not smeared.
+•
+Disappeared: While it is stolen, the video provides more specific details about the destruction, making “burned” a more precise description of the event.
+Answer: C
+✓ correct (Burned)
+Figure 6. Evidence in a short clip (MLVU dev, 10:11 video). Top: the question with the correct option in bold, and the answers of
+SilentZoom, the base model and Text-only SFT + RL. Turn 1: a timeline of the whole video with one tick per overview frame, four of
+the 64 overview frames, and the model output, which ends with the zoom call (amber). Turn 2: frames of the zoomed clip and the model
+output; each blue pill is one latent span. Overview frames #39–#41 show the painter at work and then his ransacked studio, but not what
+happened to the painting. SilentZoom zooms into 380–392 s, and the clip carries the subtitles “Someone broke in and stole it” and “They
+set fire to his other paintings”, which the model quotes before answering Burned (C); the base model and Text-only SFT + RL answer
+Disappeared (D). The latent span (27 latent steps) follows the written conclusion, in place of the comparison with the options.
+19
+
+
+Question
+LVBench, video of 35:34
+What is the colour of the Teacup map?
+A. Yellow
+B. Pink
+C. White
+D. Grey
+Answers
+SilentZoom
+B
+✓ correct
+Base model
+C
+× wrong
+Text-only SFT + RL
+C
+× wrong
+1
+Turn 1
+the model reads the question and 64 overview frames, one every 33 s; 4 shown
+0:00
+35:34
+Frame 1  33.4 s
+Frame 2  66.7 s
+Frame 3  100 s
+Frame 4  133.4 s
+zoom window, 66–67 s
+Model output
+The user is asking for the color of the teacup map shown in the video.
+1. I will scan the provided frames to locate the teacup map.
+2. Frame 2 (66.70s) shows a glass of water with a lemon slice. The base it’s sitting on is pink and has a lace-like pattern. This is the “teacup map” mentioned in the question.
+3. The color of this base is clearly pink.
+4. I will check the other options to be certain.
+•
+A. Yellow: No, the base is pink.
+16 latent steps
+•
+D. Grey: No, the base is pink.
+5. Based on this analysis, the color is pink. I will request a higher frame rate clip around this moment to confirm the color with more detail.
+zoom call:  segment 66–67 s at 8 fps
+2
+Turn 2
+the zoom tool returns 66–67 s at 8 fps: 8 frames; 4 shown
+66 s
+66.29 s
+66.71 s
+67 s
+Model output
+The zoomed-in frames confirm the initial observation.
+•
+The base the glass is sitting on is clearly pink.
+•
+The lace-like pattern is also visible in more detail.
+•
+The cup itself is transparent.
+Based on this, the color of the teacup map is pink.
+The correct answer is B.
+The video shows a glass of water with a lemon slice placed on a pink, lace-like coaster, which is often referred to as a “teacup map” in such contexts.
+Answer: B
+✓ correct (Pink)
+Figure 7. Written evidence, latent routine steps (LVBench, 35:34 video; layout as in Figure 6). The decisive observation, a pink lace
+coaster under the glass in overview frame #2, remains written, and a latent span of 16 steps stands where the checks of options B and C
+would be written; a 1-second zoom confirms the colour. The base model and Text-only SFT + RL answer C (white).
+20
+
+
+Question
+LVBench, video of 49:20
+What is this man doing from 40:00-40:50?
+A. Assemble tires
+B. Assemble the dashboard
+C. Assemble skylight
+D. Assemble the seat
+Answers
+SilentZoom
+D
+× wrong
+Base model
+C
+× wrong
+Text-only SFT + RL
+D
+× wrong
+1
+Turn 1
+the model reads the question and 64 overview frames, one every 46 s; 4 shown
+0:00
+49:20
+Frame 0  0 s
+Frame 1  46.2 s
+Frame 52  2404.9 s
+Frame 53  2451.1 s
+zoom window, 40–41 s
+asked interval, 40:00–40:50 = 2400–2450 s
+Model output
+The user is asking about the activity of the man in the video between 40:00 and 40:50 (which is 2400s and 2500s).
+1. I will examine the frames within this time range.
+•
+Frame 49 (2266.13s) shows a man in a black Brabus shirt looking at a large machine.
+27 latent steps
+of black fabric.
+19 latent steps
+in a black Brabus shirt working on a large piece of material.
+•
+Frame 52 (2404.88s) shows a collection of finished plastic parts laid out on a table.
+Based on this, the man is working on assembling or finishing a large component, which is consistent with the options provided. The most direct visual evidence is the man in the
+red shirt working on a large piece of material, which is a common step in assembling a car seat.
+I will request a higher frame rate clip to confirm the exact nature of the assembly process and the object being worked on. A clip from 40.0s to 41.0s should provide enough
+detail.
+zoom call:  segment 40–41 s at 4 fps
+2
+Turn 2
+the zoom tool returns 40–41 s at 4 fps: 4 frames; 2 shown
+40 s
+41 s
+Not seen by the model asked interval, 2400–2450 s
+2410 s
+2420 s
+Model output
+The higher frame rate clip confirms the initial observation.
+•
+The man is wearing a black Brabus shirt.
+•
+He is working on a large, complex component that is part of a car.
+•
+The component is a seat assembly, which is being integrated into the car’s chassis.
+•
+This aligns perfectly with the options provided.
+Based on this, the most accurate description is that he is assembling the seat.
+The final answer is D.
+Answer: D
+× wrong; the correct option is B (Assemble the dashboard)
+Figure 8. Failure: zoom outside the asked interval (LVBench, 49:20 video; layout as in Figure 6). In its reasoning, the model correctly
+converts 40 minutes to 2400 s and cites overview frame #52 (2404.9 s), which lies within the requested interval. In the tool call, it uses the
+minute value as seconds and requests 40.0–41.0 s. The clip shows work under a lifted car, which the model describes as seat assembly (D);
+the asked interval, which the model never requested (red, dashed; two of its frames are shown beside the zoomed clip), shows dashboard
+parts being assembled (B). Text-only SFT + RL also answers D. Two latent spans, of 27 and 19 latent steps. The failure recurs on questions
+that name a time: on the 210 LVBench questions whose text names a time, SilentZoom zooms on 121, and its zoom window covers the
+named time in 34 of them (28%), with 62% accuracy on these 34 and 41% on the other 87. Text-only SFT + RL shows the same weakness
+(8 of its 24 zooms cover the named time), so it is not an effect of latent reasoning.
+21
