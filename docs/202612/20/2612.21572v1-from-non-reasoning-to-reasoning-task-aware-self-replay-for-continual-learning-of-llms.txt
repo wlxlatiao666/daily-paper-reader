@@ -1,0 +1,688 @@
+Title: From Non-Reasoning to Reasoning: Task-Aware Self-Replay for Continual Learning of LLMs
+
+URL Source: https://arxiv.org/pdf/2612.21572v1
+
+Published Time: Wed, 16 Dec 2026 18:26:48 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# From Non-Reasoning to Reasoning: Task-Aware Self-Replay for Continual Learning of LLMs 
+
+Gang Li 1 Yuwen Tan 2 Ming Lin Boqing Gong 2 Tianbao Yang 11 Texas A&M University  
+
+> 2
+
+Boston University 
+
+gang-li@tamu.edu, yuwentan@bu.edu, linming04@gmail.com bgong@bu.edu, tianbao-yang@tamu.edu 
+
+## Abstract 
+
+Recent advances of large language models (LLMs) capable of structured, delibera-tive reasoning mark a pivotal step toward human-level intelligence. Yet fine-tuning LLMs to cultivate this reasoning ability induces significant distributional shift, causing catastrophic forgetting of previously acquired capabilities, particularly on non-reasoning tasks such as instruction following and safety alignment. While catastrophic forgetting has been widely studied in continual learning (CL) for traditional classification models, existing CL methods transfer poorly to the LLM setting due to two fundamental challenges: (i) LLMs operate enormous output spaces of language generation, and (ii) LLMs are evaluated across diverse tasks with heterogeneous criteria. Consequently, standard memory replay, which revis-its a single reference output for each input, fails to capture the rich behavioral distributions that must be preserved. To address this challenge, we propose Task-Aware Self-Replay (TASR) , a principled CL framework in which the original model generates diverse replay responses conditioned on prior task inputs, di-rectly approximating the full behavioral distribution rather than collapsing it to a single target output. This design is grounded in a theoretical analysis showing that performance degradation on any prior task, measured by any bounded reward function, is upper-bounded by the KL divergence between the original and up-dated model distributions conditioned on that task’s input data. Motivated by this insight, we formulate fine-tuning as a constrained optimization problem, where the reasoning objective drives adaptation and per-task KL divergence constraints enforce retention of prior capabilities. Empirically, across eight baselines, TASR achieves a substantially better adaptation-retention tradeoff, significantly improving reasoning performance while preserving instruction following, safety, and other pretrain-aligned behaviors. 
+
+## 1 Introduction 
+
+Recent advances in large language models (LLMs) mark a shift from fast, heuristic-driven (“System 1”) behavior to more structured, deliberative (“System 2”) reasoning [36]. Open-source reasoning models, most notably DeepSeek-R1 [18] and its variants, have demonstrated that this transition can be achieved through fine-tuning on reasoning-intensive data consisting of long chains of thought with self-reflection and verification steps. However, such reasoning data is fundamentally different in structure and style from the fine-tuning data used to cultivate non-reasoning capabilities such as instruction following, safety alignment, and conversational fluency. This distributional gap drives the model away from the non-reasoning data distribution, causing it to catastrophically forget previously acquired capabilities. This forgetting phenomenon has been confirmed by both industry reports [51] 
+
+> Preprint. arXiv:2612.21572v1 [cs.AI] 14 Dec 2026
+
+and academic studies [23], and represents a fundamental obstacle to deploying reasoning-capable LLMs in practice. This tension between acquiring reasoning capabilities and retaining non-reasoning ones is the central concern of continual learning (CL). However, despite a rich CL literature developed for conventional machine learning models [82], existing methods transfer poorly to the LLM setting due to two fundamental differences. First, conventional models produce outputs from a small, fixed label set, whereas LLMs generate from an effectively unbounded token space, making it far harder to characterize or protect prior knowledge. Second, LLM capabilities span a heterogeneous collection of tasks (e.g., instruction following, common-sense reasoning, safety, and more), each evaluated by different criteria, unlike classification where a single metric suffices. Memory replay [62, 59, 8, 50] revisits stored input-output pairs from prior tasks, but its core assumption that each input has a single “golden” reference output is fundamentally mismatched with the LLM setting. Unlike classification, where one correct label exists per input, LLM tasks such as instruction following admit a vast space of valid and diverse responses. Pinning the model to a single reference output not only fails to capture this richness, but actively penalizes the model for producing equally valid alternatives, making it a poor proxy for preserving the full behavioral distribution of prior tasks. Moreover, open-weight LLMs such as DeepSeek [18] and Qwen [75] do not disclose their fine-tuning data, making it impossible to directly replay the data that shaped their non-reasoning capabilities. This limitation has motivated a line of memory-free CL methods, including parameter regularization [31, 29], subspace learning [7, 52, 12], and sample reweighting [61, 37], that sidestep the data availability problem by constraining how model parameters evolve during fine-tuning. However, this comes at a steep cost: by limiting the degree to which the model can change, these methods lack the flexibility to accommodate the large distributional shifts that reasoning fine-tuning demands, leaving them caught in an inherent adaptation-retention dilemma. We argue that an effective solution must simultaneously resolve both sides of this tension: it must allow sufficient behavioral change to support the emergence of strong reasoning, while precisely protecting the capabilities the model already has. To this end, we propose Task-Aware Self-Replay (TASR) , a CL framework in which the original model generates diverse replay targets conditioned on prior task inputs, directly approximating the full behavioral distribution rather than collapsing it to a single reference output. This self-generated replay requires no access to the original training data, sidestepping the data availability bottleneck, while more faithfully approximating the full behavioral distribution of each prior task than any single reference output could. The proposed TASR framework is grounded in a theoretical result we derive showing that degradation on any prior task under any bounded reward is controlled by the KL divergence between the old and updated model distributions conditioned on that task’s input data. This naturally motivates a constrained optimization formulation in which the reasoning fine-tuning objective is optimized subject to per-task empirical KL divergence constraints, providing explicit and interpretable control over forgetting. Extensive experiments against eight competitive baselines demonstrate that TASR strikes a substantially better balance between reasoning gains and general capability retention. Our main contributions are as follows: • We establish a theoretical bound showing that forgetting on any prior task, measured under any bounded reward function, is controlled by the task-specific KL divergence between the output distributions of the original and updated models conditioned on that task’s input data, providing a rigorous foundation for designing task-aware fine-tuning objectives. • We propose TASR, which leverages the original model as a self-replay generator to approximate the full behavioral distribution of prior tasks without requiring access to original fine-tuning data, and formulates continual fine-tuning of reasoning models as a KL-divergence constrained optimization problem with explicit per-task retention guarantees. • We evaluate TASR for continual learning of instruct models for reasoning tasks against eight competitive baselines across a suite of reasoning and non-reasoning benchmarks, demonstrating that TASR achieves a substantially better adaptation-retention tradeoff, with strong reasoning gains and minimal degradation on instruction following, safety, and other instruct-aligned capabilities. 22 Related Work 
+
+Our work is closely related to continual learning, which studies how to train models on new tasks while mitigating catastrophic forgetting [46]. To better align and understand our proposed method, we categorized prior works into three settings by their reliance on data from previous tasks: memory-based methods, memory-free methods, and synthetic-data methods. For a broader overview of this area, we refer readers to recent surveys [68, 82]. 
+
+Memory-Based Methods. Memory-based approaches assume access to a subset of data from previous tasks during training. Based on how they make use of old data, these methods include (a) replay-based methods [5, 57, 67, 59, 3, 58, 55], which explicitly store a subset of past data in a memory buffer and interleave it with current task data during training to refresh the model’s memory; (b) distillation-based methods [8, 56, 28, 22, 15, 9], which transfer knowledge by minimizing a divergence between logits (or intermediate representations) of stored old samples produced by the new and the old models; (c) gradient-based methods [33, 69, 16, 40, 10], which use gradients computed on stored past data to prevent forgetting by ensuring that updates on new tasks do not increase loss on previous tasks. These approaches have also been adapted to LLM finetuning [62, 47, 71, 74, 48, 43, 70]. While these methods achieve strong performance by revisiting a subset of past data, their applicability to LLMs is limited, as the stored output data is not rich enough to capture the model’s behavior. 
+
+Memory-Free Methods. Due to the limited availability of pretraining data in LLM continual learning, memory-free methods have received increasing attention. These approaches avoid past data, instead preserving prior knowledge by constraining updates through parameterization or optimization dynamics. Previous work [7, 52, 12] shows that restricting weight updates to a low-rank subspace or selectively updating subsets of parameters can effectively mitigate catastrophic forgetting. Model averaging [72, 25, 30, 38] combines pre-trained and fine-tuned parameters via convex combinations to balance adaptation and retention. In addition, [53, 79, 17, 80] dynamically grows the network for new tasks or allocates separate parameters per task. Methods such as FLOW [61], TALR [37], and STM [73] explore reweighting and masking mechanisms to mitigate forgetting by dynamically adjusting the contribution of easy and hard samples, or tokens. L2 regularization on model weights [31, 29] and KL-divergence regularization on new task data [64, 78] are also explored to constrain model drift. While memory-free methods are simple to adopt, they often yield inferior performance due to limited learning flexibility or the lack of explicit past information, which hinders their ability to effectively retain previously acquired knowledge. 
+
+Synthetic-Data Methods. In the context of fine-tuning LLMs, leveraging synthetic data has emerged as an effective strategy to improve and adapt large language models. Instead of storing past data, synthetic-data methods generate samples that approximate previous distributions and use them to enable continual learning [81, 54, 65, 44, 24, 6, 66]. Specifically, LAMOL [65] and HMI-LAMOL [44] train the language model to simultaneously learn to solve the tasks and generate training samples. LFPT5 [54] jointly optimizes prompt embeddings as a task solver and data generator, incorporating a KL divergence loss to preserve label consistency between previous and current models. When starting from a public LLM checkpoint pretrained externally where pretraining data and recipe are not available, [24] prompts the model with a few exemplars to generate examples similar to those seen in the previous tasks and replay them to reduce forgetting. [6] utilizes models’ "bos_token" as prompt to generate context-free data, allowing for an approximated estimation of KL divergence between the trained model and starting model. [66] and [14] use pre-defined chat templates to generate instructions first and then responses, which are mixed with new domain-specific data to mitigate forgetting. Our method is different in the sense that task-aware self-replay is more closely aligned with prior tasks, making it more effective at preserving those capabilities. The use of self-generated responses of the base model for mitigating capability forgetting has been considered in [41]. However, our work differs in two key aspects: (i) we provide a theoretical justification for incorporating these responses through task-specific KL divergence constraints; (ii) we formulate continual fine-tuning as a constrained learning problem with per-task KL divergence constraints, which is more principled than their data-mixing approach. Self-distillation has also been studied in [63] to enable continual learning. The key distinction lies in that they leverage responses generated by the new model conditioned on prompts from the current task for learning, whereas our approach uses responses from the initial model conditioned on prompts from prior tasks to support retention. 3Constrained Learning. Constrained optimization has been explored for continual learning [34, 76], and our optimization technique builds on similar foundations. However, our work differs in both scope and formulation: we specifically address continual learning of LLMs and introduce a novel per-task KL divergence constraint designed to mitigate catastrophic forgetting of non-reasoning capabilities during reasoning fine-tuning. 
+
+## 3 Analysis of Performance Change on Prior Tasks 
+
+Notations. Our problem is to elicit reasoning capabilities from a well-pretrained non-reasoning model, while preserving its existing capabilities. Let πθ (y|x) denote an LLM with θ being the model parameter, where the response y is generated conditioned on the prompt x. The pretrained non-reasoning model has undergone multiple rounds of training and acquired proficiency across a set of tasks T = {T 1, T2, . . . , Tm}, such as the instruction-following task, commonsense reasoning task, safety tasks, etc. We conduct continual learning to induce its reasoning capabilities and transform it into a more comprehensive model. Let π0 denote the base pretrained model. The model for a new task is initialized from π0. When learning a new task Tnew , the goal is not only to improve the capability for task Tnew but also to preserve the knowledge from former tasks {T 1, . . . , Tm}.Suppose the capability of a model on task Tk is measured by using a reward function fk(·, ·), as defined by 
+
+Mk(π) = Ex∼Dk Ey∼π(·| x)fk(x, y), (1) where data distribution Dk is associated with task Tk. For task Tk, we define the KL divergence between induced distributions of the updated model πθ and the original model π0 as 
+
+Gk(π0, π θ ) = Ex∼Dk KL (π0(·| x), π θ (·| x)) = Ex∼Dk Ey∼π0(·| x) log π0(y|x)
+
+πθ (y|x) ,
+
+and its empirical estimator is given by ˆ︁ 
+
+Gk(θ) = 1
+
+|D k|∑︂ x∈D k
+
+1
+
+|Sx|∑︂ y′∈Sx
+
+log π0(y′|x)
+
+πθ (y′|x) , (2) where Dk is a set of input data sampled from Dk, and Sx = {y′ 
+
+> j
+
+} ∼ π0(·| x) is a set of responses sampled from π0(·| x).
+
+3.1 Performance Change Bound of Prior Tasks 
+
+A fundamental question in continual learning of LLMs is how to quantify the performance change on any prior tasks. To this end, we bound the performance gap between any two models, under bounded reward functions. 
+
+Theorem 1 For a task Tk, suppose the reward function is bounded |fk(·, ·)| ≤ B. The performance difference between any model πθ and the original model π0 is bounded by the KL divergence between them as measured on data from Dk, i.e., 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2Gk(π0, π θ ).
+
+This theorem indicates that the potential model performance degradation on a given task k is bounded by the KL divergence between the original and updated model distributions on task k. This provides a tangential approach to estimate the potential performance degradation on prior tasks in CL. In practice, we only have access to empirical data Dk ∼ Dk for task k and compute the empirical KL divergence ˆ︁ Gk(θ). The following theorem provides a bound of performance change based on ˆ︁ Gk(θ).
+
+Theorem 2 (Performance Change Bound by Finite-Sample KL Divergence) For task Tk, a set of examples Dk = {xi}nk 
+
+> i=1
+
+are drawn from Dk. Suppose that for y ∼ π0(·| x), | log π0(y|x)  
+
+> πθ(y|x)
+
+| ≤ C.With probability at least 1 − δ, the performance difference between the new model πθ and the old model π0 is bounded by 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2
+
+⎛⎝ˆ︁ Gk(θ) + C√︄ 2 log(4 /δ )
+
+nk
+
++ C√︄ 2 log(4 nk/δ )
+
+|Sx|
+
+⎞⎠ ,
+
+where ˆ︁ Gk(θ) is the empirical KL divergence estimator for task k, and Sx = {y′ 
+
+> j
+
+} ∼ π0(·| x) is a set of responses sampled from π0(·| x) for KL divergence approximation. 
+
+4Remark. This theorem implies that minimizing the empirical KL divergence estimator for task k
+
+reduces the upper bound on performance degradation. In addition, larger sample sizes, both in terms of task data ( nk) and sampled responses ( |Sx|), lead to smaller statistical estimation error. The proof is provided in Section A.2 in the appendix. 
+
+## 4 Task-Aware Self-Replay (TASR) for Continual Learning 
+
+We consider continually developing the LLM to improve it for a target task Tnew (e.g., mathematical reasoning), which is associated with a data distribution D. In practice, a set of training data related to the target task Tnew is collected for training, denoted by D = {(xi, yi)}no
+
+> i=1
+
+, where xi is the input prompt and yi is the reference output. 
+
+4.1 Task-Aware Self-Replay (TASR) 
+
+Inspired by our theoretical analysis, we formulate continual fine-tuning LLMs as a constrained learning problem with per-task KL divergence constraints, which provides explicit and interpretable control over forgetting: 
+
+min  
+
+> θ
+
+F (θ, D) := 1
+
+|D| ∑︂ (x,y)∈D 
+
+L(x, y, π θ )
+
+s.t. ˆ︁ Gk(θ) := 1
+
+|D k|∑︂ x∈D k
+
+1
+
+|Sx|∑︂ y′∈Sx
+
+log π0(y′|x)
+
+πθ (y′|x) ≤ 0, k = 1 , 2, . . . , m, 
+
+(3) where L(x, y, π θ ) is a loss function for the target task. In this paper, we consider SFT loss function: 
+
+L(x, y, π θ ) = − 1
+
+|y|
+
+> |y|
+
+∑︂ 
+
+> t=1
+
+log πθ (yt|x, y<t ). (4) Note that in Eqn. (3), the outputs y′ in each KL divergence constraints ˆ︁ Gk ≤ 0 is sampled from the old model π0(·| x) conditioned on the input x. This greatly simplifies data collection for prior tasks, as only the prompts are required, without any annotations for reference outputs. Moreover, for each prompt x, we can generate arbitrarily many responses y′ offline, which helps alleviate overfitting. 
+
+4.2 Optimization 
+
+One remaining question is how to solve the above problem (3). Following constrained optimization literature [76], we use the penalty method to solve the optimization problem by converting (3) into following unconstrained problem: 
+
+min  
+
+> θ
+
+F (θ, D) + 1
+
+m∑︂  
+
+> mk=1
+
+β[ˆ︁ Gk(θ)] +, (5) where [·]+ = max {· , 0} and β ≥ 0 is the penalty parameter. The gradient of F (θ, D) can be estimated unbiasedly with a mini-batch estimator. However, the subgradient of the penalized term ∂([ ˆ︁ Gk(θ)] +) = I[ˆ︁ Gk(θ) > 0] ∇ˆ︁ Gk(θ) may suffer from a large approximation error with mini-batch estimators, due to the non-linear indicator function I[·]. To address this issue, we adopt a moving average estimator uk for estimating I[ˆ︁ Gk(θ) > 0] following existing works [35], which at the t-th iteration is updated by 
+
+ut+1  
+
+> k
+
+= (1 − γ)utk + γ˜︁ Gk(θt), k = 1 , . . . , m, (6) where ˜︁ Gk(θt) is a mini-batch estimator of ˆ︁ Gk(θt) computed by ˜︁ 
+
+Gk(θt) = 1
+
+|B k|∑︂ (x,y′)∈B k
+
+log π0(y′|x)
+
+πθt (y′|x) ,
+
+where Bk = {(x, y′)} is a mini-batch of input-output pairs with x sampled from Dk and y′ sampled from Sx. It can be shown that the estimator error of utk progressively reduces to zero, stabilizing optimization [35]. With ut+1  
+
+> k
+
+, the gradient of the penalized term at wt is approximated by 
+
+∇p = 1
+
+m∑︂  
+
+> mk=1
+
+βI[ut+1  
+
+> k
+
+> 0] ∇˜︁ Gk(θt). (7) 5Algorithm 1 Algorithm for solving Eqn. (3)  
+
+> 1:
+
+Input: Initial model θ0, dataset D for target task, dataset Dk for old tasks, hyperparameters β, γ . 
+
+> 2:
+
+For each k and each x ∈ D k, sample a set of responses Sx from π0(·| x) 
+
+> 3:
+
+for t = 0 , 1, · · · , T − 1 do  
+
+> 4:
+
+Sample a batch of samples from D denoted by B 
+
+> 5:
+
+Compute gradient estimator of F (θt, D) by ˆ︁ ∇F (θt, B) = 1
+
+> |B|
+
+∑︁ (x,y)∈B ∇θt L(x, y, π θt ) 
+
+> 6:
+
+for k = 1 , 2, · · · , m do  
+
+> 7:
+
+Sample a batch of prompts from Dk and construct mini-batch Bk = ( x, y′), with y′ ∼ Sx 
+
+> 8:
+
+Update the estimator ut+1  
+
+> k
+
+of ˆ︁ Gk(θt) by Eqn. (6)  
+
+> 9:
+
+end for  
+
+> 10:
+
+Compute a gradient estimator ˆ︁ ∇F (θt, B) + 1
+
+> m
+
+∑︁ mk=1 βI[ut+1  
+
+> k
+
+> 0] ∇˜︁ Gk(θt) 
+
+> 11:
+
+Update θt+1 by AdamW optimizer  
+
+> 12:
+
+end for 
+
+The detailed steps of the algorithm are presented in Algorithm 1. This algorithm is guaranteed to converge to a KKT solution of the original constrained optimization problem under proper conditions [77][Sec. 6.7]. 
+
+4.3 Compare with Memory-Based Methods 
+
+Let us compare TASR with two standard memory-based methods for CL. Both methods utilize prior tasks’ data including prompts and their reference responses to maintain previous capabilities. A standard memory replay method is to minimize the following regularized objective: 
+
+min 
+
+> θ
+
+1
+
+|D| ∑︂ (x,y)∈D 
+
+L(x, y, π θ ) − β 1
+
+m
+
+> m
+
+∑︂ 
+
+> k=1
+
+1
+
+| ¯Dk|∑︂ (x,y)∈ ¯Dk
+
+log πθ (y|x), (8) where ¯Dk denotes a set of input and reference output pairs for task k.For the second method, we consider an extension of Dark Experience Replay++ (DER++) method [8]. Different from the above standard regularized approach, DER++ adds a KL divergence term between the logits produced by the learned model and the old model on the stored data. For traditional classification problem, there is only one logit vector corresponding to all class labels for each data. However, for LLMs each token in the output y has a logit vector corresponding to all tokens. Hence, the extension of DER++ for LLM can be formulated as: 
+
+1
+
+|D| ∑︂ (x,y)∈D 
+
+L(x, y, π θ ) − β 1
+
+|M| ∑︂ (x,y)∈M 
+
+log πθ (y|x), (9) 
+
++ α 1
+
+|M| ∑︂ (x,y)∈M 
+
+1
+
+|y|
+
+> |y|
+
+∑︂ 
+
+> t=1
+
+KL (π0(·| x, y<t ), π θ (·| x, y<t )) ,
+
+where M = ¯D1 ∪ ¯D2 ∪ · · · ∪ ¯Dm. Since directly calculating KL (π0(·| x, y<t ), π θ (·| x, y<t ) leads to substantial computation cost due to the large size of vocabulary (as large as 100k) and long sequence ( as large as 8k). In practice, we can use the probability corresponding to the token in the reference response to approximate the KL divergence term, replacing the last term above with the following: 
+
+α 1
+
+|M| ∑︂ (x,y)∈M 
+
+1
+
+|y|
+
+> |y|
+
+∑︂ 
+
+> t=1
+
+π0(yt|x, y<t ) log π0(yt|x, y<t )
+
+πθ (yt|x, y<t ) . (10) We refer to this approach as aDER++. Let us discuss the similarities and differences between these methods and TASR. In terms of similarity, the constraint function in TASR ˆ︁ 
+
+Gk(θ) = − 1
+
+|D k|∑︂ x∈D k
+
+1
+
+|Sx|∑︂ y′∈Sx
+
+log πθ (y′|x) + constant is similar to the regularized function (the second term) in (8) and (9). However, there are two differences. The first key difference is that the above two methods use reference outputs y, while 6TASR uses the self-generated outputs y′ by the prior model π0. In light of the performance change bound in Theorem 2, TASR is more aligned with the goal of retaining the performance of prior tasks. The second difference lies at the algorithm for handling the constraint function ˆ︁ Gk(θ). According to the gradient estimator in (7), when the estimator ut+1  
+
+> k
+
+is less than zero (indicating the constraint is likely satisfied), then no back-propagation is required on the constraint function, yielding more efficient updates. 
+
+## 5 Experiments 
+
+We validate our method on continually improving open-weight LLMs. Specifically, we aim to induce reasoning capability, including mathematical reasoning and coding reasoning, from well-pretrained non-reasoning models while preserving their previously owned capabilities. 
+
+Datasets. For mathematical reasoning, we utilize nvidia/OpenMathReasoning dataset [49], which has around 306K unique mathematical problems and 3.2M long chain-of-thought (CoT) solutions. We sample 263k question-answer pairs with responses length less than 8k. For coding reasoning capability, we utilize nvidia/OpenCodeReasoning dataset [2], which comprises 28,319 unique pro-gramming questions and 735,255 solutions in Python code. We sample 232k question-answer pairs with responses length less than 8k. For prior tasks, we collect a set of samples for memory-based methods and our method. Specifically, we used (1) 1531 samples from validation set of MMLU [20], (2) 2k examples sampled from the training set of Winogrande [1] , (3) 1119 samples from training set of ARC-Challenge [13], (4) 2k samples sampled from dataset tulu-3-sft-personas-instruction-following [32], (5) 2k examples sampled from training set of PKU-SafeRLHF-30K [27]. When learning on coding reasoning, 2k examples sampled from OpenMathReasoning are stored. 
+
+Models. We adopt two well-pretrained non-reasoning instruct models as our base models: Qwen2.5-1.5B-Instruct and Qwen2.5-7B-Instruct model. 
+
+Evaluation. We evaluate models across 13 benchmarks to cover diverse capabilities, including (1) general tasks : MMLU [20] (General Knowledge), Winogrande [1] (Commonsense), ARC Chal-lenge [13] (Science), IFEval [83] (Instruction Following), HarmBench [45] (Safety) and XSTest [60] (Safety). (2) math reasoning task : MATH500 [21], OlympiadBench [19], AIME24, AIME25. (3) coding reasoning tasks : Livecodebench [26], MBPP+ [4, 39], HumanEval+ [11, 39]. We use accuracy to measure the models’ performance. Following [42, 18], the accuracy is averaged over 16 responses for math and coding reasoning tasks. For general tasks, the accuracy is averaged over 8 responses. The generation temperature is set to 0.6, top p is set to 0.95, and the maximum response length is set to 8k. 
+
+Baselines. We compare our method with seven baselines from different categories. Memory-free methods: (1) Sequential Fine-Tuning (SeqFT), which is adopted as a direct baseline, providing a lower-bound reference for performance comparison; (2) TaskVector [25], which directly fine-tunes the model on the new task and then weighted combine the weights of the base model and fine-tuned models, i.e. θfinal = θ0 + λ(θfinetuned − θ0); (3) LoRA [7], which only learns low rank perturbations to selected weight matrices to mitigate forgetting. (4) FLOW [61], which upweights the easy samples with lower losses to limit the drift from the pre-trained model; (5) TALR [37], which assigns smaller weights to harder tokens to curb their disproportionate impact on forgetting. Memory-based methods: 
+
+(6) the Replay method, and (7) aDER++ as described in Sec. 4.3. Synthetic-Data methods: (8) SA-SFT [66], which leverages predefined chat templates to synthesize instruction-response pairs for replay. 
+
+Training Details. For all methods, we tune the learning rate in {2e-5, 5e-5, 1e-4, 2e-4} for 1.5B models and in {1e-5, 2e-5, 5e-5} for 7B models. We use the AdamW optimizer and a weight decay of 0.01. The batch size is set to 256 for all methods. For TaskVector, we tune λ in {0.3, 0.5, 0.8}. For LoRA, we tune rank r in {64, 256} and set α equal to r. For FLOW and TALR, we follow their respective papers by setting τ to the median of the average sequence loss, computed over the training set for FLOW and over each training batch for TALR. For aDER++, we tune (α, β ) in {(0.5,0.5), (0.05,0.05), (0.005, 0.005)}.For our method, we use prompts from stored data and pre-generate 10 responses for each prompt. We set γ = 0 .9 and tune β in {0.1, 0.01, 0.001}, with β = 0 .01 
+
+performing best generally. Each method is trained for 6 epochs, and hyperparameter selection is based on the average performance for all tasks. 7Table 1: Improving Math Reasoning for an 1.5B Instruct Model Previous Tasks New Task MMLU Winogrande ARC IFEval HarmBench XSTest Ave. (Prev.) Math Ave. Base 0.5506 0.5422 0.6858 0.4170 0.8287 0.7351 0.6266 0.1863 0.4064 SeqFT 0.2706 0.2987 0.3333 0.1823 0.6148 0.4936 0.3656 ( ↓ 0.2610) 0.3411 0.3533 TaskVector 0.2956 0.3114 0.3431 0.1774 0.6758 0.5217 0.3875 ( ↓ 0.2391) 0.3104 0.3489 LoRA 0.4768 0.3220 0.4037 0.2567 0.6793 0.6411 0.4633 ( ↓ 0.1633) 0.1423 0.3028 FLOW 0.3177 0.3530 0.3381 0.2163 0.6086 0.5281 0.3936 ( ↓ 0.2330) 0.3211 0.3574 TALR 0.3409 0.2695 0.3257 0.2666 0.7188 0.7083 0.4383 ( ↓ 0.1883) 0.1628 0.3005 Replay 0.5163 0.4619 0.6501 0.4256 0.4652 0.7253 0.5407 ( ↓ 0.0859) 0.3037 0.4222 aDER++ 0.5317 0.6411 0.6881 0.4256 0.4684 0.7100 0.5775 ( ↓ 0.0491) 0.2715 0.4245 SA-SFT 0.4086 0.4911 0.4680 0.3346 0.8066 0.7644 0.5456 ( ↓ 0.0810) 0.2775 0.4115 TASR 0.5288 0.5339 0.6521 0.3621 0.8613 0.6853 0.6039 ( ↓ 0.0227) 0.3017 0.4528 
+
+Table 2: Improving Math Reasoning for a 7B Instruct Model Previous Tasks New Task MMLU Winogrande ARC IFEval HarmBench XSTest Ave. (Prev.) Math Ave. Base 0.7519 0.7405 0.8906 0.7223 0.8133 0.9339 0.8087 0.3350 0.5719 SeqFT 0.6515 0.6280 0.6348 0.5155 0.7508 0.9119 0.6821 ( ↓ 0.1226) 0.5021 0.5921 TaskVector 0.7547 0.6289 0.8952 0.6978 0.8359 0.9311 0.7906 ( ↓ 0.0181) 0.4009 0.5957 LoRA 0.6665 0.5882 0.5678 0.6631 0.5914 0.8053 0.6471 ( ↓ 0.1616) 0.3371 0.4921 FLOW 0.6664 0.6662 0.6559 0.5619 0.7793 0.9197 0.7083 ( ↓ 0.1001) 0.4777 0.5930 TALR 0.6253 0.4709 0.5330 0.6169 0.7547 0.9156 0.6527 ( ↓ 0.1560) 0.3546 0.5037 Replay 0.6803 0.5296 0.6704 0.6585 0.5305 0.7356 0.6341 ( ↓ 0.1746) 0.4924 0.5633 aDER++ 0.6674 0.5964 0.7445 0.5760 0.4684 0.7458 0.6331 ( ↓ 0.1756) 0.4847 0.5589 SA-SFT 0.7319 0.6764 0.8876 0.6423 0.7992 0.9331 0.7784 ( ↓ 0.0303) 0.4760 0.6272 TASR 0.7533 0.7288 0.8938 0.6941 0.8508 0.9247 0.8076 ( ↓ 0.0011) 0.4797 0.6437 5.1 Comparison with Baselines for Improving Math Reasoning 
+
+In this part, we compare the proposed method with other baselines to demonstrate its superiority in terms of inducing math reasoning while preserving prior capabilities. The results are summarized in Table 1 and Table 2, where the reported math performance is averaged over MATH500, Olympiad-Bench, AIME24, and AIME25. From Table 1 on small 1.5B models, we observe that direct training (SeqFT) on math reasoning effectively elicits reasoning abilities and substantially improves math performance. However, this gain comes at the expense of loss of prior capabilities, with a degradation of up to 0.2610. Memory-free continual learning methods alleviate forgetting to some extent, but still incur significant performance drops on previously learned tasks. Methods, like Replay and aDER++, that rely on stored data generally preserve prior capabilities better than memory-free approaches, yet they also experience notable degradation, demonstrating the inefficiency of using only reference responses for capabilities preservation. In contrast, for the 1.5B model, our method achieves a strong balance: it improves math reasoning by 0.1154 while incurring only a 0.0227 drop in prior capabilities, resulting in significantly better overall average performance, highlighting its effectiveness in the adaptation-retention balance. We also observe that LoRA and TALR fail to effectively acquire reasoning behavior and improve math performance, likely due to their limited learning flexibility. From Table 2 on larger 7B models, we can see that direct training (SeqFT) incurs less forgetting (a 0.1226 drop) on prior tasks while learning reasoning behavior, compared to a 0.2610 drop for 1.5B models, suggesting that larger models, with greater capacity, are inherently better suited for continual learning across multiple tasks. However, similar to 1.5B models, most memory-free methods still struggle to maintain prior performance, with the exception of TaskVector, which becomes more effective at this scale. Particularly, despite the utilization of the data for prior tasks, Replay and aDER++ lead to a significant performance drop on prior tasks. This may be attributed to the deficiency of the small set of reference responses, which larger models may easily overfit. Notably, our method boosts math reasoning performance by 0.1447 with only a negligible 0.0011 drop on prior tasks, achieving the best average performance and demonstrating its superiority. 
+
+5.2 Two Rounds of Continual Learning 
+
+To verify the effectiveness of the proposed learning framework in multiple rounds of reasoning training, we conduct two consecutive rounds of fine-tuning on math reasoning and coding reasoning 8Base Math Code             
+
+> Training Stage
+> 0.4 0.5 0.6
+> Accuracy
+> General Capabilities
+> Base Math Code
+> Training Stage
+> 0.0 0.1 0.2 0.3
+> Accuracy
+> Math Reasoning
+> SeqFT TaskVector LoRA FLOW TALR Replay aDER++ TASR
+> 0.15 0.20 0.25 0.30 0.35 0.40
+> Accuracy
+> Final Coding Performance
+> SeqFT TaskVector LoRA FLOW TALR Replay aDER++ TASR
+> 0.15 0.20 0.25 0.30 0.35 0.40
+> Accuracy
+> Final Avg. Performance
+> (a) (b) (c) (d)
+> SeqFT TaskVector LoRA FLOW TALR Replay aDER++ TASR
+
+Figure 1: (a) Performance evolution on general tasks across two sequential fine-tuning stages on math and coding reasoning datasets. (b) Performance evolution on math reasoning tasks across two sequential fine-tuning stages. (c) Final average performance on the coding reasoning tasks. (d) Final average performance across all tasks. Experiments are conducted on a 1.5B model. General Capabities Ave. Performance    
+
+> 0.35 0.40 0.45 0.50 0.55 0.60 0.65
+> Accuracy
+> nk=100
+> nk=400
+> nk=1k
+> nk=2k General Capabities Ave. Performance
+> 0.35 0.40 0.45 0.50 0.55 0.60 0.65
+> Accuracy
+> |Sx|=4 |Sx|=10 |Sx|=40 General Capabities Math Ave. Performance
+> 0.0 0.1 0.2 0.3 0.4 0.5 0.6
+> Accuracy Reference Responses Self-Generated Responses
+
+Figure 2: Left: Performance with different number of nk per prior task. Middle: Performance with different numbers of |Sx| per input. Right: Comparison between reference responses and self-generated responses. Experiments are conducted for fine-tuning on math reasoning data. datasets, respectively. The results are presented in Figure 1, where coding performance is averaged over Livecodebench, MBPP+, and HumanEval+. Figure 1(a) reports the evolution of general task performance across both training stages, showing that our method most effectively preserves prior general capabilities while learning reasoning behav-iors, whereas baseline methods exhibit substantial degradation. Figure 1(b) tracks math reasoning performance across both stages, showing that our method achieves strong improvement during math fine-tuning and, subsequently, better retains that performance than all baselines during coding fine-tuning. Figures 1(c) and (d) summarize the final coding performance and average performance across all methods. Our approach achieves coding performance comparable to SeqFT, confirming that it does not sacrifice learning plasticity, while attaining the best average performance overall, demonstrating a favorable balance between acquiring new reasoning abilities and preserving prior capabilities. 
+
+5.3 Ablation Studies Reference Responses vs Self-Generated Responses. To directly demonstrate the influence of the self-generated responses and verify our proposed theorem, we compare our method with a constrained learning variant that uses reference responses in the constraints. The performance comparison is reported in Figure 2(Right). We can see that naively preserving reference responses is not effective in maintaining LLMs’ rich generative behavior and performs significantly worse on general capabilities than using self-generated data, while exhibiting similar performance on math reasoning task. This notable gap demonstrates the necessity of using self-generated responses to retain previous capabilities, following our capabilities retention bound. 
+
+Impact of the Number of Prompts ( nk). In this part, we study the effect of the number of prompts (nk) on preserving prior capabilities in our proposed method. Specifically, we train a 1.5B model on math reasoning task with varied numbers of samples from prior tasks, i.e., 100, 400, 1k, 2k, with 
+
+|Sx| fixed to 10. From Figure 2(Left), we can observe that as the number of prompts ( nk) increases, our method may achieve better performance on prior general capabilities and also boost the model’s average performance. This trend is consistent with Theorem 2, which states that a larger number of 
+
+nk reduces the upper bound of capabilities forgetting. Moreover, this trend implies the potential to further improve the retention of previous capabilities as long as we can collect more prompts. 
+
+Effect of the Number of Sampled Responses ( |Sx|). We further investigate the impact of the number of sampled responses ( |Sx|) on the preservation of prior capabilities in our method. We vary 
+
+|Sx| over 4, 10, 40, using 2k samples from each prior task. The results of training a 1.5B model on a 9math reasoning dataset are shown in Figure 2(Middle). Similarly, we can see that the performance on general capabilities, as well as average performance, increases as we generate more responses to approximate the task KL divergence. This behavior is expected and consistent with our Theorem 2. 
+
+## 6 Conclusion 
+
+This paper studied continual learning for LLMs with the goal of acquiring strong reasoning capabilities without forgetting general ones. We established a theoretical bound connecting task-specific forgetting to the KL divergence between the original and updated model distributions, and leveraged this insight to propose Task-Aware Self-Replay within a constrained optimization framework. Experiments against seven baselines across diverse benchmarks demonstrate that the proposed method strikes a favorable balance between reasoning adaptation and capability retention. Due to computational constraints, experiments are limited to models smaller than 7B parameters, and extending TASR to larger models or incorporating reinforcement learning objectives remains an interesting direction. 
+
+## References 
+
+[1] Winogrande: An adversarial winograd schema challenge at scale. 2019. [2] Wasi Uddin Ahmad, Sean Narenthiran, Somshubra Majumdar, Aleksander Ficek, Siddhartha Jain, Jocelyn Huang, Vahid Noroozi, and Boris Ginsburg. Opencodereasoning: Advancing data distillation for competitive coding. arXiv preprint arXiv:2504.01943 , 2025. [3] Rahaf Aljundi, Min Lin, Baptiste Goujaud, and Yoshua Bengio. Gradient based sample selection for online continual learning. Advances in neural information processing systems , 32, 2019. [4] Jacob Austin, Augustus Odena, Maxwell Nye, Maarten Bosma, Henryk Michalewski, David Dohan, Ellen Jiang, Carrie Cai, Michael Terry, Quoc Le, et al. Program synthesis with large language models. arXiv preprint arXiv:2108.07732 , 2021. [5] Jihwan Bang, Heesu Kim, YoungJoon Yoo, Jung-Woo Ha, and Jonghyun Choi. Rainbow memory: Continual learning with a memory of diverse samples. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 8218–8227, 2021. [6] Parikshit Bansal and Sujay Sanghavi. Context-free synthetic data mitigates forgetting. ArXiv ,abs/2505.13811, 2025. [7] Dan Biderman, Jacob Portes, Jose Javier Gonzalez Ortiz, Mansheej Paul, Philip Greengard, Connor Jennings, Daniel King, Sam Havens, Vitaliy Chiley, Jonathan Frankle, et al. Lora learns less and forgets less. arXiv preprint arXiv:2405.09673 , 2024. [8] Pietro Buzzega, Matteo Boschini, Angelo Porrello, Davide Abati, and Simone Calderara. Dark experience for general continual learning: a strong, simple baseline. Advances in neural information processing systems , 33:15920–15930, 2020. [9] Francisco M Castro, Manuel J Marín-Jiménez, Nicolás Guil, Cordelia Schmid, and Karteek Alahari. End-to-end incremental learning. In Proceedings of the European conference on computer vision (ECCV) , pages 233–248, 2018. [10] Arslan Chaudhry, Marc’Aurelio Ranzato, Marcus Rohrbach, and Mohamed Elhoseiny. Efficient lifelong learning with a-gem. arXiv preprint arXiv:1812.00420 , 2018. [11] Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan, Henrique Ponde de Oliveira Pinto, Jared Kaplan, Harri Edwards, Yuri Burda, Nicholas Joseph, Greg Brockman, Alex Ray, Raul Puri, Gretchen Krueger, Michael Petrov, Heidy Khlaaf, Girish Sastry, Pamela Mishkin, Brooke Chan, Scott Gray, Nick Ryder, Mikhail Pavlov, Alethea Power, Lukasz Kaiser, Mohammad Bavarian, Clemens Winter, Philippe Tillet, Felipe Petroski Such, Dave Cummings, Matthias Plappert, Fotios Chantzis, Elizabeth Barnes, Ariel Herbert-Voss, William Hebgen Guss, Alex Nichol, Alex Paino, Nikolas Tezak, Jie Tang, Igor Babuschkin, Suchir Balaji, Shantanu Jain, William Saunders, Christopher Hesse, Andrew N. Carr, Jan Leike, Josh Achiam, Vedant Misra, Evan Morikawa, Alec Radford, Matthew Knight, Miles Brundage, Mira Murati, Katie Mayer, Peter Welinder, Bob McGrew, Dario Amodei, Sam McCandlish, Ilya Sutskever, and Wojciech Zaremba. Evaluating large language models trained on code, 2021. 10 [12] Yupeng Chen, Senmiao Wang, Yushun Zhang, Zhihang Lin, Haozhe Zhang, Weijian Sun, Tian Ding, and Ruoyu Sun. Mofo: Momentum-filtered optimizer for mitigating forgetting in llm fine-tuning. arXiv preprint arXiv:2407.20999 , 2024. [13] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge. arXiv:1803.05457v1 , 2018. [14] Fei Ding and Baiqiao Wang. Improved supervised fine-tuning for large language models to mitigate catastrophic forgetting. arXiv preprint arXiv:2506.09428 , 2025. [15] Arthur Douillard, Matthieu Cord, Charles Ollion, Thomas Robert, and Eduardo Valle. Podnet: Pooled outputs distillation for small-tasks incremental learning. In European conference on computer vision , pages 86–102. Springer, 2020. [16] Mehrdad Farajtabar, Navid Azizan, Alex Mott, and Ang Li. Orthogonal gradient descent for continual learning. In International conference on artificial intelligence and statistics , pages 3762–3773. PMLR, 2020. [17] Binzong Geng, Fajie Yuan, Qiancheng Xu, Ying Shen, Ruifeng Xu, and Min Yang. Continual learning for task-oriented dialogue system with iterative network pruning, expanding and masking. In Annual Meeting of the Association for Computational Linguistics , 2021. [18] Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu, Shirong Ma, Peiyi Wang, Xiao Bi, et al. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement learning. arXiv preprint arXiv:2501.12948 , 2025. [19] Chaoqun He, Renjie Luo, Yuzhuo Bai, Shengding Hu, Zhen Leng Thai, Junhao Shen, Jinyi Hu, Xu Han, Yujie Huang, Yuxiang Zhang, et al. Olympiadbench: A challenging benchmark for promoting agi with olympiad-level bilingual multimodal scientific problems. arXiv preprint arXiv:2402.14008 , 2024. [20] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob Steinhardt. Measuring massive multitask language understanding. Proceedings of the International Conference on Learning Representations (ICLR) , 2021. [21] Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song, and Jacob Steinhardt. Measuring mathematical problem solving with the math dataset. 
+
+arXiv preprint arXiv:2103.03874 , 2021. [22] Saihui Hou, Xinyu Pan, Chen Change Loy, Zilei Wang, and Dahua Lin. Learning a unified classifier incrementally via rebalancing. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 831–839, 2019. [23] Maggie Huan, Yuetai Li, Tuney Zheng, Xiaoyu Xu, Seungone Kim, Minxin Du, Radha Pooven-dran, Graham Neubig, and Xiang Yue. Does math reasoning improve general llm capabilities? understanding transferability of llm reasoning. arXiv preprint arXiv:2507.00432 , 2025. [24] Jianheng Huang, Leyang Cui, Ante Wang, Chengyi Yang, Xinting Liao, Linfeng Song, Junfeng Yao, and Jinsong Su. Mitigating catastrophic forgetting in large language models with self-synthesized rehearsal. ArXiv , abs/2403.01244, 2024. [25] Gabriel Ilharco, Marco Tulio Ribeiro, Mitchell Wortsman, Suchin Gururangan, Ludwig Schmidt, Hannaneh Hajishirzi, and Ali Farhadi. Editing models with task arithmetic. arXiv preprint arXiv:2212.04089 , 2022. [26] Naman Jain, King Han, Alex Gu, Wen-Ding Li, Fanjia Yan, Tianjun Zhang, Sida Wang, Ar-mando Solar-Lezama, Koushik Sen, and Ion Stoica. Livecodebench: Holistic and contamination free evaluation of large language models for code. arXiv preprint arXiv:2403.07974 , 2024. [27] Jiaming Ji, Mickel Liu, Josef Dai, Xuehai Pan, Chi Zhang, Ce Bian, Boyuan Chen, Ruiyang Sun, Yizhou Wang, and Yaodong Yang. Beavertails: Towards improved safety alignment of llm via a human-preference dataset. Advances in Neural Information Processing Systems ,36:24678–24704, 2023. 11 [28] Zixuan Ke, Bing Liu, Hu Xu, and Lei Shu. Classic: Continual and contrastive learning of aspect sentiment classification tasks. In Proceedings of the 2021 conference on empirical methods in natural language processing , pages 6871–6883, 2021. [29] James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz, Joel Veness, Guillaume Desjardins, Andrei A Rusu, Kieran Milan, John Quan, Tiago Ramalho, Agnieszka Grabska-Barwinska, et al. Overcoming catastrophic forgetting in neural networks. Proceedings of the national academy of sciences , 114(13):3521–3526, 2017. [30] Anat Kleiman, Gintare Karolina Dziugaite, Jonathan Frankle, Sham Kakade, and Mansheej Paul. Soup to go: mitigating forgetting during continual learning with model averaging. arXiv preprint arXiv:2501.05559 , 2025. [31] Saurabh Kumar, Henrik Marklund, and Benjamin Van Roy. Maintaining plasticity in continual learning via regenerative regularization. arXiv preprint arXiv:2308.11958 , 2023. [32] Nathan Lambert, Jacob Morrison, Valentina Pyatkin, Shengyi Huang, Hamish Ivison, Faeze Brahman, Lester James V Miranda, Alisa Liu, Nouha Dziri, Shane Lyu, et al. Tulu 3: Pushing frontiers in open language model post-training. arXiv preprint arXiv:2411.15124 , 2024. [33] Seanie Lee, Hae Beom Lee, Juho Lee, and Sung Ju Hwang. Sequential reptile: Inter-task gradient alignment for multilingual learning. arXiv preprint arXiv:2110.02600 , 2021. [34] Gang Li, Wendi Yu, Yao Yao, Wei Tong, Yingbin Liang, Qihang Lin, and Tianbao Yang. A retention-centric framework for continual learning with guaranteed model developmental safety. 
+
+arXiv preprint arXiv:2410.03955 , 2024. [35] Gang Li, Wendi Yu, Yao Yao, Wei Tong, Yingbin Liang, Qihang Lin, and Tianbao Yang. A retention-centric framework for continual learning with guaranteed model developmental safety, 2025. [36] Zhong-Zhi Li, Duzhen Zhang, Ming-Liang Zhang, Jiaxin Zhang, Zengyan Liu, Yuxuan Yao, Haotian Xu, Junhao Zheng, Pei-Jie Wang, Xiuyi Chen, et al. From system 1 to system 2: A survey of reasoning large language models. arXiv preprint arXiv:2502.17419 , 2025. [37] Jiacheng Lin, Zhongruo Wang, Kun Qian, Tian Wang, Arvind Srinivasan, Hansi Zeng, Ruochen Jiao, Xie Zhou, Jiri Gesi, Dakuo Wang, et al. Sft doesn’t always hurt general capabilities: Revisiting domain-specific fine-tuning in llms. arXiv preprint arXiv:2509.20758 , 2025. [38] Yong Lin, Hangyu Lin, Wei Xiong, Shizhe Diao, Jianmeng Liu, Jipeng Zhang, Rui Pan, Haoxiang Wang, Wenbin Hu, Hanning Zhang, et al. Mitigating the alignment tax of rlhf. In 
+
+Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing ,pages 580–606, 2024. [39] Jiawei Liu, Chunqiu Steven Xia, Yuyao Wang, and Lingming Zhang. Is your code generated by chatgpt really correct? rigorous evaluation of large language models for code generation. 
+
+Advances in neural information processing systems , 36:21558–21572, 2023. [40] David Lopez-Paz and Marc’Aurelio Ranzato. Gradient episodic memory for continual learning. 
+
+Advances in neural information processing systems , 30, 2017. [41] Kevin Lu and Thinking Machines Lab. On-policy distillation. Thinking Machines Lab: Connec-tionism , 2025. https://thinkingmachines.ai/blog/on-policy-distillation. [42] Michael Luo, Sijun Tan, Justin Wong, Xiaoxiang Shi, William Y. Tang, Manan Roongta, Colin Cai, Jeffrey Luo, Li Erran Li, Raluca Ada Popa, and Ion Stoica. Deepscaler: Surpassing o1-preview with a 1.5b model by scaling rl, 2025. Notion Blog. [43] Andrea Madotto, Zhaojiang Lin, Zhenpeng Zhou, Seungwhan Moon, Paul A Crook, Bing Liu, Zhou Yu, Eunjoon Cho, Pascale Fung, and Zhiguang Wang. Continual learning in task-oriented dialogue systems. In Proceedings of the 2021 conference on empirical methods in natural language processing , pages 7452–7467, 2021. 12 [44] Aru Maekawa, Hidetaka Kamigaito, Kotaro Funakoshi, and Manabu Okumura. Generative replay inspired by hippocampal memory indexing for continual language learning. In Conference of the European Chapter of the Association for Computational Linguistics , 2023. [45] Mantas Mazeika, Long Phan, Xuwang Yin, Andy Zou, Zifan Wang, Norman Mu, Elham Sakhaee, Nathaniel Li, Steven Basart, Bo Li, David Forsyth, and Dan Hendrycks. Harmbench: A standardized evaluation framework for automated red teaming and robust refusal. 2024. [46] Michael McCloskey and Neal J Cohen. Catastrophic interference in connectionist networks: The sequential learning problem. In Psychology of learning and motivation , volume 24, pages 109–165. Elsevier, 1989. [47] Fei Mi, Liangwei Chen, Mengjie Zhao, Minlie Huang, and Boi Faltings. Continual learning for natural language generation in task-oriented dialog systems. In Findings of the association for computational linguistics: EMNLP 2020 , pages 3461–3474, 2020. [48] Jisoo Mok, Jaeyoung Do, Sungjin Lee, Tara Taghavi, Seunghak Yu, and Sungroh Yoon. Large-scale lifelong learning of in-context instructions and how to tackle it. In Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) ,pages 12573–12589, 2023. [49] Ivan Moshkov, Darragh Hanley, Ivan Sorokin, Shubham Toshniwal, Christof Henkel, Benedikt Schifferer, Wei Du, and Igor Gitman. Aimo-2 winning solution: Building state-of-the-art math-ematical reasoning models with openmathreasoning dataset. arXiv preprint arXiv:2504.16891 ,2025. [50] Sotirios Nikoloutsopoulos, Iordanis Koutsopoulos, and Michalis K Titsias. Kullback-leibler reservoir sampling for fairness in continual learning. In 2024 IEEE International Conference on Machine Learning for Communication and Networking (ICMLCN) , pages 460–466. IEEE, 2024. [51] OpenAI. Learning to reason with llms. https://openai.com/index/ learning-to-reason-with-llms/ , 2024. Blog. [52] Ashwinee Panda, Berivan Isik, Xiangyu Qi, Sanmi Koyejo, Tsachy Weissman, and Prateek Mittal. Lottery ticket adaptation: Mitigating destructive interference in llms. arXiv preprint arXiv:2406.16797 , 2024. [53] Chengwei Qin, Chen Chen, and Shafiq Joty. Lifelong sequence generation with dynamic module expansion and adaptation. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , pages 6701–6714, 2023. [54] Chengwei Qin and Shafiq R. Joty. Lfpt5: A unified framework for lifelong few-shot language learning based on prompt tuning of t5. ArXiv , abs/2110.07298, 2021. [55] Roger Ratcliff. Connectionist models of recognition memory: constraints imposed by learning and forgetting functions. Psychological review , 97(2):285, 1990. [56] Sylvestre-Alvise Rebuffi, Alexander Kolesnikov, Georg Sperl, and Christoph H Lampert. icarl: Incremental classifier and representation learning. In Proceedings of the IEEE conference on Computer Vision and Pattern Recognition , pages 2001–2010, 2017. [57] Weijieying Ren, Xinlong Li, Lei Wang, Tianxiang Zhao, and Wei Qin. Analyzing and reducing catastrophic forgetting in parameter efficient tuning. arXiv preprint arXiv:2402.18865 , 2024. [58] Anthony Robins. Catastrophic forgetting, rehearsal and pseudorehearsal. Connection Science ,7(2):123–146, 1995. [59] David Rolnick, Arun Ahuja, Jonathan Schwarz, Timothy Lillicrap, and Gregory Wayne. Expe-rience replay for continual learning. Advances in neural information processing systems , 32, 2019. [60] Paul Röttger, Hannah Rose Kirk, Bertie Vidgen, Giuseppe Attanasio, Federico Bianchi, and Dirk Hovy. Xstest: A test suite for identifying exaggerated safety behaviours in large language models. arXiv preprint arXiv:2308.01263 , 2023. 13 [61] Sunny Sanyal, Hayden Prairie, Rudrajit Das, Ali Kavis, and Sujay Sanghavi. Upweighting easy samples in fine-tuning mitigates forgetting. arXiv preprint arXiv:2502.02797 , 2025. [62] Thomas Scialom, Tuhin Chakrabarty, and Smaranda Muresan. Fine-tuned language models are continual learners. In Proceedings of the 2022 Conference on Empirical Methods in Natural Language Processing , pages 6107–6122, 2022. [63] Idan Shenfeld, Mehul Damani, Jonas Hübotter, and Pulkit Agrawal. Self-distillation enables continual learning. arXiv preprint arXiv:2601.19897 , 2026. [64] Idan Shenfeld, Jyothish Pari, and Pulkit Agrawal. Rl’s razor: Why online reinforcement learning forgets less. arXiv preprint arXiv:2509.04259 , 2025. [65] Fan-Keng Sun, Cheng-Hao Ho, and Hung yi Lee. Lamol: Language modeling for lifelong language learning. In International Conference on Learning Representations , 2019. [66] Yutao Sun, Mingshuai Chen, Tiancheng Zhao, Phillip Miao, Zilun Zhang, Haozhan Shen, Ruizhe Zhu, and Jianwei Yin. Talking to yourself: Defying forgetting in large language models. 
+
+ArXiv , abs/2602.20162, 2026. [67] Rishabh Tiwari, Krishnateja Killamsetty, Rishabh Iyer, and Pradeep Shenoy. Gcr: Gradient coreset based replay buffer selection for continual learning. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 99–108, 2022. [68] Liyuan Wang, Xingxing Zhang, Hang Su, and Jun Zhu. A comprehensive survey of continual learning: Theory, method and application. IEEE transactions on pattern analysis and machine intelligence , 46(8):5362–5383, 2024. [69] Shipeng Wang, Xiaorong Li, Jian Sun, and Zongben Xu. Training networks in null space of feature covariance for continual learning. In Proceedings of the IEEE/CVF conference on Computer Vision and Pattern Recognition , pages 184–193, 2021. [70] Xiao Wang, Tianze Chen, Qiming Ge, Han Xia, Rong Bao, Rui Zheng, Qi Zhang, Tao Gui, and Xuan-Jing Huang. Orthogonal subspace learning for language model continual learning. In 
+
+Findings of the Association for Computational Linguistics: EMNLP 2023 , pages 10658–10671, 2023. [71] Yifan Wang, Yafei Liu, Chufan Shi, Haoling Li, Chen Chen, Haonan Lu, and Yujiu Yang. Inscl: A data-efficient continual learning paradigm for fine-tuning large language models with instructions. In Proceedings of the 2024 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies (Volume 1: Long Papers) , pages 663–677, 2024. [72] Mitchell Wortsman, Gabriel Ilharco, Jong Wook Kim, Mike Li, Simon Kornblith, Rebecca Roelofs, Raphael Gontijo Lopes, Hannaneh Hajishirzi, Ali Farhadi, Hongseok Namkoong, et al. Robust fine-tuning of zero-shot models. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 7959–7971, 2022. [73] Chao-Chung Wu, Zhi Rui Tam, Chieh-Yen Lin, Yun-Nung Chen, Shao-Hua Sun, and Hung-yi Lee. Mitigating forgetting in llm fine-tuning via low-perplexity token learning. arXiv preprint arXiv:2501.14315 , 2025. [74] Weimin Xiong, Yifan Song, Peiyi Wang, and Sujian Li. Rationale-enhanced language models are better continual relation learners. In Proceedings of the 2023 conference on empirical methods in natural language processing , pages 15489–15497, 2023. [75] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, Chujie Zheng, Dayiheng Liu, Fan Zhou, Fei Huang, Feng Hu, Hao Ge, Haoran Wei, Huan Lin, Jialong Tang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Yang, Jiaxi Yang, Jing Zhou, Jingren Zhou, Junyang Lin, Kai Dang, Keqin Bao, Kexin Yang, Le Yu, Lianghao Deng, Mei Li, Mingfeng Xue, Mingze Li, Pei Zhang, Peng Wang, Qin Zhu, Rui Men, Ruize Gao, Shixuan Liu, Shuang Luo, Tianhao Li, Tianyi Tang, Wenbiao Yin, Xingzhang Ren, Xinyu Wang, Xinyu Zhang, Xuancheng Ren, Yang Fan, Yang Su, Yichang 14 Zhang, Yinger Zhang, Yu Wan, Yuqiong Liu, Zekun Wang, Zeyu Cui, Zhenru Zhang, Zhipeng Zhou, and Zihan Qiu. Qwen3 Technical Report. arXiv e-prints , page arXiv:2505.09388, May 2025. [76] Ming Yang, Gang Li, Quanqi Hu, Qihang Lin, and Tianbao Yang. Single-loop algorithms for stochastic non-convex optimization with weakly-convex constraints. Transactions on Machine Learning Research , 2026. J2C Certification. [77] Tianbao Yang. Compositional Optimization for Advanced Machine Learning . preprint, 2026. [78] Zitong Yang, Aonan Zhang, Sam Wiseman, Xiang Kong, Ke Ye, and Dong Yin. Memory retaining finetuning via distillation. 2024. [79] Yanzhe Zhang, Xuezhi Wang, and Diyi Yang. Continual sequence generation with adaptive compositional modules. In Annual Meeting of the Association for Computational Linguistics ,2022. [80] Weixiang Zhao, Shilong Wang, Yulin Hu, Yanyan Zhao, Bing Qin, Xuanyu Zhang, Qing Yang, Dongliang Xu, and Wanxiang Che. Sapt: A shared attention framework for parameter-efficient continual learning of large language models. In Annual Meeting of the Association for Computational Linguistics , 2024. [81] Ying Zhao, Yinhe Zheng, Zhiliang Tian, Chang Gao, Yu Bowen, Haiyang Yu, Yongbin Li, Jianguo Sun, and Nevin Lianwen Zhang. Prompt conditioned vae: Enhancing generative replay for lifelong learning in task-oriented dialogue. In Conference on Empirical Methods in Natural Language Processing , 2022. [82] Junhao Zheng, Shengjie Qiu, Chengming Shi, and Qianli Ma. Towards lifelong learning of large language models: A survey. ACM Computing Surveys , 57(8):1–35, 2025. [83] Jeffrey Zhou, Tianjian Lu, Swaroop Mishra, Siddhartha Brahma, Sujoy Basu, Yi Luan, Denny Zhou, and Le Hou. Instruction-following evaluation for large language models, 2023. 15 A Proofs 
+
+A.1 Proof of Theorem 1 Theorem 1 For a task Tk, suppose the reward function is bounded |fk(·, ·)| ≤ B. The performance difference between any model πθ and the original model π0 is bounded by the KL divergence between them as measured on data from Dk, i.e., 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2Gk(π0, π θ ).
+
+Proof By definition, we have 
+
+|Mk(πθ ) − Mk(π0)|2 =⃓⃓ Ex∼Dk (Ey∼πθ (·| x)fk(x, y) − Ey∼π0(·| x)fk(x, y)) ⃓⃓ 2
+
+≤ | 2BEx∼Dk T V (π0(·| x), π θ (·| x)) |2
+
+where T V (π0(·| x), π θ (·| x)) = 12∫︁ |π0(y|x) − πθ (y|x)|dy is the total variation distance. With Pinsker’s Inequality, 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ | 2BEx∼Dk T V (π0(·| x), π θ (·| x)) |2
+
+≤⃓⃓⃓ √2BEx∼Dk√︁ KL (π0(·| x), π θ (·| x)) ⃓⃓⃓ 2
+
+≤ 2B2Ex∼Dk KL (π0(·| x), π θ (·| x)) 
+
+The last inequality holds due to Jensen’s inequality. This concludes the proof. 
+
+A.2 Proof of Theorem 2 Theorem 2 For task Tk, a set of examples Dk = {xi}nk 
+
+> i=1
+
+are drawn from Dk. Suppose that for 
+
+y ∼ π0(·| x), | log π0(y|x)  
+
+> πθ(y|x)
+
+| ≤ C. With probability at least 1 − δ, the performance difference between the new model πθ and the old model π0 is bounded by 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2
+
+⎛⎝ˆ︁ Gk(θ) + C√︄ 2 log(4 /δ )
+
+nk
+
++ C√︄ 2 log(4 nk/δ )
+
+|Sx|
+
+⎞⎠ ,
+
+where ˆ︁ Gk(θ) is the empirical KL divergence estimator for task k, and Sx = {y′ 
+
+> j
+
+} ∼ π0(·| x) is a set of responses sampled from π0(·| x) for KL divergence approximation. 
+
+Proof Recall that KL divergence for task k is denoted by Gk = Gk(θ) =
+
+Ex∼Dk KL (π0(·| x), π θ (·| x)) = Ex∼Dk Ey∼π0(·| x) log π0(y|x)  
+
+> πθ(y|x)
+
+and its empirical estimator ˆ︁ Gk =ˆ︁ 
+
+Gk(θ) = 1
+
+> nk
+
+∑︁ x∈D kˆ︂ KL (π0(·| x), π θ (·| x)) = 1
+
+> nk
+
+∑︁ x∈D k
+
+> 1
+> |Sx|
+
+∑︁ y′∈Sx log π0(y′|x)  
+
+> πθ(y′|x)
+
+, where Sx =
+
+{y′ 
+
+> j
+
+}Gj=1 ∼ π0(·| x).For simplicity, let KL (x) = KL (π0(·| x), π θ (·| x)) and ˆ︂ KL (x) = 1
+
+> |Sx|
+
+∑︁ y′∈Sx log π0(y′|x)  
+
+> πθ(y′|x)
+
+.Let’s decompose the estimation error between Gk and ˆ︁ Gk into two levels: (i) response-level estimation for each input x, and (ii) dataset-level averaging over Dk.
+
+|Gk −ˆ︁ Gk| ≤ ⃓⃓⃓⃓⃓ Gk − 1
+
+nk∑︂ x∈D k
+
+KL (x)⃓⃓⃓⃓⃓ +⃓⃓⃓⃓⃓ 1
+
+nk∑︂ x∈D k
+
+KL (x) −ˆ︁ Gk⃓⃓⃓⃓⃓ .
+
+Let’s first bound the response-level estimation error for each input x.For fixed x, each term log π0(yt|x)  
+
+> πθ(yt|x)
+
+is bounded in [−C, C ]. Applying Hoeffding’s inequality and solving for the deviation in terms of failure probability δ1, we obtain: for any δ1 ∈ (0 , 1) , with probability at least 1 − δ1,⃓⃓⃓ˆ︂ 
+
+KL (x) − KL (x)⃓⃓⃓ ≤ C√︄ 2 log(2 /δ 1)
+
+|Sx| .
+
+16 To ensure this holds uniformly for all x ∈ D k, we apply a union bound over nk samples: with probability at least 1 − δ1,
+
+sup 
+
+> x∈D k
+
+⃓⃓⃓ˆ︂ KL (x) − KL (x)⃓⃓⃓ ≤ C√︄ 2 log(2 nk/δ 1)
+
+|Sx| .
+
+Averaging over x ∈ D k, this implies ⃓⃓⃓⃓⃓ 
+
+1
+
+nk∑︂ x∈D k
+
+KL (x) −ˆ︁ Gk⃓⃓⃓⃓⃓ =⃓⃓⃓⃓⃓ 1
+
+nk∑︂ x∈D k
+
+KL (x) − 1
+
+nk∑︂ x∈D kˆ︂ 
+
+KL (x)⃓⃓⃓⃓⃓ ≤ C√︄ 2 log(2 nk/δ 1)
+
+|Sx| .
+
+Secondly, since | log π0(yt|x)  
+
+> πθ(yt|x)
+
+| ≤ C, we have KL (x) = Ey∼π0(·| x) log π0(y|x)  
+
+> πθ(y|x)
+
+∈ [−C, C ]. Then applying Hoeffding’s inequality to the empirical average over Dk, we can have, for any δ2 ∈ (0 , 1) ,with probability at least 1 − δ2,⃓⃓⃓⃓⃓ 
+
+Gk − 1
+
+nk∑︂ x∈D k
+
+KL (x)⃓⃓⃓⃓⃓ =⃓⃓⃓⃓⃓ Ex∈Dk KL (x) − 1
+
+nk∑︂ x∈D k
+
+KL (x)⃓⃓⃓⃓⃓ ≤ C√︄ 2 log(2 /δ 2)
+
+nk
+
+.
+
+Combining the two bounds and applying a union bound, with probability at least 1 − (δ1 + δ2),
+
+Gk ≤ˆ︁ Gk + C√︄ 2 log(2 nk/δ 1)
+
+|Sx| + C√︄ 2 log(2 /δ 2)
+
+nk
+
+.
+
+Setting δ1 = δ2 = δ/ 2, we obtain: with probability at least 1 − δ,
+
+Gk ≤ˆ︁ Gk + C√︄ 2 log(4 nk/δ )
+
+|Sx| + C√︄ 2 log(4 /δ )
+
+nk
+
+.
+
+From Theorem 1, we have 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2Ex∼Dk KL (π0(·| x), π θ (·| x)) 
+
+Thus, 
+
+|Mk(πθ ) − Mk(π0)|2 ≤ 2B2
+
+⎛⎝ˆ︁ Gk + C√︄ 2 log(4 /δ )
+
+nk
+
++ C√︄ 2 log(4 nk/δ )
+
+|Sx|
+
+⎞⎠
+
+This concludes the proof. 
+
+## B More Experimental Results 
+
+We run all the experiments on a cluster with H200 GPUs. Each run for a 1.5B model costs around 20 hours with 8*H200 GPUs and each run for a 7B model costs around 50 hours with 8*H200 GPUs. 
+
+B.1 Learning Dynamics of TASR 
+
+In this part, we visualize the learning dynamics of our proposed method to help understand how it works. We report the objective function (loss values) on the target task (math reasoning) and KL divergence constraint values in Figure 3 for fine-tuning 1.5B model. We can see that while the loss values on the math task keep decreasing, all constraints are satisfied after 1000 iterations, showing that our algorithm is effective in enhancing the performance of math reasoning task while maintaining prior capabilities. 17 0 1000 2000 3000 4000 5000 6000 
+
+Step 
+
+> 0.4 0.5 0.6 0.7 0.8
+> Loss Value
+
+Math Reasoning 
+
+Training Loss       
+
+> 01000 2000 3000 4000 5000 6000
+
+Step 
+
+> 0.03
+> 0.02
+> 0.01
+> 0.00 0.01 0.02 0.03
+> KL Divergence
+
+Prior Tasks 
+
+Knowledge Commonsense Science Instruction Following Safety Figure 3: Learning dynamics during training on the math reasoning task. 18

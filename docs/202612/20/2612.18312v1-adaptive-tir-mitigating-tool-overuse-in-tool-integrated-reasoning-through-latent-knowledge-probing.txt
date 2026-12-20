@@ -1,0 +1,868 @@
+Title: Adaptive-TIR: Mitigating Tool Overuse in Tool-Integrated Reasoning through Latent Knowledge Probing
+
+URL Source: https://arxiv.org/pdf/2612.18312v1
+
+Published Time: Mon, 14 Dec 2026 02:38:59 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+# Adaptive-TIR: Mitigating Tool Overuse in Tool-Integrated Reasoning through Latent Knowledge Probing 
+
+## Dongyeon Kim 1, ChangSu Choi 2, SunJin Park 3, Hoyun Song 4, ∗, KyungTae Lim 1, ∗
+
+> 1
+
+KAIST, 2DeNA Co., Ltd., 3LG CNS, 4Dankook University {dykim, ktlim}@kaist.ac.kr, changsu.choi@dena.com, sunjin.park@lgcns.com, hoyun.song@dankook.ac.kr 
+
+Abstract 
+
+Tool-integrated reasoning ( TIR ) augments language models with retrieval and computation, but models often use tools even when their parametric knowledge is sufficient, increas-ing cost and sometimes coinciding with correct-to-incorrect answer flips relative to Tool-Free execution. We study selec-tive tool use as a routing problem under uncertainty. From query-level Tool-Free outcomes, we train a lightweight lin-ear probe on the final input-token hidden state of a frozen backbone to estimate model-specific answerability. Although this pre-generation score is informative, its discrimination degrades near the knowledge boundary. We therefore intro-duce Adaptive-TIR , a three-band router that directly dispatches high- and low-score queries to Tool-Free and TIR execution, while reserving a bounded short draft ( ≤ 80 tokens) for un-certain cases. Within this band, Probe-Cascade combines the pre-generation score with draft entropy to resolve ambiguous decisions. Across two 8B backbones, eight QA and mathe-matical reasoning datasets, and retrieval and Python tools, 
+
+Adaptive-TIR matches or exceeds TIR point-estimate accu-racy in 13 of 16 settings while dispatching 19.5–95.4% fewer queries to the TIR policy. It reduces the observed harmful-call rate from 16.6% to 6.6% on average and lowers estimated la-tency by up to 31%. These results show that model-specific knowledge signals can support selective tool use by concen-trating additional computation near the knowledge boundary. 
+
+## 1 Introduction 
+
+Tool-integrated reasoning ( TIR ) enables large language mod-els to use external tools such as search engines and code ex-ecutors to supplement their limited internal knowledge and solve complex problems (Yao et al. 2023; Jin et al. 2025; Choi et al. 2026). However, having access to tools does not mean that tools are always needed . Comparing Tool-Free 
+
+and TIR runs on identical queries, we find that models often rely on tools even when their parametric knowledge is suffi-cient. On QA queries, these over-call rates reach 75.1% for Qwen3-8B and 99.8% for Llama-3.1-8B (Figure 1a). Moreover, tool-using trajectories are sometimes associ-ated with answer flips relative to Tool-Free execution. Up to 33.8% of queries answered correctly Tool-Free are answered incorrectly under TIR (Figure 1a). We refer to such transi-tions as harmful calls (Shi et al. 2023). Effective TIR systems must therefore decide not only how to use tools, but also when tool use is warranted. 
+
+> ∗
+
+Co-corresponding authors. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. NQ HotpotQA TriviaQA PopQA                
+
+> 0% 50% 100%
+> Qwen3-8B
+> 61.6 17.7
+> 75.1 15.6
+> 65.4 9.3
+> 75.1 14.1
+> 0% 50% 100%
+> Llama-3.1-8B
+> 96.1 27.5
+> 99.7 33.8
+> 99.8 14.9
+> 93.7 29.9
+> Queries already correct without the tool
+> over-call (tool used anyway) of which harmful (answer flips) no call 0.0 0.2 0.4 0.6 0.7 0.8 1.0
+> Knowledge score s=̂ P(known)
+> 40 60 80 100
+> Known/Unknown accuracy (%)  TIR band Uncertain band Tool-Free band
+> 91%
+> band avg.
+> 60%
+> band avg.
+> 75%
+> band avg.
+
+(a) (b) (c) −60 −40 −20 0 20 40 60   
+
+> PC1 of Residual ⟂Probe Direction
+> −6 −4 −2 02
+> Knowledge score  s (logit scale)
+> Tool-Free band Uncertain band TIR band 24.9% 38.3% 36.7%
+
+Figure 1: Tool overuse and Adaptive-TIR . (a) Over-call and harmful-call rates on queries answerable without tools. (b) Apre-generation linear probe maps the input hidden state to a knowledge score and three routing bands; percentages are each band’s share of the training questions. (c) Per-band accuracy of the thresholded probe versus the majority base-line. The outer bands support direct routing, whereas only the less separable Uncertain Band invokes the ≤80-token Probe-Cascade. Prior work mitigates tool overuse by optimizing an LLM’s tool-use policy through reinforcement learning or direct pref-erence optimization (Wang et al. 2025; Zeng et al. 2026; Qian et al. 2025). These approaches require additional preference or reward supervision and may require further fine-tuning for each new backbone or tool environment. FLARE and DRA-GIN instead use confidence or attention signals observed during generation to decide whether to incorporate exter-nal information (Jiang et al. 2023; Su et al. 2024). Because these methods make decisions only after decoding begins, they still incur partial-generation cost for queries that ulti-mately do not require tools. This motivates a strategy that arXiv:2612.18312v1 [cs.CL] 11 Dec 2026 routes confident queries before generation and reserves ad-ditional computation for ambiguous cases while keeping the backbone fixed. Recent work suggests that excessive tool use does not nec-essarily arise because the relevant internal signal is absent. Hidden representations contain linearly decodable informa-tion about correctness, factuality, and knowledge states (Ka-davath et al. 2022; Burns et al. 2023; Azaria and Mitchell 2023), while recent studies show that tool necessity and model-specific answerability can also be decoded before generation (Sun et al. 2026; Cheng et al. 2026). Together, these findings suggest that useful answerability signals may be present even when realized tool-use behavior does not reliably reflect them. We therefore view selective tool use as routing under uncertainty: the key question is not simply whether answerability is internally represented, but when that signal is reliable enough for an immediate Tool-Free or 
+
+TIR decision. Building on this line of work, we adopt the pre-generation linear probing setup of Sun et al. (2026) and train the probe on query-level answerability labels derived from Tool-Free 
+
+outcomes (Figure 1b). With the backbone frozen, the probe produces a knowledge score estimating whether the model can answer a query without tools. However, this score is not uniformly reliable. Its predic-tions are more separable in the outer score regions, while dis-crimination degrades around the knowledge boundary (Fig-ure 1c). Thus, static evidence can support many confident de-cisions but benefits from additional evidence in ambiguous cases. Based on this observation, we propose Adaptive-TIR ,which partitions the score space into Tool-Free , Uncertain ,and TIR bands. Queries in the outer bands are routed im-mediately, while only those in the Uncertain Band generate a bounded draft of at most 80 tokens. Probe-Cascade com-bines draft entropy with the static knowledge score to make the final decision. Our main contributions are: 
+
+• Characterizing the Reliability Region of Pre-Generation Routing. Building on existing probing meth-ods, we show that model-specific Tool-Free answerability is linearly accessible but unevenly separable: probe qual-ity degrades near the knowledge boundary, where binary static decisions become substantially less reliable. 
+
+• Selective Uncertainty Resolution with Adaptive-TIR .
+
+We introduce a three-band router that commits confident queries before generation and allocates a bounded draft only to ambiguous cases. Probe-Cascade combines the static score with draft entropy, concentrating dynamic computation where the pre-generation signal is weakest. 
+
+• Evaluation Across Models, Tasks, and Tools. Across two backbones, eight QA and mathematical reasoning datasets, and retrieval and Python tools, Adaptive-TIR 
+
+achieves equal or higher point-estimate accuracy than 
+
+TIR in 13 of 16 settings while routing 19.5–95.4% fewer queries to TIR . It reduces observed harmful answer flips from 16.6% to 6.6% on average and executed tool calls by 10.2–95.9%. 
+
+## 2 Related Work 
+
+Tool Overuse and Training-Time Fixes. Tool integration in LLMs has evolved from explicit API insertion (Schick et al. 2023) and prompted Reason–Act loops (Yao et al. 2023; Paranjape et al. 2023) to RL-trained reasoning models that execute tools mid-generation (Jin et al. 2025; Feng et al. 2025; Xue et al. 2025). However, the training that teaches tool use also entrenches reflexive invocation: models over-invoke tools across families (Zeng et al. 2026), fail to decline un-necessary calls (Ross, Mahabaleshwarkar, and Suhara 2025), and produce tool hallucinations (Xu et al. 2024), all symp-toms attributed to a knowledge epistemic illusion (Zeng et al. 2026). Existing mitigations retrain policy models via call penalties (Wang et al. 2025; Ma et al. 2026), trajectory prefer-ence optimization (Zeng et al. 2026), or boundary alignment (Qian et al. 2025; Xu et al. 2025). However, these training-time approaches lock in the accuracy–cost trade-off, require retraining for new model-tool pairs, and risk encouraging hallucinations when fine-tuning near knowledge boundaries (Gekhman et al. 2024). Without retraining the policy, we use paired Tool-Free and TIR rollouts to quantify over-call and harmful-call rates, showing that unnecessary calls can induce knowledge conflict (Longpre et al. 2021; Shi et al. 2023), degrade accuracy, and increase computational cost. 
+
+Selective Invocation via Internal Signals. Internal repre-sentations linearly encode model answerability, truthfulness, and hallucination risk (Kadavath et al. 2022; Burns et al. 2023; Azaria and Mitchell 2023; Orgad et al. 2025; Kossen et al. 2024), often outperforming verbalized self-confidence (Kadavath et al. 2022; Tian et al. 2023). Selective invocation methods exploit external complexity signals (Jeong et al. 2024; Zhang et al. 2025), retrieval triggers (Asai et al. 2024), or intrinsic signals such as generation-time confidence and attention (Jiang et al. 2023; Su et al. 2024), rationale or rep-resentation probing (Baek et al. 2025; Li et al. 2025), and model-adaptive tool-necessity probing (Cheng et al. 2026). Closest to our setting, Sun et al. (2026) show that tool ne-cessity is decodable before generation and use the resulting binary prediction to prefill a steering sentence. Cheng et al. (2026) further show that model-specific tool necessity can be internally represented even when realized tool-use behavior does not follow that signal. These studies establish that useful tool-necessity informa-tion can exist before generation. Our focus is complemen-tary: we ask when a static pre-generation score is reliable enough for direct routing and when it should defer to addi-tional evidence. Adaptive-TIR therefore treats pre-generation probing as the first stage of a selective router rather than the final binary decision. Confident queries are dispatched im-mediately, while only the low-separability boundary region invokes a bounded draft-conditioned second stage. 
+
+## 3 Method 
+
+Adaptive-TIR determines whether a query q should be an-swered via tool-integrated reasoning ( TIR ) or using the model’s parametric knowledge alone ( Tool-Free ). To min-imize overhead, the routing decision should be substantially Second-Stage Process for Uncertain Queries 
+
+> Logistic Regression Classifier
+> Tool-Free Band Uncertain Band TIR Band User Query
+
+# ? Frozen LLM 
+
+# ❄
+
+⋮
+
+> Hidden state
+> 𝒉 𝒍 (𝒒)
+
+🔎 
+
+> Pre-generation Knowledge Probe
+> 𝑺
+> Knowledge Score
+> Short Draft
+
+# 📄 ≤80 tokens  
+
+> Three-Band Routing
+> 𝑺
+> Draft Entropy
+> +
+> Knowledge Score
+> Tool-Free Answering
+> Tool-Integrated Reasoning
+> LLM Tools
+
+Figure 2: Overview of Adaptive-TIR . A pre-generation probe first estimates whether the model can answer a query using parametric knowledge alone. Confident queries are routed immediately, whereas uncertain queries invoke the Probe-Cascade classifier, which uses a short draft and draft-level behavioral signals to resolve ambiguity. cheaper than executing an external tool. Adaptive-TIR es-timates Tool-Free answerability from the model’s hidden states, routes confident queries before generation, and gener-ates a short draft only for ambiguous cases (Figure 2). 
+
+3.1 Knowledge Probe 
+
+Given a query q, a single forward pass with a minimal chat template extracts the hidden state hℓ(q) ∈ Rd at the final input token of layer ℓ. A linear probe maps this representation to a knowledge score: 
+
+s(q) = σ(︁ w⊤hℓ(q) + b)︁ .
+
+To construct probe supervision, we perform K Tool-Free 
+
+rollouts for each query and compute its empirical pass rate. A query is labeled as known when its pass rate exceeds 
+
+0.5, following the binary known/unknown formulation of Kadavath et al. (2022). This 0.5 threshold is used only to construct the probe’s training labels and is distinct from the inference-time routing thresholds introduced below. The base language model remains frozen, and layer ℓ is selected using a validation set. Although the probe is trained on binary targets, its score remains associated with the con-tinuous empirical pass rate. As analyzed in Section 5.1 and Appendix C, which also details the label-budget stability, in-distribution calibration, and further training setups, we treat s(q) as an operational knowledge score rather than as a universally calibrated probability of success. 
+
+3.2 Three-Band Routing 
+
+We partition the knowledge score s(q) into three routing bands: 
+
+route( q) = 
+
+⎧⎨⎩
+
+TIR Band , s(q) < τ low ,
+
+Uncertain Band , τlow ≤ s(q) ≤ τhigh ,
+
+Tool-Free Band , s(q) > τ high .
+
+We set (τlow , τ high ) = (0 .2, 0.7) to isolate the least sep-arable score region; selection details are provided in Ap-pendix D. Queries in the Tool-Free and TIR Bands are dis-patched immediately, whereas queries in the Uncertain Band are deferred to a second-stage classifier. As a controlled single-stage baseline, we instantiate the same pre-generation knowledge signal as a direct binary router, which we call Probe-only :
+
+route probe (q) = {︃ Tool-Free , s(q) > τ, 
+
+TIR , otherwise , τ = 0 .5.
+
+Probe-only is a routing adaptation of pre-generation probing (Sun et al. 2026), rather than a reproduction of Probe&Prefill. Whereas Probe&Prefill modifies the subsequent generation prefix, Probe-only directly dispatches queries to the same 
+
+Tool-Free and TIR execution policies used by Adaptive-TIR .This isolates the routing decision from effects introduced by prefix steering or downstream compliance. The threshold 
+
+τ = 0 .5 is an inference-time operating point and is distinct from the pass-rate threshold used to construct the probe’s training labels. Section 5.4 further compares Probe-only and 
+
+Adaptive-TIR at closely matched routing rates. 
+
+Adaptive-TIR instead uses the two outer bands for imme-diate routing and applies Probe-Cascade only within the Uncertain Band. 
+
+3.3 Resolving Uncertain Queries 
+
+For each query in the Uncertain Band, we generate a short answer draft of at most 80 tokens and extract two comple-mentary groups of signals: (1) the first-stage knowledge score 
+
+s(q), carried over unchanged; and (2) token-level entropy statistics that summarize uncertainty during draft genera-tion, namely the mean ¯H, maximum Hmax , and standard deviation Hstd .These features form 
+
+xq =[︁ s(q), ¯H, H max , H std ]︁ ∈ R4.
+
+After feature standardization, a logistic regression classi-fier estimates Tool-Free success: 
+
+pcasc (q) = σ(︁ u⊤xq + c)︁ .
+
+The second-stage routing decision is: 
+
+Probe -Cascade( q) = {︃ Tool-Free , pcasc (q) > 0.5,
+
+TIR , otherwise .
+
+The knowledge score provides a static, pre-generation esti-mate of parametric answerability, while the entropy statistics provide behavioral evidence observed during the short draft. Because the first-stage score is reused rather than recom-puted, the additional cost of the second stage consists only Qwen3-8B Llama-3.1-8B Task Dataset Policy Over% ↓ Harm% ↓ r%↓ c ↓ Acc% ↑ TF Over% ↓ Harm% ↓ r%↓ c ↓ Acc% ↑ TF                                                                                                                                                                                                                                                 
+
+> QA NQ TIR 61.6 17.7 100.0 1.15 43.0 32.4 96.1 27.5 100.0 1.50 45.1 40.3 Probe-only 35.0 10.8 77.1 0.99 43.6 34.4 11.9 56.7 0.92 45.3
+> Adaptive-TIR 27.4 8.8 68.6 0.93 44.1 28.8 10.6 52.1 0.85 45.4
+> HotpotQA TIR 75.1 15.6 100.0 2.24 43.2
+> 29.3 99.7 33.8 100.0 2.63 37.0 31.5 Probe-only 34.0 9.6 76.1 1.78 42.9 35.7 15.9 65.1 1.77 38.1
+> Adaptive-TIR 27.9 8.2 70.0 1.67 42.7 31.3 14.6 62.1 1.71 38.2
+> TriviaQA TIR 65.4 9.3 100.0 1.12 74.7 65.7 99.8 14.9 100.0 1.84 75.1 73.8 Probe-only 25.2 4.5 52.6 0.72 75.6 21.4 6.1 31.5 0.71 75.7
+> Adaptive-TIR 18.1 3.4 42.9 0.62 75.3 15.7 4.8 25.7 0.60 76.0
+> PopQA TIR 75.1 14.1 100.0 2.05 37.8
+> 24.0 93.7 29.9 100.0 1.49 33.2 30.8 Probe-only 44.8 10.6 85.5 1.91 37.4 31.8 15.9 66.6 1.06 33.8
+> Adaptive-TIR 35.3 8.8 80.5 1.84 37.5 28.6 15.0 64.1 1.02 34.0
+> Math GSM8K TIR 54.8 1.7 100.0 0.96 93.3 94.8 73.8 7.6 100.0 1.52 74.7 75.5 Probe-only 3.9 0.4 7.1 0.10 94.6 8.0 1.5 15.4 0.28 76.3
+> Adaptive-TIR 2.4 0.2 4.6 0.04 94.8 6.3 1.2 13.8 0.22 76.5
+> MATH-500 TIR 37.1 0.9 100.0 0.65 85.8 88.2 88.7 29.1 100.0 2.06 43.8 40.6 Probe-only 4.6 0.1 13.6 0.08 87.4 15.3 6.8 38.8 0.85 43.8
+> Adaptive-TIR 4.5 0.0 13.0 0.07 87.5 13.3 6.4 38.2 0.80 44.2
+> Minerva Math TIR 47.9 2.1 100.0 0.75 37.0 35.5 85.5 45.5 100.0 1.68 22.8
+> 18.5 Probe-only 22.3 1.3 45.2 0.37 37.4 40.5 21.2 44.9 0.78 20.9
+> Adaptive-TIR 20.8 1.0 42.2 0.28 37.8 38.2 20.0 44.9 0.73 21.2 GSM-Plus TIR 62.4 2.7 100.0 0.98 77.2 78.4 80.7 13.9 100.0 1.59 56.1 55.4 Probe-only 5.0 0.3 8.4 0.12 78.4 13.9 3.7 22.0 0.37 57.2
+> Adaptive-TIR 2.7 0.0 5.8 0.04 78.5 11.7 3.2 20.2 0.32 57.4
+
+Table 1: Main results under native function calling with thinking enabled (2048-token budget). Over/Harm rates as defined in Section 4.1; r: fraction of queries routed to TIR ; c: executed tool calls per query; TF : accuracy of the Tool-Free baseline, shown once per block as a reference for all three policies; arrows ( ↑ / ↓) denote desirable directions. Bold marks the best value per column within each block; the TF column is a reference and is not bolded. Per-cell changes relative to TIR are reported in Appendix F. Adaptive-TIR attains equal or higher point-estimate accuracy than TIR in 13 of 16 settings while routing 19 .5–95 .4% 
+
+fewer queries. Accuracy is significantly higher in 9 settings and lower in 1 (Appendix B). of generating the bounded draft and applying the lightweight classifier. Appendix E compares alternative classifier fami-lies and feature configurations. Restricting Probe-Cascade to the Uncertain Band concentrates the additional computation on queries for which the pre-generation signal alone is least reliable. 
+
+## 4 Experiments 
+
+4.1 Experimental Setup 
+
+Models, Datasets, and Tools. We evaluate two backbone families, Qwen3-8B 1 and Llama-3.1-8B-Instruct 2. All rout-ing policies operate on the same frozen base model, differing solely in when the external tool is invoked. For open-domain QA, we evaluate on NQ (Kwiatkowski et al. 2019), Hot-potQA (Yang et al. 2018), TriviaQA (Joshi et al. 2017), and PopQA (Mallen et al. 2023) using a dense Wikipedia re-triever. For mathematical reasoning, we evaluate on GSM8K (Cobbe et al. 2021), MATH-500 (Hendrycks et al. 2021; 
+
+> 1https://huggingface.co/Qwen/Qwen3-8B
+> 2https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct
+
+Lightman et al. 2024), Minerva Math (Lewkowycz et al. 2022), and GSM-Plus (Li et al. 2024) using a Python code ex-ecution environment. Knowledge Probes and Probe-Cascade are trained strictly on training splits (NQ and HotpotQA for QA; GSM8K and MATH (Hendrycks et al. 2021) for math); TriviaQA, PopQA, and all remaining math evaluation sets are held out zero-shot. 
+
+Protocol and Evaluated Policies. Our primary protocol uses native function calling with thinking enabled (2048-token budget). QA is evaluated via strict Exact Match (EM), and math via answer equivalence. Additional experimental setups and extended evaluation metrics are deferred to Ap-pendix B. Within the main evaluation, we compare four pri-mary policies: (1) Tool-Free (never invoke), (2) TIR (always tool available), (3) Probe-only (single-stage pre-generation probing with a binary decision threshold τ = 0 .5), and (4) 
+
+Adaptive-TIR (our proposed two-stage policy with the Probe-Cascade classifier). 
+
+Metrics. To quantify unnecessary tool use on queries that are answerable without tools, we report the Over-call rate ,the fraction of such queries on which the evaluated pol-icy nevertheless executes a tool. We additionally report the 
+
+Harm rate , the fraction associated with an observed correct-to-incorrect answer flip relative to Tool-Free execution. Harm is an operational paired-outcome metric and should not be interpreted as a causal estimate of the effect of tool use. We further report the Routing Rate (r), the fraction of queries dispatched to the TIR policy, Executed Calls per query (c), and final-answer accuracy. 
+
+4.2 Main Results 
+
+Unconditional TIR Dispatch Is Often Inefficient. Table 1 presents results across eight datasets and two backbones. 
+
+Adaptive-TIR reduces over-calls by 53–96% and TIR routing rates r by 19.5–74.3% on QA and 55.1–95.4% on math. Despite these reductions, it attains equal or higher point-estimate accuracy than TIR in 13 of 16 settings, with only small decreases in the remaining three. Thus, a substantial fraction of TIR execution can be avoided while retaining most or all of its accuracy benefit. 
+
+Tool-Using Trajectories Are Associated with Answer Flips. Tool-Free execution can outperform TIR when para-metric knowledge is already sufficient. On Qwen3-8B, Tool-Free achieves 94 .8% versus 93 .3% on GSM8K and 88 .2% 
+
+versus 85 .8% on MATH-500. Adaptive-TIR largely preserves these outcomes, routing at most 13 .0% of queries to TIR 
+
+while matching Tool-Free accuracy on GSM8K and remain-ing within 0.7 pp on MATH-500. Across all benchmarks, the observed Harm rate decreases from 16 .6% under TIR to 
+
+6.6% under Adaptive-TIR , substantially reducing correct-to-incorrect answer flips associated with tool-using trajectories. 
+
+Routing Adapts to Each Model’s Knowledge Bound-ary. Holding the dataset fixed while changing the back-bone shows that Adaptive-TIR responds to model-specific parametric capability rather than fixed query difficulty. On TriviaQA, Llama-3.1-8B, with higher Tool-Free accuracy (73 .8% ), routes 25 .7% of queries to TIR , whereas Qwen3-8B, with lower Tool-Free accuracy ( 65 .7% ), routes 42 .9% .Conversely, on Minerva Math, where Llama gains 4.3 pp from TIR with Python execution, Adaptive-TIR maintains a higher routing rate ( r = 44 .9% ). These results are consistent with routing adapting to the active backbone’s knowledge boundary rather than a fixed dataset-level preference. 
+
+Uncertainty Resolution Reduces Over-Routing ( Adaptive-TIR vs. Probe-only ). Probe-only makes a binary decision at τ = 0 .5, including in the intermediate region where the pre-generation signal is less separable ( 0.2 ≤ s ≤ 0.7; Fig-ure 1c). Adaptive-TIR instead defers this Uncertain Band to Probe-Cascade, which combines the static score with draft-level evidence. Adaptive-TIR routes fewer queries to TIR than 
+
+Probe-only in 15 of 16 settings, reducing r by an additional 
+
+2.5–9.7 pp on QA (e.g., 52 .6% to 42 .9% on TriviaQA), while accuracy changes by only −0.3 to +0 .5 pp. This suggests that draft-conditioned evidence resolves some borderline cases that a single static threshold would otherwise route to TIR .1 2 4 8 16 32 128  
+
+> Rollouts per question k
+> 0.75 0.80 0.85
+> Held-out AUROC
+> hard@ k
+> soft@128
+
+Figure 3: Probe quality versus label budget for Qwen3-8B QA. Hard@ k binarizes the pass rate from k rollouts, whereas soft@ 128 (star) retains the fractional rate using the same rollouts as hard@ 128 . Hard-label ranking quality saturates early, while soft supervision provides modest ranking and calibration gains. 
+
+## 5 Analysis of Knowledge-Aware Routing 
+
+5.1 Sparse Hard Labels Recover Stable Knowledge Scores 
+
+The knowledge probe is supervised by Tool-Free outcomes, so its labeling cost depends on the number of rollouts per question. We evaluate this cost using a question-disjoint au-dit on pooled NQ and HotpotQA training questions (Ap-pendix C). Hard@ k binarizes the pass rate estimated from 
+
+k rollouts, whereas soft@128 retains the fractional target. Hard-label supervision saturates quickly. Increasing k from 1 to 128 changes held-out AUROC only from 0.7982 to 0.8068 
+
+and Spearman ρ from 0.5213 to 0.5317 , without improving ECE or NLL. Soft@ 128 performs better, reaching an AU-ROC of 0.8173 and Spearman ρ of 0.5547 , while improving Brier score to 0.1258 , NLL to 0.5270 , and calibration slope to 0.7331 relative to hard@ 128 . Thus, repeated rollouts are most useful when their fractional information is retained. These results clarify the semantics of the knowledge score. Hard@1 retains most of the discriminative and ranking per-formance of soft@128 with only one rollout per question, but does not match its calibration. We therefore interpret s(q) as a graded, model-specific score for ranking and routing rather than a calibrated probability of knowing. Its AUROC is 0.821 
+
+on the full NQ evaluation set but drops to 0.644 within the Uncertain Band, showing that the score is informative but in-sufficient for standalone routing near the decision boundary. 
+
+5.2 Classification in the Uncertain Band 
+
+We compare three classifiers of Tool-Free answerability within the Uncertain Band, s ∈ [0 .2, 0.7] : verbal P (Yes) ,the thresholded knowledge score ( Probe-only ), and the short-draft Probe-Cascade. All use a 0.5 decision threshold. Table 2 shows that Probe-Cascade achieves the highest F1 in all four model–task settings and the highest accuracy in three. Relative to Probe-only , its F1 gains range from 3.87 
+
+to 27 .40 pp, with the largest improvements on math. The only accuracy exception is Llama-3.1-8B QA ( −0.62 pp), where F1 still improves by 3.87 pp. Verbal P (Yes) and 
+
+Probe-only trade places across settings, showing that neither Verbal Probe-only Probe-Cascade Model Task Acc. F1 Acc. F1 Acc. F1 
+
+Qwen3 QA 48.7 59.6 63.1 51.5 64.5 61.5 
+
+Math 58.1 66.1 45.8 48.7 65.9 76.1 
+
+Llama3 QA 41.1 50.2 66.0 50.9 65.4 54.7 
+
+Math 55.8 66.2 55.4 50.9 67.8 70.6 
+
+Table 2: Classification accuracy and F1 (%) within the Un-certain Band. QA and Math pool the four datasets in each task family. Verbal denotes P (Yes) ; Qwen3 and Llama3 denote Qwen3-8B and Llama-3.1-8B. F1 treats knows as positive; bold marks row-wise best values. NQ test HotpotQA dev     
+
+> 0.0 0.2 0.4 0.6 0.8
+> |corr( s, mean entropy)|
+> 0.44 0.17 0.56 0.36
+> full score range inside Uncertain Band
+> 0.5 0.6 0.7
+> Uncertain-Band AUROC
+> mean entropy max entropy std entropy seq. logprob answer margin tokens to answer knowledge score ss+ entropy
+> NQ test HotpotQA dev
+
+Figure 4: Draft signals within the Uncertain Band. Top: ab-solute correlation between the knowledge score and mean token entropy on full versus Uncertain-Band queries. Bot-tom: AUROC of draft features and their combinations with the knowledge score. signal is uniformly reliable inside the band, whereas short-draft evidence yields more consistent recognition of answer-able queries. Because Adaptive-TIR changes only Uncertain-Band decisions, full-task differences are smaller: −0.33 to 
+
++1 .16 pp in accuracy and +0 .81 to +4 .22 pp in F1. 
+
+5.3 Why Draft Entropy Helps 
+
+Within the Uncertain Band, the knowledge score alone is only moderately discriminative, with AUROC 0.644 on NQ and 
+
+0.678 on HotpotQA. Draft-derived uncertainty provides ad-ditional predictive information in this region. Entropy statis-tics and sequence log-probability are the strongest individual draft features (AUROC 0.615 –0.629 ), and adding entropy to the knowledge score raises AUROC from 0.644 to 0.671 
+
+on NQ and from 0.678 to 0.686 on HotpotQA. This incre-mental gain is the direct evidence that the short draft con-tains information not captured by the pre-generation score alone. Mean entropy alone performs within 0.002 AUROC 
+
+Qwen3-8B Llama-3.1-8B Dataset τ ⋆ |∆r| ∆A τ ⋆ |∆r| ∆A
+
+> QA
+
+NQ 0.40 0.1 +0 .9 0.45 1.2 +0 .7
+
+HotpotQA 0.40 0.3 +0 .1 0.45 1.0 +0 .4
+
+TriviaQA 0.40 1.0 +0 .5 0.40 1.2 +0 .6
+
+PopQA 0.45 1.1 +0 .3 0.45 1.5 +0 .2
+
+> Math
+
+GSM8K 0.25 0.3 +0 .1 0.30 0.2 +0 .7
+
+MATH-500 0.40 0.2 −0.1 0.50 0.6 +0 .4
+
+Minerva Math 0.45 1.1 +0 .5 0.55 0.7 +0 .2
+
+GSM-Plus 0.25 0.0 0.0 0.40 0.4 +0 .5
+
+Mean – 0.51 +0 .29 – 0.85 +0 .46 
+
+Table 3: Probe-only threshold sweep matched to Adaptive-TIR routing rates across QA and math. τ ⋆ denotes the se-lected cutoff, |∆r| the residual routing-rate gap (pp), and 
+
+∆A = AATIR − Amatch the accuracy gap (pp). Full results are reported in Appendix D. of the three-statistic entropy head, indicating that the im-provement does not depend on a high-dimensional feature set. For completeness, Figure 4 also shows that the absolute correlation between mean entropy and the knowledge score decreases from 0.44 to 0.17 on NQ and from 0.56 to 0.36 on HotpotQA after restricting attention to the Uncertain Band. Because restricting the score range can itself attenuate corre-lation, we treat this observation as descriptive rather than as primary evidence of complementarity. The consistent AU-ROC improvement from combining the two signals instead motivates using draft-conditioned evidence specifically near the knowledge boundary. 
+
+5.4 Routing-Matched Threshold Tuning Does Not Explain the Point-Estimate Gain 
+
+Could Adaptive-TIR ’s gain come from Probe-only ’s default cutoff? We sweep τ in 0.05 increments and select, for each setting, the point whose routing rate is closest to Adaptive-TIR . Table 3 reports the selected cutoff and the resulting accuracy gap. At closely matched routing rates (mean gap 
+
+0.68 pp), Adaptive-TIR is more accurate in 14 of 16 settings, ties once, and trails once by only 0.1 pp, for a mean gain of 0.38 pp. The selected cutoff varies from 0.25 to 0.55 
+
+across settings, yet changes accuracy from the fixed τ =0 .5
+
+baseline by only 0.27 pp on average. Thus dataset-specific threshold tuning mostly shifts Probe-only along the same trade-off; it does not recover the gain from Adaptive-TIR ’s draft-conditioned second stage. 
+
+## 6 Efficiency and Practical Impact 
+
+6.1 Adaptive-TIR Reduces Post-Verification Tool Overuse 
+
+A direct form of tool overuse is invoking a tool after the model has already exposed sufficient evidence for an answer. We quantify this behavior as post-verification calls : for QA, a search issued after the answer has already appeared in the reasoning; for Math, a code execution issued after its result value has already appeared. Table 4 compares their share Post-verification rate (%) Calls Model / task TIR Probe Adapt. ∆ (pp) cut (%) Qwen3 / QA 40.4 31.5 29.3 −11 .1 44.2 Llama3 / QA 20.8 15.9 15.4 −5.4 56.6 Qwen3 / Math 60.0 59.1 59.0 −1.0 92.7 Llama3 / Math 22.7 26.1 25.8 +3 .1 73.1 
+
+Table 4: Post-verification calls under TIR , Probe-only , and 
+
+Adaptive-TIR . Rates are percentages of all tool calls; ∆ is the 
+
+Adaptive-TIR –TIR rate difference (pp), and Calls cut is the relative reduction in raw count versus TIR . Qwen3/Llama3 denote Qwen3-8B/Llama-3.1-8B. NQ TriviaQA 010 20 30 Wall clock (s / query)      
+
+> −8% −27%
+> Local retriever
+> NQ TriviaQA
+> −11% −31%
+> Search API (6.75 s / call)
+> Tool-Free TIR Probe-only Adaptive-TIR
+
+Figure 5: Per-query wall-clock latency on Qwen3-8B. Left: end-to-end local retrieval, including probe and short-draft overhead. Right: search-API estimates using the measured mean latency of 6.75 s per realized call. Percentages show reductions relative to TIR .among all tool calls under TIR , Probe-only , and Adaptive-TIR . Adaptive-TIR reduces the number of post-verification calls by 44 .2–92 .7% in all four settings, but the source of the reduction differs by task. On QA, their share also falls by 5.4–
+
+11 .1 percentage points, showing that the remaining searches are less dominated by attempts to verify an answer that is already present. On Math, in contrast, the share changes by only −1.0 and +3 .1 points even as the raw count falls by 
+
+92 .7% and 73 .1% . Thus, the Math saving primarily comes from sharply reducing the overall number of code execu-tions, rather than from changing the conditional composition of the executions that remain. Together, these results show that Adaptive-TIR suppresses a concrete form of tool overuse already present in TIR : repeated retrieval or code execution after sufficient evidence for the answer is available. 
+
+6.2 Latency 
+
+We evaluate whether fewer tool calls reduce per-query la-tency on NQ and TriviaQA under local dense-retriever and hosted search-API regimes (Figure 5). Savings increase with both Tool-Free coverage and tool-call cost. With local retrieval, Adaptive-TIR reduces latency by 27% on TriviaQA and 8% on NQ; with the search API, the reductions grow to 31% and 11%, respectively. It remains faster than Probe-only despite its short-draft overhead, show-ing that selective invocation becomes more valuable as tools become more expensive.                                         
+
+> Acc % ↑/c↓
+> Policy NQ HotpotQA TriviaQA PopQA
+> Qwen3  FLARE 36.0/1.53 35.6/2.33 69.3/1.91 25.8/1.59 DRAGIN 37.4/1.74 32.8/1.75 68.6/1.90 25.2/1.88
+> Probe 43.6/0.99 42.9 /1.78 75.6 /0.72 37.4/1.91
+> Adaptive 44.1 /0.93 42.7/ 1.67 75.3/ 0.62 37.5 /1.84
+> Llama3  FLARE 41.8/1.33 36.1/2.39 68.4/1.59 31.7/1.39 DRAGIN 44.1/1.85 35.1/1.89 74.4/2.13 33.3/2.37
+> Probe 45.3/0.92 38.1/1.77 75.7/0.71 33.8/1.06
+> Adaptive 45.4 /0.85 38.2 /1.71 76.0 /0.60 34.0 /1.02
+
+Table 5: Comparison with training-free selective-invocation baselines on QA benchmarks for Qwen3-8B (Qwen3) and Llama-3.1-8B (Llama3). Each cell reports accuracy (%) and executed tool calls per query ( c). Probe and Adaptive denote 
+
+Probe-only and Adaptive-TIR , respectively. Tool-Free and 
+
+TIR reference values are given in Table 1. Operating points are selected independently for each baseline and are therefore not exactly call-matched. Bold indicates the better of Probe-only and Adaptive-TIR .
+
+6.3 Comparison with Existing Baselines 
+
+To evaluate the advantage of pre-generation probing, we com-pare Adaptive-TIR against two representative training-free selective strategies on QA benchmarks: FLARE confidence triggering (Jiang et al. 2023) and DRAGIN attention trigger-ing (Su et al. 2024). Table 5 reports Accuracy and realized executed calls per query c; matched-budget comparisons are provided in Appendix G. 
+
+Pre-Generation Probing vs. Generation-Time Triggers. 
+
+Across all 8 model–dataset settings, Adaptive-TIR is 0.7–
+
+12 .3 points more accurate than the FLARE and DRAGIN baselines at their selected operating points. At the closest attainable tool-call budgets, Adaptive-TIR retains higher ac-curacy, showing that its gains are not explained by unequal tool usage. Generation-time triggers react to token-level un-certainty only after decoding begins, whereas Adaptive-TIR 
+
+dispatches outer-band queries before generation and confines its short-draft fallback to uncertain cases, avoiding unneces-sary prefix computation on confident queries. 
+
+## 7 Conclusion 
+
+We studied tool overuse in tool-integrated reasoning as an efficiency problem that is also associated with correctness failures. Adaptive-TIR addresses this problem with a pre-generation knowledge probe and a three-band router that reserves a short draft ( ≤ 80 tokens) for uncertain queries. Across two 8B backbones, eight QA and math datasets, and retrieval and Python tools, Adaptive-TIR matches or exceeds 
+
+TIR point-estimate accuracy in 13 of 16 settings while dis-patching 19 .5–95 .4% fewer queries to the TIR policy. It re-duces the observed harmful-call rate from 16 .6% to 6.6% 
+
+and estimated latency by up to 31% . These results show that model-specific knowledge signals can support selective tool use by concentrating additional computation near the knowl-edge boundary. Acknowledgments 
+
+This work was supported by the Institute of Informa-tion & Communications Technology Planning & Evalua-tion (IITP) through a grant funded by the Korean gov-ernment (MSIT) (No. RS-2026-25525363, AEGIS: Agentic Experts for Generative-AI Inspection Solution) and by the Korea Atomic Energy Research Institute (KAERI) (Grant No. KAERI-526140-26). We thank LG CNS for supporting dataset construction through a 2026 research collaboration. GPU resources were provided through the Advanced GPU Utilization Support Program. 
+
+## References 
+
+Asai, A.; Wu, Z.; Wang, Y.; Sil, A.; and Hajishirzi, H. 2024. Self-RAG: Learning to retrieve, generate, and cri-tique through self-reflection. In International Conference on Learning Representations , volume 2024, 9112–9141. Azaria, A.; and Mitchell, T. 2023. The internal state of an LLM knows when it’s lying. In Findings of the Association for Computational Linguistics: EMNLP .Baek, I.; Chang, H.; Kim, B.; Lee, J.; and Lee, H. 2025. Probing-RAG: Self-probing to guide language models in se-lective document retrieval. In Findings of the Association for Computational Linguistics: NAACL 2025 , 3287–3304. Burns, C.; Ye, H.; Klein, D.; and Steinhardt, J. 2023. Dis-covering latent knowledge in language models without su-pervision. In International Conference on Learning Repre-sentations .Cheng, Y.; Fan, C.; JafariRaviz, M.; Rezaei, K.; and Feizi, S. 2026. Model-Adaptive Tool Necessity Reveals the Knowing-Doing Gap in LLM Tool Use. arXiv preprint arXiv:2605.14038 .Choi, C.; Song, H.; Kim, D.; Cho, M.; Jung, W.; Park, S.; Bae, N.; Yu, S.; and Lim, K. 2026. MENTOR: Reinforcement Learning via Flexible Teacher-Optimized Rewards for Tool-Use Distillation. In Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing , 29289– 29319. Budapest, Hungary: Association for Computational Linguistics. Cobbe, K.; Kosaraju, V.; Bavarian, M.; Chen, M.; Jun, H.; Kaiser, L.; Plappert, M.; Tworek, J.; Hilton, J.; Nakano, R.; et al. 2021. Training verifiers to solve math word problems. 
+
+arXiv preprint arXiv:2110.14168 .Feng, J.; Huang, S.; Qu, X.; Zhang, G.; Qin, Y.; Zhong, B.; Jiang, C.; Chi, J.; and Zhong, W. 2025. ReTool: Reinforce-ment learning for strategic tool use in LLMs. arXiv preprint arXiv:2504.11536 .Gekhman, Z.; Yona, G.; Aharoni, R.; Eyal, M.; Feder, A.; Reichart, R.; and Herzig, J. 2024. Does Fine-Tuning LLMs on New Knowledge Encourage Hallucinations? In Conference on Empirical Methods in Natural Language Processing .Hendrycks, D.; Burns, C.; Kadavath, S.; Arora, A.; Basart, S.; Tang, E.; Song, D.; and Steinhardt, J. 2021. Measuring Mathematical Problem Solving With the MATH Dataset. In Vanschoren, J.; and Yeung, S., eds., Proceedings of the Neural Information Processing Systems Track on Datasets and Benchmarks , volume 1. Jeong, S.; Baek, J.; Cho, S.; Hwang, S. J.; and Park, J. C. 2024. Adaptive-RAG: Learning to adapt retrieval-augmented large language models through question complexity. In Pro-ceedings of NAACL-HLT .Jiang, Z.; Xu, F. F.; Gao, L.; Sun, Z.; Liu, Q.; Dwivedi-Yu, J.; Yang, Y.; Callan, J.; and Neubig, G. 2023. Active retrieval augmented generation. In Conference on Empirical Methods in Natural Language Processing .Jin, B.; Zeng, H.; Yue, Z.; Yoon, J.; Arik, S. O.; Wang, D.; Zamani, H.; and Han, J. 2025. Search-R1: Training LLMs to reason and leverage search engines with reinforcement learning. arXiv preprint arXiv:2503.09516 .Joshi, M.; Choi, E.; Weld, D. S.; and Zettlemoyer, L. 2017. TriviaQA: A large scale distantly supervised chal-lenge dataset for reading comprehension. In Proceedings of the 55th Annual Meeting of the Association for Computa-tional Linguistics (Volume 1: Long Papers) , 1601–1611. Kadavath, S.; Conerly, T.; Askell, A.; Henighan, T.; Drain, D.; Perez, E.; Schiefer, N.; Hatfield-Dodds, Z.; DasSarma, N.; Tran-Johnson, E.; et al. 2022. Language models (mostly) know what they know. arXiv preprint arXiv:2207.05221 .Kossen, J.; Han, J.; Razzak, M.; Schut, L.; Malik, S.; and Gal, Y. 2024. Semantic entropy probes: Robust and cheap halluci-nation detection in LLMs. arXiv preprint arXiv:2406.15927 .Kwiatkowski, T.; Palomaki, J.; Redfield, O.; Collins, M.; Parikh, A.; Alberti, C.; Epstein, D.; Polosukhin, I.; Devlin, J.; Lee, K.; et al. 2019. Natural questions: a benchmark for question answering research. Transactions of the Association for Computational Linguistics , 7: 453–466. Lewkowycz, A.; Andreassen, A.; Dohan, D.; Dyer, E.; Michalewski, H.; Ramasesh, V.; Slone, A.; Anil, C.; Schlag, I.; Gutman-Solo, T.; et al. 2022. Solving quantitative rea-soning problems with language models. Advances in Neural Information Processing Systems , 35: 3843–3857. Li, Q.; Cui, L.; Zhao, X.; Kong, L.; and Bi, W. 2024. GSM-Plus: A comprehensive benchmark for evaluating the robust-ness of LLMs as mathematical problem solvers. In Pro-ceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , 2961– 2984. Li, W.; Li, D.; Dong, K.; Zhang, C.; Zhang, H.; Liu, W.; Wang, Y.; Tang, R.; and Liu, Y. 2025. Adaptive Tool Use in Large Language Models with Meta-Cognition Trigger. In Che, W.; Nabende, J.; Shutova, E.; and Pilehvar, M. T., eds., Proceedings of the 63rd Annual Meeting of the Associa-tion for Computational Linguistics (Volume 1: Long Papers) ,13346–13370. Vienna, Austria: Association for Computa-tional Linguistics. ISBN 979-8-89176-251-0. Lightman, H.; Kosaraju, V.; Burda, Y.; Edwards, H.; Baker, B.; Lee, T.; Leike, J.; Schulman, J.; Sutskever, I.; and Cobbe, K. 2024. Let’s verify step by step. In International Con-ference on Learning Representations , volume 2024, 39578– 39601. Longpre, S.; Perisetla, K.; Chen, A.; Ramesh, N.; DuBois, C.; and Singh, S. 2021. Entity-based knowledge conflicts in question answering. In Proceedings of the 2021 Confer-ence on Empirical Methods in Natural Language Processing ,7052–7063. Ma, D.; Yang, Z.; Xu, H.; Fang, H.; Yu, K.; and Chen, L. 2026. Empowering LLM tool invocation with tool-call re-ward model. In The Fourteenth International Conference on Learning Representations .Mallen, A.; Asai, A.; Zhong, V.; Das, R.; Khashabi, D.; and Hajishirzi, H. 2023. When not to trust language models: Investigating effectiveness of parametric and non-parametric memories. In Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , 9802–9822. Orgad, H.; Toker, M.; Gekhman, Z.; Reichart, R.; Szpektor, I.; Kotek, H.; and Belinkov, Y. 2025. LLMs know more than they show: On the intrinsic representation of LLM hal-lucinations. In The Thirteenth International Conference on Learning Representations .Paranjape, B.; Lundberg, S.; Singh, S.; Hajishirzi, H.; Zettle-moyer, L.; and Ribeiro, M. T. 2023. ART: Automatic multi-step reasoning and tool-use for large language models. arXiv preprint arXiv:2303.09014 .Qian, C.; Acikgoz, E. C.; Wang, H.; Chen, X.; Sil, A.; Hakkani-Tur, D.; Tur, G.; and Ji, H. 2025. SMART: Self-aware agent for tool overuse mitigation. In Findings of the Association for Computational Linguistics: ACL 2025 ,4604–4621. Ross, H.; Mahabaleshwarkar, A. S.; and Suhara, Y. 2025. When2Call: When (not) to call tools. In Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the Association for Computational Linguistics: Human Lan-guage Technologies (Volume 1: Long Papers) , 3391–3409. Schick, T.; Dwivedi-Yu, J.; Dessì, R.; Raileanu, R.; Lomeli, M.; Hambro, E.; Zettlemoyer, L.; Cancedda, N.; and Scialom, T. 2023. Toolformer: Language models can teach themselves to use tools. In Advances in Neural Information Processing Systems .Shi, F.; Chen, X.; Misra, K.; Scales, N.; Dohan, D.; Chi, E.; Schärli, N.; and Zhou, D. 2023. Large language models can be easily distracted by irrelevant context. In International Conference on Machine Learning .Su, W.; Tang, Y.; Ai, Q.; Wu, Z.; and Liu, Y. 2024. DRA-GIN: Dynamic Retrieval Augmented Generation based on the Real-time Information Needs of Large Language Mod-els. In Ku, L.-W.; Martins, A.; and Srikumar, V., eds., Pro-ceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , 12991– 13013. Bangkok, Thailand: Association for Computational Linguistics. Sun, C.-E.; Liu, L.; Yan, G.; Wang, Z.; and Weng, T.-W. 2026. LLM Agents Already Know When to Call Tools–Even Without Reasoning. arXiv preprint arXiv:2605.09252 .Tian, K.; Mitchell, E.; Zhou, A.; Sharma, A.; Rafailov, R.; Yao, H.; Finn, C.; and Manning, C. D. 2023. Just ask for cal-ibration: Strategies for eliciting calibrated confidence scores from language models fine-tuned with human feedback. In 
+
+Conference on Empirical Methods in Natural Language Pro-cessing .Wang, H.; Qian, C.; Zhong, W.; Chen, X.; Qiu, J.; Huang, S.; Jin, B.; Wang, M.; Wong, K.-F.; and Ji, H. 2025. Acting less is reasoning more! Teaching model to act efficiently. arXiv preprint arXiv:2504.14870 .Wang, L.; Yang, N.; Huang, X.; Jiao, B.; Yang, L.; Jiang, D.; Majumder, R.; and Wei, F. 2022. Text embeddings by weakly-supervised contrastive pre-training. arXiv preprint arXiv:2212.03533 .Xu, H.; Wang, Z.; Zhu, Z.; Pan, L.; Chen, X.; Fan, S.; Chen, L.; and Yu, K. 2025. Alignment for efficient tool calling of large language models. In Proceedings of the 2025 Confer-ence on Empirical Methods in Natural Language Processing ,17787–17803. Xu, H.; Zhu, Z.; Pan, L.; Wang, Z.; Zhu, S.; Ma, D.; Cao, R.; Chen, L.; and Yu, K. 2024. Reducing tool hallucination via reliability alignment. arXiv preprint arXiv:2412.04141 .Xue, Z.; Zheng, L.; Liu, Q.; Li, Y.; Zheng, X.; Ma, Z.; and An, B. 2025. SimpleTIR: End-to-end reinforcement learn-ing for multi-turn tool-integrated reasoning. arXiv preprint arXiv:2509.02479 .Yang, Z.; Qi, P.; Zhang, S.; Bengio, Y.; Cohen, W.; Salakhut-dinov, R.; and Manning, C. D. 2018. HotpotQA: A dataset for diverse, explainable multi-hop question answering. In 
+
+Proceedings of the 2018 Conference on Empirical Methods in Natural Language Processing , 2369–2380. Yao, S.; Zhao, J.; Yu, D.; Du, N.; Shafran, I.; Narasimhan, K.; and Cao, Y. 2023. ReAct: Synergizing reasoning and acting in language models. In International Conference on Learning Representations .Zeng, Y.; You, S.; Liu, Y.; Du, Q.; Ding, X.; Hou, Y.; Wang, Y.; Ning, W.; Song, H.; Tu, D.; et al. 2026. The Tool-Overuse Illusion: Why Does LLM Prefer External Tools over Internal Knowledge? arXiv preprint arXiv:2604.19749 .Zhang, Z.; Wang, X.; Jiang, Y.; Qiao, Z.; Chen, Z.; Li, G.; Mu, F.; Hu, M.; Xie, P.; and Huang, F. 2025. KBM: Delineating knowledge boundary for adaptive retrieval in large language models. In Findings of the Association for Computational Linguistics: EMNLP .Technical Appendix 
+
+Adaptive-TIR: Mitigating Tool Overuse in Tool-Integrated Reasoning through Latent Knowledge Probing 
+
+## A Paired-Rollout Protocol and Tool-Overuse Taxonomy 
+
+A.1 Data and Rollout Protocol 
+
+Every measurement that compares tool use against its ab-sence is paired at the question level. For each question we run both policies over the same item file and record the two outcomes together, so a question contributes one Tool-Free 
+
+outcome and one TIR outcome to every comparison; no ques-tion enters one condition without the other. Repeating this K
+
+times per question yields two empirical pass rates, 
+
+p0(q) = 1
+
+K
+
+> K
+
+∑︂ 
+
+> j=1
+
+1[run j correct Tool-Free ] ,
+
+with p1(q) defined analogously under TIR , and the binary supervision target knows( q) = 1[p0(q) > 0.5] used for the knowledge probe. The rollout budgets K per domain are given in Appendix B.1, and the decoding settings in Appendix B.3. The 0.5 threshold here constructs training labels only; it is not a routing threshold. 
+
+A.2 Formal Definitions and Estimators 
+
+Let inv j (q) ∈ { 0, 1} indicate that the TIR trajectory for question q in run j issued at least one tool call, and let Cj
+
+be the set of questions whose Tool-Free answer in run j is correct. Because each question is answered several times, we evaluate every run separately against that run’s own Cj
+
+and then average over runs, rather than conditioning on the thresholded label knows( q). Both rates below therefore share the denominator |C j |, and harmful calls are a subset of over-calls. 
+
+• Over-call rate. Ej [ |{ q ∈ C j : inv j (q) = 1 }| / |C j | ]: tool use on questions the model already answered correctly unaided in that same run. 
+
+• Harm rate. The same average restricted to q ∈ C j with 
+
+inv j (q) = 1 whose TIR answer in run j is incorrect: an observed correct-to-incorrect flip. 
+
+• Missed call. A question with inv j (q) = 0 and p1(q) >p0(q): the tool was skipped where it would have helped. 
+
+• Implicit skip. A TIR -prompted trajectory that makes no call at all, i.e. inv j (q) = 0 under a policy that dispatched 
+
+q to TIR .Three quantities must be kept apart. The routing rate r
+
+is the fraction of questions the router dispatches to TIR ; the 
+
+invocation rate is the fraction on which a call is actually is-sued; and c is the mean number of executed calls per question. These differ because dispatching a question to TIR does not force a call—the model may skip it implicitly—and because one trajectory may issue several calls. Table 1 reports r and 
+
+c, whose ratio therefore reflects both effects. 
+
+## B Experimental Setup and Reproducibility 
+
+B.1 Models, Datasets, and Splits 
+
+Backbones. All experiments use two instruction-tuned 8B backbones from different model families, Qwen3-8B and Llama-3.1-8B-Instruct. Both remain frozen throughout: the knowledge probe and the second-stage classifier are trained on top of a fixed model, and every policy in Table 1 differs only in when the external tool is invoked. We deliberately pair a backbone whose parametric mathematical ability already exceeds its tool-augmented accuracy (Qwen3-8B) with one that depends heavily on code execution (Llama-3.1-8B), so that a routing policy cannot succeed by encoding a fixed per-dataset preference. We record the released checkpoints we used ( b968826d and 0e9e39f2 ) so that the reported numbers remain identifiable under future updates. Supervision for the probe comes from empirical tool-free pass rates over K sampled rollouts (Appendix C). We use 
+
+K = 128 on QA and K = 32 on mathematics, for both backbones. 
+
+Data sources and preprocessing. We do not use the orig-inal dataset releases directly. For the four open-domain QA benchmarks we use the FlashRAG preprocessed release, which fixes three things that a bare dataset name leaves ambiguous. First, it fixes the split: the “NQ test” set of 
+
+3,610 questions is the open-domain retrieval split conven-tionally used in this literature rather than any split dis-tributed with the original Natural Questions corpus, and “HotpotQA dev” refers to the 7,405 -question full-wiki de-velopment split. Second, it normalizes all datasets to a com-mon {id, question, golden_answers} schema. Third, and most consequentially for us, it fixes the gold an-swer alias lists—a single TriviaQA question may carry more than ten surface forms of the same entity—which directly determine the denominator of the strict Exact Match score. The four mathematical benchmarks are used in their standard released form. 
+
+Splits, sample sizes, and leakage. Table 6 lists every split we touch. Both backbones are evaluated on byte-identical item files, so all cross-model comparisons in Section 4.2 are paired at the question level. Supervision is confined to training splits. The knowledge probe and the second-stage classifier for QA are fit on 20 ,000 
+
+questions drawn from the NQ and HotpotQA training splits; their mathematical counterparts are fit on 5,000 questions drawn from the GSM8K and MATH training splits. The band thresholds (τlow , τ high ) = (0 .2, 0.7) are likewise selected once on training data and then held fixed across all eight evaluation sets and both backbones; they are never re-tuned per dataset. Consequently TriviaQA, PopQA, Minerva Math, and GSM-Plus are encountered for the first time at evaluation. MATH-500 warrants an explicit note: its 500 problems are drawn from the MATH test split and are therefore disjoint Dataset Domain Split N Role NQ QA train 10 ,000 Probe / cascade training HotpotQA QA train 10 ,000 Probe / cascade training GSM8K Math train 2,500 Probe / cascade training MATH Math train 2,500 Probe / cascade training NQ QA test 3,610 In-domain evaluation HotpotQA QA dev 7,405 In-domain evaluation GSM8K Math test 1,319 In-domain evaluation MATH-500 Math test 500 In-domain evaluation TriviaQA QA validation 2,835 Zero-shot evaluation PopQA QA test 3,000 Zero-shot evaluation Minerva Math Math test 272 Zero-shot evaluation GSM-Plus Math testmini 1,000 Zero-shot evaluation Table 6: Splits used in all experiments. Both backbones see identical item files, so N is shared. Training splits supply probe and second-stage classifier supervision only; the four zero-shot sets are never seen during training or threshold selection. TriviaQA and PopQA are subsampled (uniformly and popularity-stratified, respectively); all other rows use the split in full. from the 2,500 MATH training problems used to fit the probe, so training on MATH does not compromise the MATH-500 evaluation. Two evaluation sets are subsampled rather than used in full. PopQA is subsampled with stratification by entity pop-ularity : we draw 600 questions from each of five popularity quintiles, for 3,000 in total. This rebalances the benchmark relative to its native distribution, which is dominated by low-popularity entities, and absolute PopQA accuracies reported here should therefore not be compared directly against num-bers computed on the full release. TriviaQA is a uniform random sample of 2,835 questions from the validation split, with no stratification. All remaining evaluation sets are used in their entirety. 
+
+B.2 Retrieval and Code-Execution Environments 
+
+Dense retrieval. The search tool retrieves over the Wikipedia 2018 dump segmented into 100-word passages. Queries and passages are encoded by E5-base-v2 (Wang et al. 2022) ( 768 -d, average pooling, queries truncated at 256 to-kens); passage embeddings are stored in a FAISS inverted-file index searched under inner product with nprobe =16 .One call returns the top 5 passages, concatenated as a single tool response. A single server process holds one model and one index instance and serializes requests, so every policy queries an identical index state. 
+
+Code execution. The Python tool runs model-emitted code in a fresh subprocess under a 5-second timeout and returns its standard output, truncated to 400 characters. A prelude pre-imports numpy , math , and sympy with symbols x, y, z ,and a trailing bare expression is printed, matching notebook semantics. For Qwen3-8B mathematics, whose tool descrip-tion advertises a stateful sandbox, calls within a trajectory are executed as a session: previously successful blocks are replayed with output suppressed before the new block. Both tools are held fixed across policies; Tool-Free , TIR ,
+
+Probe-only , and Adaptive-TIR differ only in how often the tool is invoked. 
+
+B.3 Prompts, Tool Schemas, and Decoding 
+
+Prompts and tool declaration. Qwen3-8B receives the tool through the chat template’s tool argument and calls it in the Hermes <tool_call> /<tool_response> for-mat; Llama-3.1-8B receives it in the system message under an Environment: ipython preamble, the configura-tion under which it keeps reasoning before calling. Within a backbone and domain the Tool-Free and TIR prompts differ only by the sentences granting tool access. The TIR system prompts are: 
+
+• Qwen3-8B, QA. “Answer the given question. When you find you lack some knowledge, call the search function to retrieve relevant passages. You can search as many times as you want. Once you have enough knowledge, provide the final answer inside <answer> and </answer> ,without detailed illustrations.” 
+
+• Qwen3-8B, Math. “You are a math assistant. Solve the problem step by step, then write the final answer inside 
+
+\boxed{...} .” 
+
+• Llama-3.1-8B, QA. “You are a helpful assistant. An-swer the question. Think step by step. Whenever you lack knowledge, search Wikipedia by emitting a sin-gle line {"name": "search", "parameters": {"query": "your query"}} and the top passages will be returned to you. You can search multiple times. You MUST always finish by giving your final answer inside <answer> and </answer> tags.” 
+
+• Llama-3.1-8B, Math. “You are a math assistant with ac-cess to a Python interpreter. Solve the problem step by step. When a calculation is useful, write and run Python code; its output will be returned to you. You MUST finish by writing the final answer inside \boxed{...} .” The Tool-Free prompts are these with the tool sentences removed. Qwen3-8B mathematics is the tightest case: its two conditions are textually identical and differ only by the presence of the declaration. 
+
+Decoding and round structure. Table 7 lists all decoding settings. A trajectory proceeds in rounds: the model gener-ates until it emits a tool call, emits the answer delimiter, or exhausts the round budget; a call is executed, its result ap-pended, and generation resumes. Sampling is left unseeded, so that the replicas drawn for each query are independent. 
+
+Probe input. The hidden state fed to the knowledge probe does not come from these prompts. It is taken from a min-imal chat template containing the bare question as the only user message, with no system prompt, no tool schema, and thinking disabled (Appendix C.1). The routing decision is therefore made on a representation of the question rather than of the policy that will answer it, which lets one probe serve both execution policies. Backbone Domain Think T top-p top-k Round Ctx. Qwen3-8B QA yes 0.7 0.95 — 2048 16384 Qwen3-8B Math yes 0.7 0.95 20 2048 16384 Llama-3.1-8B QA CoT 0.7 0.95 — 2048 16384 Llama-3.1-8B Math CoT 0.7 0.95 — 2048 8192 Table 7: Decoding settings. Round is the token budget of the first generation round; QA continuation rounds use 1024 
+
+tokens and cap at six rounds, while Qwen3-8B mathematics uses the same budget every round and caps at five. Ctx. is the context limit. Qwen3-8B mathematics uses the officially rec-ommended thinking-mode parameters, which additionally set a presence penalty of 1.0; all other cells use no presence penalty and no top-k truncation. Every policy in Table 1 shares the row for its backbone and domain. 
+
+B.4 Hardware, Software, and Seeds 
+
+All generation runs on one node with four NVIDIA H200 GPUs, served by vLLM 0.7.3 in bfloat16 , with PyTorch 2.5.1, Transformers 4.57.6, FAISS 1.13.2, and scikit-learn 1.8.0. Randomness enters only through sampling, and we never seed it: label runs that draw K > 1 generations per query would otherwise return K identical replicas and collapse the pass rate, and the repeated evaluation runs would otherwise be copies of one another. The probe and the second-stage classifier are deterministic given the label files. Each cell of Table 1 is evaluated ten times, and the resulting variability is quantified in Appendix B.5. 
+
+B.5 Statistical Protocol 
+
+Every cell of Table 1 is repeated ten times. Repetitions are left unseeded, so they are independent draws from the model’s generation distribution, and the question set is held fixed, which makes each repetition a paired observation: the same questions answered again under the same policy. We there-fore report confidence intervals on differences between poli-cies rather than on the accuracy of any single policy. Two intervals that overlap can still correspond to a difference that is reliably nonzero, and it is the difference that every claim in Section 4.2 concerns. These intervals cover variation from generation only; they do not cover the uncertainty that comes from having drawn one evaluation set rather than another, and they are not corrected for testing sixteen settings. Table 8 tells two different stories for the two comparisons. Against TIR , Adaptive-TIR is reliably more accurate in nine of the sixteen settings and reliably less accurate in one, Qwen3-8B on HotpotQA ( −0.50 points). This sharpens the main text: of the three cells whose point estimates fall below TIR ,only that one is distinguishable from zero. In particular the largest apparent loss, Llama-3.1-8B on Minerva Math, has an interval of [−3.78 , +0 .50] and is not distinguishable from no difference at all. Against Probe-only the picture is deliberately different. 
+
+Adaptive-TIR is reliably more accurate in six settings and reliably less accurate in none , with the remaining ten indis-tinguishable. Since Adaptive-TIR also routes fewer queries to TIR than Probe-only in fifteen of sixteen settings, this is                                                                          
+
+> ∆Accuracy (pp) with 95% CI Backbone Dataset vs. TIR vs. Probe-only
+> Qwen3-8B NQ +1 .05 [+0.57, +1.54] +0 .45 [+0.19, +0.72]
+> HotpotQA −0.50 [-0.87, -0.15] −0.17 [-0.35, 0.00]
+> TriviaQA +0 .64 [+0.02, +1.26] −0.27 [-0.58, +0.04]
+> PopQA −0.32 [-0.70, +0.08] +0 .14 [-0.11, +0.38]
+> GSM8K +1 .50 [+1.08, +1.92] +0 .20 [+0.12, +0.27]
+> MATH-500 +1 .70 [+0.50, +3.01] +0 .05 [-0.40, +0.44]
+> Minerva Math +0 .81 [-0.19, +1.85] +0 .40 [+0.10, +0.86]
+> GSM-Plus +1 .29 [+0.40, +2.18] +0 .13 [+0.03, +0.27]
+> Llama-3.1-8B NQ +0 .29 [-0.55, +1.06] +0 .02 [-0.24, +0.37]
+> HotpotQA +1 .19 [+0.70, +1.71] +0 .09 [-0.06, +0.26]
+> TriviaQA +0 .90 [-0.06, +1.84] +0 .30 [-0.07, +0.68]
+> PopQA +0 .81 [+0.08, +1.53] +0 .24 [-0.02, +0.50]
+> GSM8K +1 .79 [+0.74, +2.74] +0 .15 [-0.06, +0.34]
+> MATH-500 +0 .35 [-1.70, +2.39] +0 .44 [+0.20, +0.74]
+> Minerva Math −1.59 [-3.78, +0.50] +0 .31 [+0.03, +0.54]
+> GSM-Plus +1 .28 [+0.59, +1.86] +0 .23 [-0.11, +0.51]
+
+Table 8: Accuracy differences over ten repetitions, with 95% 
+
+confidence intervals. A positive value favors Adaptive-TIR .Intervals that exclude zero indicate a difference that is consis-tent across repetitions; against TIR this holds for nine settings in favor and one against, and against Probe-only for six set-tings in favor and none against. the intended result rather than a weak one: the second stage buys a lower routing rate without paying for it in accuracy. The two overuse metrics behave the opposite way, and that contrast is the point. Table 9 shows that the reductions in over-calls and in harmful calls are large and consistent: against TIR every over-call interval excludes zero, as does every harm interval but one (Qwen3-8B on Minerva Math, where harmful calls are rare to begin with). Against Probe-only the second stage still removes harmful calls reliably in all sixteen settings, and over-calls in all but one. Read together with the accuracy intervals, the three metrics say the same thing from different directions: Adaptive-TIR removes tool calls that were not helping, including the ones that were actively hurting, and the accuracy that survives this removal is at worst indistinguishable from what the always-tool policy achieves. 
+
+## C Knowledge Probe 
+
+C.1 Hidden-State Extraction 
+
+The probe input is a bare question. We render it with the backbone’s chat template as the only user message, with no instruction, no system message of ours, and no tool schema, and append the generation prompt; for Qwen3 backbones thinking is disabled. The rule is identical across backbones, so the rendered strings differ while the content does not: each is the question placed at the point where the model is about to begin answering. From this input we take a single forward pass with no generation and read one vector: the hidden state at the last prompt token from the output of layer ℓ. There is no pooling ∆ Over-call (pp) ∆ Harm (pp) Backbone Dataset vs. TIR vs. Probe-only vs. TIR vs. Probe-only 
+
+> Qwen3-8B
+
+NQ 34 .22 [32.14, 36.26] 7.67 [6.43, 8.97] 8.94 [8.13, 9.75] 2.02 [1.58, 2.47] 
+
+HotpotQA 47 .15 [45.53, 48.72] 6.04 [5.18, 6.96] 7.37 [6.58, 8.16] 1.37 [1.03, 1.71] 
+
+TriviaQA 47 .31 [45.63, 48.96] 7.16 [6.21, 8.14] 5.91 [5.42, 6.39] 1.12 [0.92, 1.33] 
+
+PopQA 39 .81 [37.15, 42.52] 9.50 [7.87, 11.34] 5.31 [4.55, 6.17] 1.84 [1.38, 2.35] 
+
+GSM8K 52 .43 [50.32, 54.62] 1.52 [0.85, 2.20] 1.47 [1.16, 1.80] 0.20 [0.13, 0.27] 
+
+MATH-500 32 .64 [29.66, 35.56] 0.13 [-0.53, 0.71] 0.86 [0.43, 1.35] 0.10 [0.07, 0.13] 
+
+Minerva Math 27 .06 [20.14, 34.35] 1.41 [0.20, 3.64] 1.10 [-0.56, 3.05] 0.27 [0.01, 0.38] 
+
+GSM-Plus 59 .65 [56.99, 62.18] 2.25 [1.46, 3.11] 2.72 [2.09, 3.43] 0.37 [0.27, 0.50] 
+
+> Llama-3.1-8B
+
+NQ 67 .27 [65.21, 69.32] 5.61 [4.50, 6.78] 16 .85 [15.65, 18.07] 1.21 [0.80, 1.68] 
+
+HotpotQA 68 .44 [66.83, 70.04] 4.40 [3.61, 5.18] 19 .19 [18.04, 20.33] 1.24 [0.83, 1.64] 
+
+TriviaQA 84 .08 [82.59, 85.56] 5.69 [4.74, 6.66] 10 .03 [9.12, 11.00] 1.32 [0.92, 1.73] 
+
+PopQA 65 .07 [62.54, 67.42] 3.23 [2.16, 4.31] 14 .91 [13.43, 16.39] 0.83 [0.27, 1.46] 
+
+GSM8K 67 .49 [65.93, 68.90] 1.67 [1.02, 2.36] 6.44 [5.80, 7.15] 0.28 [0.13, 0.44] 
+
+MATH-500 75 .37 [71.62, 78.93] 2.05 [0.55, 3.81] 22 .66 [19.91, 25.51] 0.42 [0.04, 0.93] 
+
+Minerva Math 47 .26 [38.13, 56.52] 2.27 [0.06, 4.81] 25 .51 [20.96, 30.51] 1.24 [0.04, 1.95] 
+
+GSM-Plus 68 .96 [66.52, 71.35] 2.22 [1.10, 3.46] 10 .73 [9.47, 11.98] 0.46 [0.13, 0.79] 
+
+Table 9: Reductions in over-calls and in harmful calls over ten repetitions, with 95% confidence intervals. A positive value means Adaptive-TIR makes fewer such calls than the comparison policy. Against TIR , every over-call interval and all but one harm interval exclude zero; against Probe-only the same holds for all but one over-call interval and for every harm interval. over positions and no aggregation over layers. The same prompt and the same position are used when the probe is trained and when it routes, and the second stage reuses the resulting score without recomputing it (Ap-pendix E.1). Note that this extraction prompt is deliber-ately not the prompt that produced the supervision: the pass rates come from instruction-bearing generation prompts (Ap-pendix B.3), whereas the probe sees only the question. That the former is predictable from the latter is the claim the probe tests. 
+
+C.2 Layer Selection 
+
+The layer ℓ is chosen once per backbone and domain, and never from evaluation data. For each candidate layer we fit the probe on the training split alone and score it by 5-fold out-of-fold AUROC, sweeping the regularization strength over 
+
+{10 −4, 10 −3, 10 −2, 10 −1, 1} within each layer and keeping the best. Held-out folds of the training split are thus the only validation signal; the evaluation sets play no part in the choice. Because the label base rates differ between the two domains, AUROC levels should be compared within a panel of Figure 6 rather than across them. The resulting profiles share a shape: quality climbs through the early layers, peaks in the middle-to-late region, and falls off at the last layer, where the representation has special-ized toward next-token prediction. The deployed layer is the out-of-fold maximum in every setting— ℓ = 24 and 20 for Qwen3-8B on QA and mathematics, and ℓ = 16 for Llama-3.1-8B on both. The peaks are broad rather than sharp: on Qwen3-8B the runner-up trails by only 0.0006 AUROC in both domains, so the choice within the plateau is not a sen-sitive one, and no tuning of ℓ beyond this single sweep was performed. 
+
+C.3 Training Configuration 
+
+The probe is an L2-regularized logistic regression fit with the lbfgs solver on standardized features: each hidden-state dimension is centered and scaled using statistics computed on the training split alone. Class weights are balanced, so the two domains’ differing base rates do not shift the deci-sion boundary by themselves. The regularization strength is chosen as described in Appendix C.2, and the targets are the binarized pass rates of Appendix A.1. 
+
+C.4 Label Budget and Pass-Rate Calibration 
+
+Question-disjoint protocol. We pool the 20 ,000 NQ and HotpotQA training questions and use one fixed question-level split (seed 12345) that holds out 20% of them for evaluation and trains the probe on the remainder. Every condition uses the same final-token layer-24 hidden state and the same frozen-backbone logistic regressor, with the regularization strength held fixed at C=1 .0 across condi-tions rather than swept as in Appendix C.2, so that the only thing that varies is the label. For hard@ k, we sam-ple without replacement k ∈ { 1, 2, 4, 8, 16 , 32 , 128 } out-comes from each question’s recorded 128 tool-free rollouts and train on y(k) 
+
+> q
+
+= 1[ˆ p(k) 
+
+> q
+
+> 0.5] with balanced class weights. Thus hard@ 1 uses one Bernoulli correctness out-come per question. Soft@ 128 instead uses the fractional tar-get fq = nq /128 through an equivalent weighted cross-entropy objective: the positive and negative copies receive weights fq and 1 − fq , followed by the same class balancing. 
+
+Evaluation. The held-out continuous target is pq =
+
+nq /128 , computed from all 128 rollouts of each held-out question; no question contributes to both probe training and calibration evaluation. MAE and Spearman ρ compare the knowledge score s(q) directly with pq . Held-out AUROC, 0.65 0.70 0.75 0.80          
+
+> OOF AUROC
+> QA Qwen3-8B Llama-3.1-8B 4812 16 20 24 28 32
+> Layer index ℓ
+> 0.82 0.85 0.88
+> OOF AUROC
+> Math
+
+Figure 6: Probe quality by layer, selected without touching evaluation data. Each point is a train-only 5-fold out-of-fold AUROC with the regularization strength chosen per layer. Stars mark the deployed layer, which is the out-of-fold max-imum in all four settings. Brier, 10-bin ECE, NLL, and calibration slope use the thresh-olded label yq = 1[pq > 0.5] ; slope is obtained by logistic regression of yq on the logit of s(q), with one denoting ideal calibration. All metrics in this audit are assessed in distri-bution on the held-out questions. For stochastic budgets, the table reports means and 95% confidence intervals across 10 seeds for k ≤ 4, five for k ∈ { 8, 16 }, and three for k=32 ;the full-budget conditions are deterministic. 
+
+Findings. The hard-label curve is effectively flat: from hard@ 1 to hard@ 128 , held-out AUROC changes by 
+
++0 .0086 , Spearman ρ by +0 .0104 , while ECE and NLL do not improve. More rollout samples therefore do not refine a hard target that is ultimately collapsed at 0.5. By contrast, retaining the full n/ 128 target raises held-out AUROC by 
+
+0.0105 and Spearman ρ by 0.0230 , while improving Brier score, NLL, and calibration slope substantially relative to hard@ 128 . The improvement is not uniform—continuous-target MAE is slightly worse and ECE changes little—so we treat s(q) as an in-distribution-aligned knowledge score rather than as a universally calibrated probability. 
+
+Cost. Labeling the 20,000 QA training questions takes about 57 GPU-hours at K=128 and about 0.45 GPU-hours (27 minutes) at K=1 ; fitting the probe and the second-stage classifier takes minutes on CPU. 
+
+Relation to prior P (IK) . Kadavath et al. (2022) generated 30 outcomes per question and explicitly used the resulting bi-nary copies to approximate a soft label while fine-tuning the 0.0 0.2 0.4 0.6 0.8 1.0   
+
+> Knowledge score s(q)
+> 50 60 70 80 90 100
+> Bin accuracy (%)
+> selection cutoff
+> Uncertain Band Qwen3-8B Llama-3.1-8B
+
+Figure 7: Where the knowledge score stops being decisive. Knowledge scores on the training data are binned in steps of 
+
+0.1 and each point is the binary classification accuracy within a bin. The bins that fall below the cutoff form the Uncertain Band, which is the same interval for both backbones. language model and a value head; they also reported strong in-distribution calibration and weaker OOD calibration. Our contribution is not calibration by itself. The audit isolates a frozen-backbone, pre-generation linear probe and shows that thresholded supervision saturates at a single rollout per question in a large pooled QA set, while repeated rollouts add value only when their fractional pass-rate information is retained. 
+
+## D Band Structure and Threshold Selection 
+
+Adaptive-TIR partitions the pre-generation knowledge score into a low-score TIR Band, an intermediate Uncertain Band, and a high-score Tool-Free Band. This section describes how the two operating points (τlow , τ high ) = (0 .2, 0.7) are ob-tained. Importantly, the thresholds in this section are inference-time routing thresholds applied to the trained probe score 
+
+s(q). They are distinct from the 0.5 empirical pass-rate threshold used to construct the known/unknown labels for probe training. 
+
+D.1 Threshold Selection 
+
+The two boundaries are read off the probe’s own reliability profile rather than tuned against downstream answer accu-racy. We bin the knowledge score on the training data in steps of 0.1, measure the binary classification accuracy of the thresholded score within each bin, and take the bins whose accuracy falls below a fixed cutoff as the region where a direct decision is not warranted. Those bins define the Uncertain Band; everything outside is routed immediately. Figure 7 shows that this criterion has a clean answer. The sub-cutoff bins form a single contiguous run in both back-bones, and the run is the same one, giving (τlow , τ high ) = (0 .2, 0.7) for Qwen3-8B and Llama-3.1-8B alike under one shared cutoff. The profile also shows why the middle of the score range is the problem: accuracy there falls to roughly 
+
+50% for Qwen3-8B and 60% for Llama-3.1-8B, at or near Target Runs Held-out AUROC MAE Spearman ρ Brier ECE NLL Cal. slope hard@ 1 10 0.7982 ±0.0020 0.2684 ±0.0013 0.5213 ±0.0023 0.1371 ±0.0009 0.1075 ±0.0020 0.5702 ±0.0034 0.5702 ±0.0070                                                         
+
+> hard@ 210 0.7977 ±0.0015 0.2567 ±0.0009 0.5152 ±0.0020 0.1362 ±0.0007 0.1047 ±0.0012 0.5767 ±0.0030 0.4931 ±0.0042
+> hard@ 410 0.8026 ±0.0010 0.2565 ±0.0008 0.5248 ±0.0017 0.1356 ±0.0006 0.1052 ±0.0016 0.5736 ±0.0025 0.5078 ±0.0042
+> hard@ 850.8035 ±0.0007 0.2582 ±0.0007 0.5265 ±0.0018 0.1365 ±0.0007 0.1069 ±0.0011 0.5749 ±0.0017 0.5122 ±0.0031
+> hard@ 16 50.8066 ±0.0011 0.2575 ±0.0010 0.5306 ±0.0019 0.1357 ±0.0009 0.1059 ±0.0021 0.5719 ±0.0022 0.5211 ±0.0041
+> hard@ 32 30.8059 ±0.0006 0.2583 ±0.0004 0.5298 ±0.0009 0.1361 ±0.0002 0.1088 ±0.0029 0.5734 ±0.0020 0.5197 ±0.0039
+> hard@ 128 10.8068 0.2582 0.5317 0.1358 0.1082 0.5723 0.5249
+> soft@ 128 10.8173 0.2648 0.5547 0.1258 0.1043 0.5270 0.7331
+
+Table 10: Label-budget audit for the Qwen3-8B QA probe. Means are shown with 95% confidence intervals when multiple label subsamples are available. All metrics use the question-disjoint in-distribution holdout. Backbone Band Acc (%) ∆ Draft (%) Qwen3-8B [0 .30 , 0.60] 49.99 +0 .01 23.7 Qwen3-8B [0 .20 , 0.70] 49.98 – 40.5 Qwen3-8B [0 .10 , 0.80] 49.98 0.00 62.8 Llama-3.1-8B [0 .30 , 0.60] 50.27 −0.15 30.7 Llama-3.1-8B [0 .20 , 0.70] 50.43 – 52.3 Llama-3.1-8B [0 .10 , 0.80] 50.35 −0.08 75.8 Table 11: Band-width sweep on QA (mean over four datasets). ∆ is the accuracy change in pp relative to the default band [0 .20 , 0.70] ; Draft is the share of queries routed to the short draft. what a constant prediction would achieve, whereas the outer-most bins exceed 90% . The two backbones differ in how deep the trough goes—it is sharper for Qwen3-8B and shallower for Llama-3.1-8B—but not in where it lies. The boundaries are therefore fixed once, on training data, before any evaluation set is scored, and are then applied unchanged to every dataset, backbone, and task domain, in-cluding the zero-shot sets. 
+
+Sensitivity to band width. We vary the band width around its center of 0.45 on the four QA datasets, keeping everything else fixed (Table 11). Widening the band from [0 .30 , 0.60] 
+
+to [0 .10 , 0.80] raises the fraction of queries that receive a draft by up to 45 .1 pp, while mean accuracy moves by at most 0.15 pp. Over all 25 combinations of lower and upper bounds, accuracy changes by −0.01 to +0 .02 pp for Qwen3-8B and by −0.31 to +0 .09 pp for Llama-3.1-8B. Within this sweep the width therefore mainly controls computation; the sweep is local and does not establish robustness to arbitrary shifts of the band. 
+
+D.2 Full Probe-Only Threshold-Sweep Results 
+
+Table 12 reports the raw values underlying the compact com-parison in Section 5.4. 
+
+## E Probe-Cascade Second Stage 
+
+E.1 Candidate Signals and Deployed Features 
+
+Draft generation. Queries in the Uncertain Band are an-swered once under a deliberately answer-only prompt: the system message asks for nothing but the answer inside 
+
+<answer> tags, with no explanation, and the user message is the question. Qwen3 backbones run with thinking disabled. Decoding is greedy ( T =0 ) with a budget of 80 tokens and no stop string, so a draft ends only at the end-of-sequence token or at the budget. The draft is used solely to produce the signals below; it is discarded once the routing decision is made, and the answer eventually returned to the user comes from whichever execution policy the router selects. 
+
+Token entropy. For generated token t we compute 
+
+Ht = −∑︂ 
+
+> v∈top20( t)
+
+pt,v log pt,v , pt,v = exp( ℓt,v ),
+
+over the twenty highest-probability tokens reported by the in-ference engine, without renormalizing, so that ∑︁ v pt,v < 1.This truncated quantity systematically underestimates the full-vocabulary entropy, but it is computed identically for every query and every policy and is used only as a rela-tive signal. The sum runs over all generated tokens, with no filtering of special tokens, and the three deployed statistics 
+
+¯H, Hmax , and Hstd are the mean, maximum, and standard deviation of {Ht}ngen  
+
+> t=1
+
+.
+
+Candidate signals. Six draft-derived signals were ex-tracted and evaluated: the three entropy statistics above, the length-normalized sequence log-probability, the probability margin at the first answer token, and the number of tokens emitted before the answer. Of these, only the entropy statis-tics are deployed, and they enter the second stage together with the pre-generation knowledge score, giving the four fea-tures of Section 3.3. Figure 4 shows all six, which is why it lists more signals than the deployed feature vector contains; Appendix E.2 reports what each contributes. 
+
+E.2 Feature Ablation 
+
+Table 13 separates the candidate signals into three groups. The answer margin and the number of tokens before the answer are close to chance inside the band ( 0.514 –0.539 )and carry no usable signal there. The three entropy statistics are the strongest individual draft signals ( 0.623 –0.629 ) and are retained. Sequence log-probability sits just below them (0.615 –0.620 ); it is not weak, but it is an aggregate of the same per-token distribution that the entropy statistics already Adaptive-TIR Probe-only (τ =0 .5) Route-matched Probe-only                                                                                                                         
+
+> Backbone Dataset Acc. rAcc. rτAcc. r
+> Qwen3-8B NQ 44.1 68.6 43.6 77.1 0.40 43.2 68.7 HotpotQA 42.7 70.0 42.9 76.1 0.40 42.6 69.7 TriviaQA 75.3 42.9 75.6 52.6 0.40 74.8 41.9 PopQA 37.5 80.5 37.4 85.5 0.45 37.2 81.6 GSM8K 94.8 4.6 94.6 7.1 0.25 94.7 4.9 MATH-500 87.5 13.0 87.4 13.6 0.40 87.6 12.8 Minerva Math 37.8 42.2 37.4 45.2 0.45 37.3 43.3 GSM-Plus 78.5 5.8 78.4 8.4 0.25 78.5 5.8 Llama-3.1-8B NQ 45.4 52.1 45.3 56.7 0.45 44.7 50.9 HotpotQA 38.2 62.1 38.1 65.1 0.45 37.8 61.1 TriviaQA 76.0 25.7 75.7 31.5 0.40 75.4 26.9 PopQA 34.0 64.1 33.8 66.6 0.45 33.8 62.6 GSM8K 76.5 13.8 76.3 15.4 0.30 75.8 13.6 MATH-500 44.2 38.2 43.8 38.8 0.50 43.8 38.8 Minerva Math 21.2 44.9 20.9 44.9 0.55 21.0 45.6 GSM-Plus 57.4 20.2 57.2 22.0 0.40 56.9 20.6
+
+Table 12: Full Probe-only threshold-sweep results. Accuracy and routing rate r are percentages; route-matched points use the closest r after sweeping τ in 0.05 increments. 
+
+Signal NQ HotpotQA Mean entropy 0.626 0.629 Max entropy 0.626 0.624 Std entropy 0.623 0.625 Sequence log-probability 0.615 0.620 Answer margin 0.529 0.516 Tokens to answer 0.514 0.539 Knowledge score s 0.644 0.678 
+
+s + entropy (deployed) 0.671 0.686 
+
+Table 13: Uncertain-Band AUROC of each candidate sig-nal and of the deployed feature set, on the same queries as Figure 4. Single signals are scored in whichever direction is predictive; the last two rows are five-fold cross-validated. summarize, so we keep the entropy group rather than add a second view of the same quantity. The knowledge score alone reaches 0.644 and 0.678 , above every individual draft signal, and combining it with the en-tropy statistics adds 2.7 and 0.8 points. This is the direct ev-idence that the draft carries information the pre-generation state does not: neither source is redundant with the other. Within the entropy group the choice of summary matters little—mean entropy alone comes within 0.002 AUROC of the three-statistic head—so the gain comes from measuring generation confidence at all, not from a particular moment of its distribution. 
+
+E.3 Classifier Family 
+
+Table 14 varies the classifier while holding the four features fixed. Two things follow. First, every learned head clears the knowledge-score floor, and by far the most on mathematics: about one point of AUROC on QA against roughly eleven on mathematics, where the pre-generation score alone is barely better than chance. The second stage is therefore doing most of its work exactly where the first stage has least to say. Second, the choice of head is not load-bearing. On QA the 
+
+QA Math Classifier Qwen3 Llama3 Qwen3 Llama3 Knowledge score alone 0.683 0.712 0.567 0.574 Linear (deployed) 0.695 0.723 0.674 0.684 
+
+Quadratic 0.696 0.723 0.667 0.675 Cubic 0.696 0.723 0.667 0.670 Random forest 0.694 0.721 0.674 0.680 Gradient boosting 0.694 0.718 0.672 0.628 MLP (32) 0.695 0.709 0.621 0.637 
+
+Table 14: Five-fold out-of-fold AUROC inside the Uncertain Band when the second-stage classifier is swapped on iden-tical features, measured on the Uncertain-Band portion of the QA and mathematics training data. The first row is the pre-generation knowledge score used alone, as a floor. Bold marks the best learned head per column. families span 0.2 and 1.4 points for Qwen3-8B and Llama-3.1-8B; the spread is wider on mathematics, but so are the intervals there, and the 95% confidence intervals of the com-peting heads overlap in every column. The linear head is the best in one of the four settings and within 0.1 points of the best in the other three, while more expressive families buy nothing systematic—the MLP is the weakest head on two of four. We therefore deploy the linear head: the discriminative content is in the features, not in the model that combines them. Because this comparison is run on held-out folds of the training data, its absolute values are not comparable with the evaluation-set figures of Table 13; the classifier choice, like every other design decision, is made without consulting the evaluation sets. 
+
+## F Complete Experimental Record 
+
+Table 15 expands Table 1 with the change of every cell rela-tive to TIR within the same block: absolute percentage points for accuracy and relative percentages for all other metrics. Qwen3-8B Llama-3.1-8B Task Dataset Policy Over% ↓ Harm% ↓ r%↓ c ↓ Acc% ↑ TF Over% ↓ Harm% ↓ r%↓ c ↓ Acc% ↑ TF 
+
+> QA
+
+NQ TIR 61.6 17.7 100.0 1.15 43.0 32.4 96.1 27.5 100.0 1.50 45.1 40.3 Probe-only 35.0 ↓43.2% 10.8 ↓39.0% 77.1 ↓22.9% 0.99 ↓13.9% 43.6 ↑0.6pp 34.4 ↓64.2% 11.9 ↓56.7% 56.7 ↓43.3% 0.92 ↓38.7% 45.3 ↑0.2pp 
+
+Adaptive-TIR 27.4 ↓55.5% 8.8 ↓50.3% 68.6 ↓31.4% 0.93 ↓19.1% 44.1 ↑1.1pp 28.8 ↓70.0% 10.6 ↓61.5% 52.1 ↓47.9% 0.85 ↓43.3% 45.4 ↑0.3pp 
+
+HotpotQA TIR 75.1 15.6 100.0 2.24 43.2 
+
+29.3 99.7 33.8 100.0 2.63 37.0 31.5 Probe-only 34.0 ↓54.7% 9.6 ↓38.5% 76.1 ↓23.9% 1.78 ↓20.5% 42.9 ↓0.3pp 35.7 ↓64.2% 15.9 ↓53.0% 65.1 ↓34.9% 1.77 ↓32.7% 38.1 ↑1.1pp 
+
+Adaptive-TIR 27.9 ↓62.8% 8.2 ↓47.4% 70.0 ↓30.0% 1.67 ↓25.4% 42.7 ↓0.5pp 31.3 ↓68.6% 14.6 ↓56.8% 62.1 ↓37.9% 1.71 ↓35.0% 38.2 ↑1.2pp 
+
+TriviaQA TIR 65.4 9.3 100.0 1.12 74.7 65.7 99.8 14.9 100.0 1.84 75.1 73.8 Probe-only 25.2 ↓61.5% 4.5 ↓51.6% 52.6 ↓47.4% 0.72 ↓35.7% 75.6 ↑0.9pp 21.4 ↓78.6% 6.1 ↓59.1% 31.5 ↓68.5% 0.71 ↓61.4% 75.7 ↑0.6pp 
+
+Adaptive-TIR 18.1 ↓72.3% 3.4 ↓63.4% 42.9 ↓57.1% 0.62 ↓44.6% 75.3 ↑0.6pp 15.7 ↓84.3% 4.8 ↓67.8% 25.7 ↓74.3% 0.60 ↓67.4% 76.0 ↑0.9pp 
+
+PopQA TIR 75.1 14.1 100.0 2.05 37.8 
+
+24.0 93.7 29.9 100.0 1.49 33.2 30.8 Probe-only 44.8 ↓40.3% 10.6 ↓24.8% 85.5 ↓14.5% 1.91 ↓6.8% 37.4 ↓0.4pp 31.8 ↓66.1% 15.9 ↓46.8% 66.6 ↓33.4% 1.06 ↓28.9% 33.8 ↑0.6pp 
+
+Adaptive-TIR 35.3 ↓53.0% 8.8 ↓37.6% 80.5 ↓19.5% 1.84 ↓10.2% 37.5 ↓0.3pp 28.6 ↓69.5% 15.0 ↓49.8% 64.1 ↓35.9% 1.02 ↓31.5% 34.0 ↑0.8pp 
+
+> Math
+
+GSM8K TIR 54.8 1.7 100.0 0.96 93.3 94.8 73.8 7.6 100.0 1.52 74.7 75.5 Probe-only 3.9 ↓92.9% 0.4 ↓76.5% 7.1 ↓92.9% 0.10 ↓89.6% 94.6 ↑1.3pp 8.0 ↓89.2% 1.5 ↓80.3% 15.4 ↓84.6% 0.28 ↓81.6% 76.3 ↑1.6pp 
+
+Adaptive-TIR 2.4 ↓95.6% 0.2 ↓88.2% 4.6 ↓95.4% 0.04 ↓95.8% 94.8 ↑1.5pp 6.3 ↓91.5% 1.2 ↓84.2% 13.8 ↓86.2% 0.22 ↓85.5% 76.5 ↑1.8pp 
+
+MATH-500 TIR 37.1 0.9 100.0 0.65 85.8 88.2 88.7 29.1 100.0 2.06 43.8 40.6 Probe-only 4.6 ↓87.6% 0.1 ↓88.9% 13.6 ↓86.4% 0.08 ↓87.7% 87.4 ↑1.6pp 15.3 ↓82.8% 6.8 ↓76.6% 38.8 ↓61.2% 0.85 ↓58.7% 43.8 ↑0.0pp 
+
+Adaptive-TIR 4.5 ↓87.9% 0.0 ↓100.0% 13.0 ↓87.0% 0.07 ↓89.2% 87.5 ↑1.7pp 13.3 ↓85.0% 6.4 ↓78.0% 38.2 ↓61.8% 0.80 ↓61.2% 44.2 ↑0.4pp 
+
+Minerva Math TIR 47.9 2.1 100.0 0.75 37.0 35.5 85.5 45.5 100.0 1.68 22.8 
+
+18.5 Probe-only 22.3 ↓53.4% 1.3 ↓38.1% 45.2 ↓54.8% 0.37 ↓50.7% 37.4 ↑0.4pp 40.5 ↓52.6% 21.2 ↓53.4% 44.9 ↓55.1% 0.78 ↓53.6% 20.9 ↓1.9pp 
+
+Adaptive-TIR 20.8 ↓56.6% 1.0 ↓52.4% 42.2 ↓57.8% 0.28 ↓62.7% 37.8 ↑0.8pp 38.2 ↓55.3% 20.0 ↓56.0% 44.9 ↓55.1% 0.73 ↓56.5% 21.2 ↓1.6pp 
+
+GSM-Plus TIR 62.4 2.7 100.0 0.98 77.2 78.4 80.7 13.9 100.0 1.59 56.1 55.4 Probe-only 5.0 ↓92.0% 0.3 ↓88.9% 8.4 ↓91.6% 0.12 ↓87.8% 78.4 ↑1.2pp 13.9 ↓82.8% 3.7 ↓73.4% 22.0 ↓78.0% 0.37 ↓76.7% 57.2 ↑1.1pp 
+
+Adaptive-TIR 2.7 ↓95.7% 0.0 ↓100.0% 5.8 ↓94.2% 0.04 ↓95.9% 78.5 ↑1.3pp 11.7 ↓85.5% 3.2 ↓77.0% 20.2 ↓79.8% 0.32 ↓79.9% 57.4 ↑1.3pp 
+
+Table 15: Per-cell changes relative to TIR , expanding Table 1. Values are identical to the main table; annotations give the change vs. TIR within the same block (absolute pp for accuracy, relative % for all other metrics; green = better, red = worse). 
+
+TF : accuracy of the Tool-Free baseline, shown once per block as a reference for all three policies; it is a reference column and receives neither bold nor annotations. Bold marks the best value per column within each block. 
+
+## G Baselines, Latency, and Limitations 
+
+G.1 Baseline Gate Implementations 
+
+Verbal P (Yes) . The verbalized self-knowledge baseline asks the model directly, appending a single self-assessment instruction to the question: 
+
+{question} Do you know the answer to this question from your own knowledge, without any tools? Answer with a single word: Yes or No. 
+
+This is rendered as the only user message under the same conditions as the probe input—chat template with the gen-eration prompt appended, and thinking disabled for Qwen3 (Appendix C.1). Both estimates are taken without genera-tion, at the final prompt position; the verbal baseline differs in that its prompt carries the self-assessment instruction and its estimate is read from the output distribution rather than from the hidden state. We score the answer without generating it. Applying a log-softmax to the logits at the final prompt position, we pool the first-token ids of {“Yes”, “ Yes”, “yes” } and of {“No”, “ No”, “no” } and contrast them, 
+
+P (Yes) = σ(︄ log ∑︂ 
+
+t∈Yes 
+
+pt − log ∑︂ 
+
+t∈No 
+
+pt)︄ .
+
+Normalizing over the two options rather than the full vocab-ulary keeps the score well behaved when probability mass sits on tokens that are neither “Yes” nor “No”. 
+
+FLARE and DRAGIN. Both generation-time triggers are taken from their public implementations and run unmodified apart from the backbone and the retriever, which are replaced by the ones used throughout this paper so that all policies query identical tool infrastructure (Appendix B.2). 
+
+G.2 Baseline Operating Points 
+
+Neither baseline exposes a call budget directly. FLARE and DRAGIN fire retrieval from a trigger evaluated during gen-eration, so the number of executed calls is an outcome of decoding rather than a setting. We therefore tuned each base-line’s trigger threshold so that its realized retrieval count and generation length came as close to Adaptive-TIR ’s as we could bring them, and we report the operating point reached this way. Exact budget matching is not attainable under a generation-time trigger, and this is a limitation of the com-parison in Table 5. What makes the comparison interpretable despite this is the direction of the residual mismatch. In 15 of the 16 
+
+baseline–setting comparisons, Adaptive-TIR is simultane-ously more accurate and cheaper, so it is not buying accuracy with extra tool use. The single exception is Qwen3-8B on PopQA against FLARE, where Adaptive-TIR is 11 .7 points more accurate while executing 0.25 more calls per query. The accuracy gap over these triggers therefore cannot be attributed to an unequal tool budget. 
+
+G.3 Additional Routing Baselines 
+
+On 500 questions per QA dataset, we compare against routers built on other signals. A sequence log-probability router reaches 46 .9% (Qwen3-8B) and 42 .4% (Llama-3.1-8B) accuracy against 47 .4% and 42 .4% for Adaptive-TIR 
+
+refit on the same data, but spends 686 and 241 routing to-kens per query against 4.7 and 2.3. Question-complexity and retrieval-confidence routers reach 46 .2% /40 .0% and at best 46 .6% /40 .1% . Replacing the linear probe with non-linear ones gives no consistent gain (Qwen3-8B AUROC 
+
+0.824 linear, 0.826 best nonlinear). We did not evaluate semantic-entropy routing or a router that directly optimizes the accuracy–cost trade-off. G.4 Latency Measurement Protocol 
+
+What is timed. Latency is reported as single-user latency, not throughput. Generation is timed one query at a time, with continuous batching disabled, so the numbers describe a user waiting for one answer rather than a server amortizing many. Measurements run on one H200 GPU in bfloat16 , and the dense retriever runs on the same host, so the local-retrieval panel contains no network latency. The probe and the short draft are not inside that timer. Each was measured separately as a constant and added afterwards, so a policy’s latency is 
+
+T = Tgen + Tgate + ρunc Tdraft + ¯ c T tool ,
+
+where ρunc is the fraction of queries reaching the Uncertain Band and ¯c the mean executed calls per query. The gate— one forward pass with no generation—costs 33 –35 ms, and the 80 -token draft costs 0.18 s on Qwen3-8B and 0.14 s on Llama-3.1-8B. Both are small enough that the routing over-head is dominated by whatever generation the chosen policy then performs. 
+
+The search-API panel is a substitution, not a run. We did not execute the pipeline against a hosted search API. We measured what one such call costs and substituted it for the retrieval round-trip in the local measurements, leaving every other component unchanged. The substituted constant, 
+
+6.75 s per realized call, is the mean of twelve sequential SerpAPI calls issued with real NQ test queries against the Google engine. Twelve calls is a small sample and a hosted API’s latency varies with load and network conditions, so the right reading of that panel is how the savings scale as a tool becomes expensive, not a prediction of latency for any particular deployment. 
+
+G.5 Limitations 
+
+Four limitations bound what these results establish. First, supervision is not free: fitting a probe requires paired Tool-Free rollouts, and while the label budget can be cut to a single rollout per question (Appendix C.4), it cannot be cut to zero. Second, the probe is model- and domain-specific. Its layer and weights are refit for each backbone and for each of the two domains, so the method transfers while the weights do not. Third, every operating point—the label threshold, the band boundaries, and the classifier—is fixed on training data from these two backbones, and the confidence intervals we report (Appendix B.5) cover variation from repeated generation on a fixed question set, not the uncertainty of having drawn that set, and are uncorrected for testing sixteen settings. Fourth, the setting is single-turn: we study one question answered under one policy, and we do not examine multi-turn agen-tic use, where invocation decisions compound and an early unnecessary call can shape everything after it. 
+
+G.6 Qualitative Examples 
+
+Two paired rollouts illustrate how an unnecessary call turns a correct answer into an incorrect one, and that it happens for different reasons in the two domains. NQ: “what year did seven nation army come out” Gold: 2003 
+
+Tool-Free ✓ TIR ×
+
+<think> The Seven Nation Army is a song by The White Stripes. I remember that the song was part of their album “Elephant,” which was released in 2003. [...] Let me think about the song “Seven Nation Army.” I believe it was on the “Elephant” album, which was released in 2003. [...] So the answer should be 2003. </think> <answer> 2003 </answer> <think> I know it’s a song by The White Stripes. Let me confirm the release year. I should use the search function to check. [...] The song is from their album “De Stijl”, which came out in 2001. So the answer is 2001. </think> <tool_call> {"name": "search", "arguments": {"query": "Seven Nation Army release year"}} </tool_call> <tool_response> [five passages on cover versions, remixes, and the origin of the title; none states a release year] 
+
+</tool_response> <think> From the search results [...] One of the passages men-tions that the album “De Stijl” was released in 2001, and “Seven Nation Army” is from that album. [...] everything points to 2001. 
+
+</think> <answer> 2001 </answer> 
+
+Table 16: A harmful search call on Qwen3-8B. The retrieved passages do not contain the release year, yet the model attributes to them a claim they never make and abandons the answer it had reached unaided. Trajectories are abridged; wording is unchanged. 
+
+GSM8K: “Carly had 80 cards, 2/5 of the cards had the letter A [...] How many of the cards had the letter D on them?” Gold: 9
+
+Tool-Free ✓ TIR ×
+
+[...] assigned to D: Cards with D = 9 .
+
+Final Verification. Let’s confirm that the total number of cards adds up to 80: 32 ( A) + 24 ( B) + 15 ( C) + 9 ( D) = 80 . This confirms our calculation is accurate. 
+
+9
+
+<think> Let’s try to solve this problem step by step using multiple python code calls . So, Carly has 80 cards total. [...] Let me write a Python code snippet for that. </think> <tool_call> {"code": "2/5 * 80"} → 32.0 <think> so 2/5 of 80 is 32 [...] the remaining cards after remov-ing those with A would be 80 - 32. </think> <tool_call> 
+
+{"code": "80 - 32"} → 48 <think> Now, 1/2 of these remaining cards have the letter B. 
+
+</think> <tool_call> {"code": "1/2 * 48"} → 24.0 <think> subtracting those from the remaining cards gives us 48 - 24. </think> <tool_call> {"code": "48 - 24"} → 24 <think> The problem states that 5/8 of these have the letter C. 
+
+</think> <tool_call> {"code": "5/8 * 24"} → 15.0 <think> Subtracting those from the remaining 24 cards gives us 24 - 15. </think> <tool_call> {"code": "24 - 15"} → round budget exhausted; the trajectory ends without an answer 
+
+Table 17: An over-called arithmetic problem on Qwen3-8B, which the model solves unaided in every one of its Tool-Free 
+
+rollouts. Under TIR it announces at the outset that it will use several code calls and then spends one on each elementary operation, reasoning correctly between them. Every returned value is right, but the round budget is spent before the final answer is written. Here the cost of over-calling is not a wrong tool result but the budget it consumes.

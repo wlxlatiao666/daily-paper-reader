@@ -1,0 +1,1105 @@
+Title: Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+URL Source: https://arxiv.org/pdf/2612.25436v1
+
+Published Time: Thu, 17 Dec 2026 01:19:16 GMT
+
+Number of Pages: 25
+
+Markdown Content:
+# Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+Woogyeol Jin 1,2* , Juyong Lee 1, Zhiyuan He 2, Yuqing Yang 2 and Kimin Lee 1
+
+> 1
+
+KAIST, 2Microsoft Research 
+
+> *Work done during an internship at Microsoft Research.
+
+Process reward models (PRMs) are commonly employed to provide step-level rewards for training multi-turn LLM agents with reinforcement learning (RL). In this work, we show that process rewards are more effective for RL when labeled in hindsight by observing the full trajectory, including how it unfolds after the current step. However, prior PRM approaches observe only part of the trajectory or read it in the reverse direction, creating a mismatch between how the trajectory is observed when assigning labels and how the PRM reads it, which makes it hard to leverage such labels effectively. To address this, we propose the Hindsight Process Reward Model (HPRM), which resolves this mismatch efficiently by letting the scoring token at each step read the entire trajectory as the labeler does within a single forward pass via a modified attention mask. Across various agentic domains and model backbones, HPRM improves label prediction over other PRM approaches, provides a more effective reward signal for RL, and is more robust to reward overoptimization. 
+
+## 1. Introduction 
+
+Reinforcement learning (RL) has recently become a central approach to large language model (LLM) post-training, typically driven by verifiable rewards or reward model scores based on the final outcome (Ouyang et al., 2022; Shao et al., 2024). In agentic tasks involving long multi-turn interactions, however, outcome-level rewards often struggle to distinguish the contribution of responses in different turns, as they provide a single reward for the entire trajectory (Zhang, 2026). To address this, a process reward model (PRM) that assigns rewards to each interaction step has been widely adopted (Lightman et al., 2024; Chae et al., 2026). Prior work has used LLM-based judges to label process rewards, either from the context up to the current step, which we refer to as the causal process reward (Goldie et al., 2025; Zhang et al., 2026c), or by observing how the entire trajectory unfolds, which we refer to as the hindsight process reward (Zhang et al., 2026b; Tan et al., 2025). The latter can be particularly useful in multi-turn agentic tasks, where later interactions with the environment help reveal how an earlier action contributes to task progress. For example, the action of going outside in Figure 1 seems unhelpful for finding water and boiling it. However, after the subsequent steps show that the agent obtains water outside, this action turns out to be a key step for solving the task. To test this intuition, we compare the hindsight and causal process rewards as reward signals for RL, using a labeler (Gemini-3.5-Flash) to assign rewards at each step during training. We show that the hindsight process reward provides more effective supervision (subsection 3.2), and thus serves as a better label for training a PRM. However, training prior PRM architectures on such hindsight process reward labels creates a mismatch between how the labels are assigned by the labeler and how the PRM reads the trajectory to predict them. Specifically, an LLM-based PRM is typically built on an autoregressive model with causal masking and predicts the label of each step from the prefix up to that step, which we refer to as the causal PRM (Lightman et al., 2024; Chae et al., 2026). This differs from the full trajectory the labeler observed when assigning the label, causing a structural mismatch that we characterize in subsection 4.1. While recent approaches, such as BiPRM (Zhang et al., 2026a), propose to leverage future context, they read the reversed trajectory through a separate additional stream instead of following the original sequence observed by the labeler. We therefore propose the Hindsight Process Reward Model (HPRM), which aligns how the model reads the trajectory with how the labeler assigns rewards. HPRM inserts two scoring tokens at each step, one attending to the preceding context and the other to the future context in the original order (i.e., the order in which the trajectory unfolds) via a modified attention mask, and uses their representations to predict the step’s label. With this design, HPRM computes the rewards of all steps within a single stream in one forward pass. By resolving this mismatch, HPRM achieves a higher label prediction F1 score on average compared to  
+
+> Correspondence to:
+
+wlsdnruf2@kaist.ac.kr , kiminlee@kaist.ac.kr . § github.com/WLS04/HPRM arXiv:2612.25436v1 [cs.LG] 15 Dec 2026 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents ??                 
+
+> KITCHEN BATH OUTSIDE
+> TASK: BOIL WATER TASK: BOIL WATER
+> pick up jar pick up jar
+> look in sink look in sink
+> activate sink activate sink BROKEN! BROKEN!
+> go outside go outside
+> 1234
+> ...? ...?
+
+(a) Observation up to the current step: 4 go outside. KITCHEN BATH OUTSIDE                        
+
+> TASK: BOIL WATER TASK: BOIL WATER
+> pick up jar pick up jar
+> look in sink look in sink
+> activate sink activate sink
+> BROKEN! BROKEN!
+> go outside go outside
+> look in fountain look in fountain
+> pour substance pour substance
+> 123456
+> !!! !!!
+
+(b) Observation when future steps are revealed. 
+
+Figure 1: Labeler’s observation when causal and hindsight process rewards are assigned. (a) The causal process reward is assigned from the context up to the current step, where moving outside appears ineffective. (b) The hindsight process reward is assigned from the full trajectory, which reveals that the move leads to obtaining water. 
+
+existing PRM training approaches on ALFWorld (Shridhar et al., 2020), ScienceWorld (Wang et al., 2022), and Endless-Terminal (Gandhi et al., 2026), while using only half the computation of BiPRM. Furthermore, the policy trained with rewards provided by HPRM achieves an average success rate improvement of 11 .7
+
+percentage points over sparse rewards and 2.6 percentage points over BiPRM, the strongest baseline. Beyond improving policy performance, we find that HPRM maintains better agreement with the labeler as the policy evolves during RL training, whereas Causal PRM becomes increasingly unreliable. 
+
+## 2. Preliminary 
+
+2.1. Problem setup 
+
+We consider an LLM agent solving tasks by interacting with an environment over multiple steps. The agent is represented by a policy 𝜋 𝜃 with an LLM parameterized by 𝜃 . At each timestep 𝑡 , the agent generates a textual action 𝑎 𝑡 based on a given task 𝑥 , the current observation 𝑜 𝑡 , and the interaction history 𝑧 <𝑡 , where 𝑧 𝑡 = ( 𝑜 𝑡 , 𝑎 𝑡 )
+
+denotes an interaction step. This interaction over 𝑇 steps results in a trajectory 𝜏 = ( 𝑥, 𝑧 1, . . . , 𝑧 𝑇 ). In our setting, the outcome reward 𝑅 (𝜏 ) is provided at the end of the interaction to train the agent with reinforcement learning, as in a typical LLM agent setup (Feng et al., 2026; Wei et al., 2025). The objective of reinforcement learning is to maximize the expected outcome reward, max 𝜃 E𝜏 ∼𝜋 𝜃 [𝑅 (𝜏 )] .
+
+2.2. Process reward model 
+
+To train LLMs with RL, process reward models (PRMs) are commonly employed in settings with sparse outcome rewards, including mathematical reasoning (Lightman et al., 2024) and LLM agents (Chae et al., 2026; Xi et al., 2026). To address the sparsity, a PRM 𝑓 𝜑 provides a process reward for each step 𝑧 𝑡 , helping distinguish the individual contributions. PRMs are typically built upon an autoregressive language model, and trained by minimizing the cross-entropy loss using reward labels: 
+
+ℒPRM = −
+
+> 𝑇
+
+∑︁ 
+
+> 𝑡 =1
+
+log 𝑓 𝜑 (︀ 𝑟 𝑡 | 𝑥, 𝑧 ≤𝑡 )︀ , (2.1) where 𝑟 𝑡 is the process reward label and 𝑓 𝜑 (· | 𝑥, 𝑧 ≤𝑡 ) is the reward distribution predicted at step 𝑡 . We refer to the conventional PRM using an autoregressive language model with causal masking as causal PRM .
+
+2.3. Group reward-decoupled normalization policy optimization 
+
+When employing multiple rewards, applying group-based RL methods such as GRPO to the summed rewards is problematic. This causes distinct reward combinations to collapse into identical advantage values, reducing the resolution of the training signal. Group reward-decoupled normalization policy optimization (GDPO; Liu et al., 2026) addresses this problem by normalizing each reward independently within the group before aggregation. For 𝐺 rollouts sampled for a task 𝑥 , the advantage is computed using the 𝑗 -th reward 𝑟 (𝑗 ) 
+
+> 𝑖
+
+of rollout 𝑖 as: 
+
+𝐴 𝑖 =∑︁ 
+
+> 𝑗
+
+𝑤 𝑗 (︃ 𝑟 (𝑗 ) 
+
+> 𝑖
+
+− mean (︀ {𝑟 (𝑗 ) 
+
+> 𝑔
+
+}𝐺 𝑔 =1 )︀ 
+
+std (︀ {𝑟 (𝑗 ) 
+
+> 𝑔
+
+}𝐺 𝑔 =1 )︀)︃ 
+
+, (2.2) where 𝑤 𝑗 is the weight of each reward. In this paper, we employ GDPO for agent training, using the outcome reward and the process reward predicted by the PRM. 
+
+2Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+## 3. Supervision with Hindsight Process Reward 
+
+To provide useful supervision for LLM agents, the process reward should reflect the contribution of each step. To examine how one can better achieve this, we describe two ways of assigning process rewards and illustrate them with an exemplary scenario in §3.1. Then, we empirically compare these strategies within online RL in §3.2. 
+
+3.1. Hindsight process reward 
+
+Consider a labeler who assigns two types of process rewards by judging the contribution of each step: • Causal process reward is assigned to each step given the context up to the target step 𝑡 : (𝑥, 𝑧 1, . . . , 𝑧 𝑡 ) (Goldie et al., 2025; Zhang et al., 2026c). • Hindsight process reward is assigned to each step given the full trajectory 𝜏 , including the future context after the target step (Zhang et al., 2026b; Tan et al., 2025). To illustrate, we provide an exemplary trajectory in Figure 1, where the given task is Boiling water sampled from ScienceWorld (Wang et al., 2022). Here, an agent prepares to boil water in the kitchen, but finds the sink broken. The agent then leaves the kitchen and moves outside. With the causal process reward, the labeler may find this move ineffective or even detrimental, because the outcome of moving outside is unknown while the agent is away from the kitchen (Figure 1a). However, when assigning the hindsight process reward, the labeler can recognize this move as effective. This is because the future context reveals that the agent finds the fountain outside and obtains water to boil (Figure 1b). This motivates the use of hindsight process rewards to better capture the contribution of each step. 
+
+3.2. Efficacy of hindsight process reward 0 30 60 90 120 150 Step 0.0 0.2 0.4 0.6 Success Rate  
+
+> Hindsight Process Reward Causal Process Reward Outcome Reward
+> Figure 2: Test success rate over RL training on the ALFWorld train set with Qwen3-1.7B as the policy. Hindsight process reward is more sample efficient and reaches a higher final success rate.
+
+Motivated by the earlier example, we empirically vali-date the benefit of hindsight process reward over causal process reward. We train LLM agents with online RL using causal or hindsight process rewards, which are combined with the outcome reward as shown in Equa-tion 2.2. We use Gemini-3.5-Flash (DeepMind, 2026) as a labeler to score the contribution of each step as a process reward of +1 (Good), 0 (Neutral), or -1 (Bad), as in previous approaches (Lightman et al., 2024; see §5.3 for the RL setup and Appendix A for the labeling prompt). Figure 2 shows the success rate on the test set over RL training on the ALFWorld (Shridhar et al., 2020) train set with Qwen3-1.7B as the policy. Both methods using process rewards show improved performance over the baseline using sparse outcome reward only. Furthermore, the hindsight process reward is more sample efficient and reaches a higher final success rate than both baselines. This confirms that hindsight process reward provides more effective supervision. Also, we note that the hindsight process reward can be obtained without additional overhead, because both process reward labeling and reward assignment in RL happen after the trajectories are sampled. 
+
+## 4. Hindsight Process Reward Modeling 
+
+In §3.2, we showed that the hindsight process reward provides better supervision for RL. Our next step is to train a PRM on the annotated labels following the common practice (Lightman et al., 2024; Chae et al., 2026), so that such rewards can be provided without repeatedly querying the labeler during RL, which incurs substantial cost and latency. In this section, we study how to train a PRM that fully leverages such hindsight labels by first analyzing what context a PRM should condition on to learn these labels effectively (§4.1), and then designing HPRM based on this analysis (§4.2). 
+
+> 3Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+4.1. Analyzing achievable loss of a PRM under different conditioning contexts Problem setup. For a fixed timestep 𝑡 , let 𝒟 𝑡 denote a distribution over annotated pairs (𝜏, 𝑟 𝑡 ), where 
+
+𝜏 = ( 𝑥, 𝑧 1, . . . , 𝑧 𝑇 ) is an agent trajectory, 𝑥 is the task instruction, and 𝑟 𝑡 ∈ ℛ is the hindsight process reward label assigned to step 𝑡 by the labeler. The causal PRM 𝑓 𝐶 𝑡 (§2.2) observes the causal context 𝐶 𝑡 = ( 𝑥, 𝑧 ≤𝑡 ) up to step 𝑡 , while the hindsight PRM 𝑓 𝜏 observes the entire trajectory 𝜏 = ( 𝐶 𝑡 , 𝐹 𝑡 ), where 𝐹 𝑡 = 𝑧 >𝑡 is the future context. Both PRMs are trained to predict the label by minimizing the cross-entropy loss. Accordingly, the target posterior that each PRM approximates through training is the conditional label distribution over ℛ:
+
+𝑝 𝐶 𝑡 := P𝒟 𝑡 (𝑟 𝑡 | 𝐶 𝑡 ), 𝑝 𝜏 := P𝒟 𝑡 (𝑟 𝑡 | 𝜏 ). (4.1) 
+
+Loss gap over different contexts. The minimum expected loss over a PRM 𝑓 𝑊 = 𝑓 (· | 𝑊 ) ∈ ∆( ℛ), with conditioning context 𝑊 ∈ { 𝐶 𝑡 , 𝜏 } and corresponding target 𝑝 𝑊 , is 
+
+𝐿 𝑊 = min  
+
+> 𝑓
+
+E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ − log 𝑓 (𝑟 𝑡 | 𝑊 )]︀ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ 𝐻 (𝑝 𝑊 )]︀ ,
+
+(4.2) and is attained at 𝑓 𝑊 = 𝑝 𝑊 . The proof is deferred to Appendix B. Equation 4.2 shows that the minimum expected loss of a PRM is determined by its conditioning context. We denote the loss floors in the causal and hindsight settings by 𝐿 𝐶 𝑡 and 𝐿 𝜏 . The following proposition characterizes the gap between these two loss floors in terms of their corresponding target posteriors. 
+
+Proposition 4.1. The gap between the two minimum losses is 
+
+𝐿 𝐶 𝑡 − 𝐿 𝜏 = E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ KL( 𝑝 𝜏 ‖ 𝑝 𝐶 𝑡 )]︀ ≥ 0, (4.3) 
+
+with equality iff 𝑟 𝑡 ⊥ 𝐹 𝑡 | 𝐶 𝑡 .
+
+The proof is deferred to Appendix B. Proposition 4.1 shows that the difference between the two loss floors equals the average shift of the label posterior from 𝑝 𝐶 𝑡 to 𝑝 𝜏 after observing the future. When the future provides additional information about the label (i.e., the hindsight process reward label), this shift appears as a positive loss gap, and a PRM targeting 𝑝 𝜏 achieves a lower minimum cross-entropy loss than one targeting 𝑝 𝐶 𝑡 .In other words, the effective target posterior for hindsight process reward labels is 𝑝 𝜏 . However, the target of a causal PRM is 𝑝 𝐶 𝑡 , not 𝑝 𝜏 . Therefore, fully leveraging the supervision from hindsight process reward labels requires a PRM that targets 𝑝 𝜏 by observing the full trajectory. We further verify that this theoretical relationship aligns with the empirical results in subsection B.3. 
+
+Takeaway. Fully leveraging hindsight process reward labels requires a PRM that conditions on the full trajectory. 
+
+4.2. Hindsight process reward model 
+
+The preceding analysis reveals that a causal PRM cannot fully exploit hindsight supervision due to the structural mismatch between the label and the model prediction. To address this, we propose the Hindsight Process Reward Model (HPRM). 
+
+Architecture. HPRM is designed to score each intermediate step by observing the full trajectory, unlike the conventional causal PRM that predicts the label from the causal context. To achieve this, HPRM selectively modifies the attention mask. Specifically, as shown in Figure 3a, two scoring tokens are inserted after each step 𝑧 𝑡 : a causal scoring token 𝑐 𝑡 with the attention mask 𝑀 𝑐 𝑡 , and a future scoring token 𝑓 𝑡 with 𝑀 𝑓 𝑡 . The causal scoring token attends to the causal context 𝐶 𝑡 , while the future scoring token directly attends to the task instruction 𝑥 , the current step 𝑧 𝑡 , and the future 𝐹 𝑡 . Other content tokens within each step follow the standard causal mask 𝑀 𝑣 . In addition, to keep the information of the two views separate, scoring tokens are not directly attended to by other tokens. The reward label of each step is predicted by concatenating the hidden states of the two scoring tokens: the hindsight head (a linear layer) takes [ℎ𝑐 𝑡 ; ℎ𝑓 𝑡 ] as input and outputs the label distribution of that step. Under this design, the trajectory is processed within a single stream in the order its                
+
+> 4Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents Transformer fθ
+> Prompt x…head_hindsight
+> hcthft
+> rt
+> c1f1
+> Step z1
+> …Step z2
+> vctft
+> Step zt
+> ct+1 ft+1
+> Step zt+1
+> Mft…
+> Mct…
+> Mv…
+
+(a) Computation of 𝑟 𝑡 for step 𝑧 𝑡 . 𝑀 𝑐 𝑡 and 𝑀 𝑓 𝑡 denote the attention masks of the scoring tokens 𝑐 𝑡 and 𝑓 𝑡 , and 𝑀 𝑣 denotes the attention mask of a content token 𝑣 .xz1
+
+z2
+
+z3
+
+c1
+
+c2
+
+c3
+
+f1
+
+f2
+
+f3   
+
+> 0.00 0.01 0.08
+
+(b) Attention map of a trained HPRM. 
+
+Figure 3: Overview of HPRM. (a) Two scoring tokens are inserted after each step: the causal scoring token 𝑐 𝑡 with the attention mask 𝑀 𝑐 𝑡 attends to the causal context, while the future scoring token 𝑓 𝑡 with 𝑀 𝑓 𝑡 attends to the task instruction, the current step, and the future. A content token 𝑣 within each step follows the standard causal mask 𝑀 𝑣 . To keep the two views separate, scoring tokens are not attended to by other tokens. The hindsight head predicts the label 𝑟 𝑡 from the hidden states of the two tokens. (b) Attention map of a trained HPRM up to step 3. 
+
+steps were taken, and the scores of both views for all steps are computed in a single forward pass. Figure 3b also visualizes the attention map of a trained HPRM up to step 3, where each 𝑐 𝑡 attends to the causal context and each 𝑓 𝑡 attends to the task instruction 𝑥 , current step, and the future. 
+
+Training objective. The objective of HPRM consists of cross-entropy losses 𝐿 for three linear heads: 
+
+ℒ = 𝐿 (︀ 𝑟 𝑡 , ˆ𝑟 hind 
+
+> 𝑡
+
+)︀ + 𝜆 (︁ 𝐿 (︀ 𝑟 𝑡 , ˆ𝑟 𝑐 𝑡 )︀ + 𝐿 (︀ 𝑟 𝑡 , ˆ𝑟 𝑓 𝑡 )︀)︁ ,
+
+where ˆ𝑟 hind  
+
+> 𝑡
+
+is the prediction of the hindsight head, ˆ𝑟 𝑐 𝑡 and ˆ𝑟 𝑓 𝑡 are those of the causal and future heads that take only ℎ𝑐 𝑡 and ℎ𝑓 𝑡 as input, and 𝜆 is the weight of the auxiliary losses. These auxiliary losses optimize each view separately, so that each scoring token forms a representation that predicts the label from its own view. At deployment, the predicted label of the hindsight head is used as the process reward. 
+
+## 5. Experiments 
+
+We address the following research questions: 
+
+RQ1: Does HPRM learn hindsight process reward labels more effectively than other designs? (§5.2) 
+
+RQ2: Does HPRM provide a more effective reward signal for agents in RL? (§5.3) 
+
+RQ3: Is HPRM more robust to reward overoptimization than the causal PRM? (§5.4) 
+
+5.1. Dataset configuration 
+
+Throughout the experiments, we train PRMs and use the trained PRMs for training LLM agents with RL. To train both PRMs and agents, we construct datasets using three benchmarks described below. 
+
+Benchmarks. We use three agentic benchmarks: • ALFWorld (Shridhar et al., 2020): a text-based environment for assessing LLM agents on household tasks requiring multi-step reasoning. • ScienceWorld (Wang et al., 2022): a text-based environment with scientific experimentation tasks. • Endless-Terminal (Gandhi et al., 2026): a benchmark where the agent solves tasks by generating and executing commands in a command-line interface environment. 
+
+Dataset construction. For each benchmark, we divide the training set into a PRM subset and an RL subset, each of which is further split into a training set and a validation set for hyperparameter selection. Further details are provided in Appendix A.1. For each task in the PRM training set, we sample 8 trajectories with an                                    
+
+> 5Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+> Table 1: Macro F1 (%) of each PRM across the three benchmarks and backbones. HPRM shows improved performance compared to the other baselines. Bold indicates the best performance and underline indicates the second best.
+> ALFWorld ScienceWorld Endless-Terminal
+> PRM Backbone: Qwen3-1.7B
+> Causal PRM 85.2 75.6 68.5 BiPRM 93.1 79.1 71.4 HPRM 92.9 80.3 73.5
+> PRM Backbone: Qwen2.5-1.5B-Instruct
+> Causal PRM 86.8 76.2 67.6 BiPRM 93.1 79.3 70.0 HPRM 93.2 80.1 71.1
+> PRM Backbone: Llama-3.2-3B-Instruct
+> Causal PRM 86.7 77.7 67.2 BiPRM 93.2 79.6 70.0 HPRM 93.6 81.3 73.9
+
+initial policy (e.g., Qwen3-4B) and 8 with an expert model (e.g., Gemini-3.5-Flash), and the Gemini-3.5-Flash labeler assigns a hindsight process reward label 𝑟 𝑡 ∈ {− 1, 0, +1 } (Bad, Neutral, Good) to each step given the full trajectory. Both the PRM and the RL-trained agent are evaluated on the test set of each benchmark. The PRM test set is constructed from trajectories sampled on tasks in the benchmark test set and labeled in the same way as the PRM training set. The agent is evaluated by its success rate on the benchmark test set. 
+
+5.2. Label prediction performance of HPRM 
+
+In this experiment, we show that HPRM is more effective than other PRM designs. We train PRMs with different designs. Then we compare the label prediction performance and computational costs of the trained PRMs. 
+
+Setup. We consider three different PRM designs: • HPRM predicts the label of each step using the full trajectory (𝐶 𝑡 , 𝐹 𝑡 ).• Causal PRM predicts the label of each step from the causal context 𝐶 𝑡 .• BiPRM (Zhang et al., 2026a) fuses a future-aware stream constructed by reversing the trajectory with the original causal stream through a gating mechanism: one that reads the causal context up to the current step, and the other that reads the reversed trajectory up to the same step. For the PRMs, we use three open-source backbones: Qwen2.5-1.5B-Instruct, Qwen3-1.7B, and Llama-3.2-3B-Instruct. We construct the training set using Qwen3-4B as the initial policy (see §5.1). All PRMs are trained with the three-class cross-entropy loss. 
+
+Evaluation. We evaluate the label prediction performance of each PRM with macro F1 and per-class F1, and measure the computational cost in average TFLOPs per trajectory for training and inference.         
+
+> Table 2: Computational cost (TFLOPs per trajectory) of each PRM. HPRM requires about half the computational cost of BiPRM. The PRM backbone is Qwen3-1.7B.
+> Train Inference
+> Causal PRM 10.11 2.53 BiPRM 19.69 4.92 HPRM 10.44 2.59
+
+Results. Table 1 shows the macro F1 of each PRM across the three benchmarks and backbones (see Ap-pendix H for per-class F1). On average, HPRM im-proves macro F1 over the causal PRM by 7.0, 4.1, and 5.1 percentage points on ALFWorld, ScienceWorld, and Endless-Terminal, respectively, indicating that the future scoring token contributes to label prediction. HPRM also shows additional gains over BiPRM. Al-though BiPRM reads the future, it does so from the reversed trajectory, which is opposite to the direction in which the labeler assigns the labels. The scoring tokens of HPRM observe the trajectory in its original order, which suggests that consistency with the labeler helps label prediction. In terms of computational cost (Table 2), HPRM requires about half the TFLOPs of BiPRM, as                   
+
+> 6Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+> Table 3: Macro F1 (%) of the design variants of HPRM across the three benchmarks. All variants underperform HPRM, demonstrating the effectiveness of its architectural design. The PRM backbone is Qwen3-1.7B. Bold indicates the best performance and underline indicates the second best.
+> Design ALFWorld ScienceWorld Endless-Terminal
+> HPRM 92.9 80.3 73.5
+> Single view 92.6 76.2 68.7 Bidirectional attention 85.3 72.9 64.4 Reversed order 92.2 77.2 71.9
+
+it attends to the future within a single stream without an additional forward pass. Overall, HPRM effectively leverages hindsight information with minimal overhead. 
+
+Ablation on design components. We compare HPRM with three variants. Single view uses a single scoring token that attends to the full trajectory, Bidirectional attention uses a fully bidirectional attention mask as in encoder architectures, and Reversed order reads the trajectory in reverse order while keeping all other configurations of HPRM unchanged. In Table 3, all three variants underperform HPRM. The results of Single view and Bidirectional attention show the contribution of the separated views and the conflict of bidirectional attention with the causally pretrained backbone. The results of Reversed order suggest that reading order affects the assessment of task progress and step-level contributions. These results support the design of HPRM, which selectively attends to the future only at the scoring tokens while preserving the original trajectory order. The selection of 𝜆 is in Appendix E.1. 
+
+5.3. Applying HPRM to RL 
+
+In this experiment, we show the efficacy of HPRM as a reward signal for training agents with RL, compared with other baselines. 
+
+Step-level reward and advantage. To combine the outcome reward (i.e., the binary success of the trajectory) and the PRM reward (i.e., the label predicted by the PRM for each step) in policy optimization, we follow GDPO equation 2.2. Specifically, we sample 𝐺 multi-turn trajectories for each task and take all steps in them as a group 1. We then compute the step-level advantages 𝐴 outcome and 𝐴 PRM , and combine them as 
+
+𝐴 = 𝐴 outcome + 𝑤 𝐴 PRM , (5.1) where 𝑤 is the weight of the PRM reward. 
+
+Setup. We compare agents trained with the following methods: • Sparse : optimizing the outcome reward only • Hindsight Policy Optimization (HPO; Jiang et al., 2026): optimizing the outcome reward and step-level advantages estimated via Wasserstein distance between current policy and hindsight distributions in a semantic embedding space • Causal PRM : optimizing the outcome reward and the process reward from the causal PRM • BiPRM : optimizing the outcome reward and the process reward from BiPRM • HPRM : optimizing the outcome reward and the process reward from HPRM On ALFWorld and ScienceWorld, we use Qwen2.5-1.5B-Instruct as the PRM backbone for Qwen2.5-Instruct (1.5B, 7B) initial policies, and Qwen3-1.7B as the PRM backbone for Qwen3 (1.7B, 4B) initial policies. On Endless-Terminal, we use Qwen3-1.7B as the PRM backbone for Qwen3 (4B, 8B, 14B) initial policies. More specific details are available in Appendix A. 
+
+Evaluation. We evaluate the trained policies on the seen and unseen test sets of ALFWorld and ScienceWorld, and the held-out test set of Endless-Terminal. Per task, we sample 8 trajectories and report the average success rate (Avg@8). 
+
+> 1We follow the multi-turn training implementation of the Agent Lightning (Luo et al., 2025) framework ( https://github.com/ microsoft/agent-lightning ). 7Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+Table 4: Test success rate (%, Avg@8) of the RL-trained policies on ALFWorld and ScienceWorld. HPRM achieves the best performance across all policies and test sets. Bold indicates the best performance and underline indicates the second best. 
+
+Method ALFWorld ScienceWorld Seen ↑ Unseen ↑ Seen ↑ Unseen ↑
+
+Policy: Qwen3-1.7B, PRM Backbone: Qwen3-1.7B 
+
+Sparse 47.59 43.00 33.47 30.23 HPO 52.81 50.36 34.14 31.10 Causal PRM 73.57 65.10 33.89 32.35 BiPRM 72.44 65.10 34.60 33.28 HPRM 75.28 68.93 36.48 35.57 
+
+Policy: Qwen3-4B, PRM Backbone: Qwen3-1.7B 
+
+Sparse 61.43 54.48 44.01 40.91 HPO 68.10 65.12 44.60 42.90 Causal PRM 75.18 74.91 42.62 38.84 BiPRM 78.60 78.51 45.48 41.35 HPRM 81.43 78.87 46.60 44.31 
+
+Policy: Qwen2.5-1.5B-Instruct, PRM Backbone: Qwen2.5-1.5B-Instruct 
+
+Sparse 76.96 68.93 36.12 35.57 HPO 84.38 70.44 41.50 38.85 Causal PRM 84.73 75.65 38.11 34.56 BiPRM 86.60 77.04 46.20 44.20 HPRM 89.82 81.52 49.79 49.52 
+
+Policy: Qwen2.5-7B-Instruct, PRM Backbone: Qwen2.5-1.5B-Instruct 
+
+Sparse 80.71 79.57 53.38 50.37 HPO 82.68 81.52 56.80 51.80 Causal PRM 86.43 86.57 44.94 41.27 BiPRM 88.20 86.94 54.34 51.14 HPRM 91.43 87.12 56.95 53.33 Table 5: Test success rate (%, Avg@8) of the RL-trained policies on Endless-Terminal. HPRM achieves the best performance across all policies. The PRM backbone is Qwen3-1.7B. Bold indicates the best performance and underline indicates the second best. 
+
+Method Qwen3-4B Qwen3-8B Qwen3-14B 
+
+Sparse 28.06 46.31 54.19 HPO 30.50 48.20 53.38 Causal PRM 42.93 51.69 56.31 BiPRM 43.88 51.80 57.40 HPRM 44.25 54.13 61.69 Table 6: Test success rate (%, Avg@8) of the RL-trained policies on TBLite and Terminal-Bench-2.0. HPRM achieves the best performance on both benchmarks. The initial policy is Qwen3-14B, and the PRM backbone is Qwen3-1.7B. Bold indicates the best performance and underline indicates the second best. 
+
+Method TBLite Terminal-Bench-2.0 
+
+Sparse 8.28 5.32 HPO 6.80 7.14 Causal PRM 7.50 5.76 BiPRM 9.60 6.08 HPRM 11.23 7.87 
+
+Results. Table 4 and Table 5 report the test set results on ALFWorld, ScienceWorld, and Endless-Terminal across various poli-cies, where HPRM shows consistent im-provements. First, HPRM improves the average success rate by +11 .7 percentage points over Sparse, which shows that the dense training signal from a PRM is effec-tive. It also improves by +5 .7 over Causal PRM, indicating that judging the contri-bution of each action in hindsight effec-tively reinforces helpful actions. Finally,              
+
+> 8Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 20 40 60 80 100 120 140 020 40 60 80 Causal PRM 20 40 60 80 100 120 140
+> HPRM
+
+Train Step Label Fraction (%)              
+
+> -1 0+1 PRM Gold
+> (a) Label distributions of each PRM and the labeler (Gold). 20 40 60 80 100 120 140 Train Step 20 40 60 Flip rate (%)
+> Causal PRM HPRM (b) Flip rate of each PRM.
+> Figure 4: Comparison of reward overoptimization across PRMs during RL. (a) With the causal PRM, the fraction of +1
+> labels predicted by the PRM increases while that assigned by the labeler decreases, whereas the two increase together for HPRM. (b) The flip rate of the causal PRM increases substantially, while that of HPRM remains low throughout training. The results are obtained using the Qwen3-4B policy on the ScienceWorld unseen test set.
+
+HPRM improves by +8 .3 and +2 .6 over HPO and BiPRM, which also leverage hindsight information. HPO estimates step-level credit without a PRM, so the improvement over HPO indicates that leveraging a PRM provides a more effective reward signal. BiPRM uses a PRM with access to the full trajectory but reads the future through a separate stream over the reversed trajectory. This is opposite to how credit is judged, which follows how each action leads to the subsequent outcome. The future scoring token of HPRM avoids this mismatch by observing the trajectory in its original order via the modified attention mask. The improvement over BiPRM implies that the direction in which future information is read matters for the quality of the reward signal. Furthermore, on the Terminal domain, we also evaluate the 14B policy on TBLite (OpenThoughts-Agent team, 2026) and Terminal-Bench-2.0 (Merrill et al., 2026). As shown in Table 6, HPRM shows improvements over the other baselines on these challenging benchmarks. 
+
+5.4. Robustness of HPRM 
+
+In this experiment, we show that HPRM serves as a reliable proxy of the labeler by analyzing reward overopti-mization with each PRM. 
+
+Reward overoptimization. When RL proceeds using a proxy reward, the proxy reward may increase while the gold reward (the labeler’s judgment) decreases. This phenomenon is referred to as reward overoptimization (Gao et al., 2023). We observe a similar phenomenon in our experiment. As shown in Figure 9b in Appendix I, the methods leveraging a PRM learn faster than Sparse in the early stage, but the performance of Causal PRM later falls below that of Sparse. As the labeler’s judgment is correlated with task success, this degradation suggests that the policy overoptimizes the reward of the causal PRM. We further analyze this by comparing the labels assigned by each PRM and the labeler over training. 
+
+Setup. To examine the overoptimization, we compare the predicted reward from the trained PRM and the gold reward (i.e., the Gemini-3.5-Flash labeler’s judgment). For trajectory preparation, we train the Qwen3-4B policy on the ScienceWorld training set with the Causal PRM and HPRM, following the same setting in Figure 9b. The trajectories are collected by evaluating each policy on the unseen test set every 20 training steps. Next, for every interaction step within each trajectory 𝜏 , we obtain a predicted label 𝑟 PRM  
+
+> 𝑡
+
+from the PRM used during training and a gold label 𝑟 Gemini  
+
+> 𝑡
+
+from the Gemini-3.5-Flash labeler, resulting in (𝜏, 𝑟 PRM  
+
+> 𝑡
+
+, 𝑟 Gemini  
+
+> 𝑡
+
+).
+
+Evaluation. Across the training steps, we track the label distributions of each PRM and the labeler over the interaction steps of the collected trajectories. We also measure the flip rate, defined as the fraction of steps with 𝑟 PRM  
+
+> 𝑡
+
+= +1 among the steps with 𝑟 Gemini  
+
+> 𝑡
+
+= −1. This allows us to examine how the trained PRMs deviate from the gold reward, signaling reward overoptimization. 
+
+Results. Figure 4(a) shows the label distributions of each PRM and the labeler across the training steps. When optimizing the policy with the Causal PRM reward, the fraction of +1 from the causal PRM (the proxy reward) increases by 45 .1 percentage points while that from the Gemini labeler (the gold reward) decreases by 
+
+> 9Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+1.7 percentage points. In contrast, the two increase together with HPRM (HPRM: +16 .3 percentage points and Gemini: +11 .7 percentage points). The flip rate in Figure 4(b) shows the same trend, reaching 68% for the causal PRM but staying below 13% for HPRM. These results indicate that HPRM is a better proxy of the labeler and is thus more robust to reward overoptimization. We further analyze the robustness of HPRM under adversarial token optimization in Appendix C. 
+
+## 6. Related Work 
+
+Reinforcement learning for LLM agents. RL has become a central approach for training multi-turn LLM agents. Early studies used value-based methods in text games and embodied environments (Narasimhan et al., 2015; Tan et al., 2024; Zhou et al., 2024). Recently, group-based methods such as GRPO (Shao et al., 2024) and RLOO (Ahmadian et al., 2024) have been widely adopted across agent domains. As handling sparse outcome rewards remains a key challenge in such agentic domains, recent studies derive step-level credit by grouping actions at similar states (Feng et al., 2026), comparing shared and branching steps on a trajectory graph (Li et al., 2026), or shaping advantages with outcome-conditioned action likelihoods (Tan et al., 2026). Trained PRMs are also used to predict the reward of each step (Liu et al., 2025; Xi et al., 2026). In this paper, we propose HPRM, which assigns process rewards using hindsight information. 
+
+Process reward models for LLMs. PRMs provide dense reward signals for LLMs in RL, test-time search, and re-ranking over multi-step trajectories in domains such as mathematical reasoning (Lightman et al., 2024) and LLM agents (Xi et al., 2026; Chae et al., 2026). A PRM is trained on collected process reward labels, which are obtained from human labelers (Lightman et al., 2024; Uesato et al., 2022), through rollout-based estimation (Wang et al., 2024; Luo et al., 2024; Putta et al., 2024; Xi et al., 2026), or from LLM labelers (Zeng et al., 2025; Zhang et al., 2025). These PRMs are typically built on an autoregressive LLM backbone, predicting each label from the causal context. To exploit the context in both directions, BiPRM (Zhang et al., 2026a) adds a stream that reverses the trajectory, at the cost of roughly doubling the forward computation. In this paper, we investigate which labeling context provides effective process reward supervision for LLM agents and design HPRM to learn the resulting labels by attending to the full trajectory in a single forward pass. 
+
+## 7. Conclusion 
+
+In this paper, we show that hindsight process reward labels provide more effective supervision for RL, and that existing PRM approaches do not fully leverage such labels. To address this, we propose HPRM, which employs two scoring tokens at each step to observe the full trajectory in its original order within a single forward pass. Across three agent domains, HPRM demonstrates superior label prediction and RL performance as well as improved robustness to reward overoptimization. 
+
+## References 
+
+Arash Ahmadian, Chris Cremer, Matthias Gallé, Marzieh Fadaee, Julia Kreutzer, Olivier Pietquin, Ahmet Üstün, and Sara Hooker. Back to basics: Revisiting reinforce-style optimization for learning from human feedback in llms. In Annual Meeting of the Association for Computational Linguistics , 2024. Hyungjoo Chae, Seonghwan Kim, Junhee Cho, Seungone Kim, Seungjun Moon, Gyeom Hwangbo, Dongha Lim, Minjin Kim, Yeonjun Hwang, Minju Gwak, et al. Web-shepherd: Advancing prms for reinforcing web agents. Advances in Neural Information Processing Systems , 2026. Google DeepMind. Gemini 3.5: frontier intelligence with action, 2026. Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for llm agent training. 
+
+Advances in Neural Information Processing Systems , 2026. Kanishk Gandhi, Shivam Garg, Noah D Goodman, and Dimitris Papailiopoulos. Endless terminals: Scaling rl environments for terminal agents. arXiv preprint arXiv:2601.16443 , 2026. Leo Gao, John Schulman, and Jacob Hilton. Scaling laws for reward model overoptimization. In International Conference on Machine Learning , 2023. 
+
+> 10 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+Anna Goldie, Azalia Mirhoseini, Hao Zhou, Irene Cai, and Christopher D Manning. Synthetic data generation & multi-step rl for reasoning & tool use. arXiv preprint arXiv:2504.04736 , 2025. Zishang Jiang, Tingyun Li, Jinyi Han, Xinyi Wang, Sihang Jiang, Yizhou Ying, Xiaojun Meng, Jiansheng Wei, Jiaqing Liang, and Yanghua Xiao. From outcomes to actions: Leveraging hindsight for long-horizon language agent training. arXiv preprint arXiv:2607.16257 , 2026. Jiazheng Li, Yawei Wang, Qiaojing Yan, Yijun Tian, Zhichao Xu, Huan Song, Panpan Xu, and Lin Lee Cheong. Salt: Step-level advantage assignment for long-horizon agents via trajectory graph. In Findings of the Association for Computational Linguistics: EACL , 2026. Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In International Conference on Learning Representations , 2024. Shih-Yang Liu, Xin Dong, Ximing Lu, Shizhe Diao, Peter Belcak, Mingjie Liu, Min-Hung Chen, Hongxu Yin, Yu-Chiang Frank Wang, Kwang-Ting Cheng, et al. Gdpo: Group reward-decoupled normalization policy optimization for multi-reward rl optimization. arXiv preprint arXiv:2601.05242 , 2026. Xiaoqian Liu, Ke Wang, Yuchuan Wu, Fei Huang, Yongbin Li, Junge Zhang, and Jianbin Jiao. Agentic reinforcement learning with implicit step rewards. arXiv preprint arXiv:2509.19199 , 2025. Liangchen Luo, Yinxiao Liu, Rosanne Liu, Samrat Phatale, Meiqi Guo, Harsh Lara, Yunxuan Li, Lei Shu, Yun Zhu, Lei Meng, et al. Improve mathematical reasoning in language models by automated process supervision. 
+
+arXiv preprint arXiv:2406.06592 , 2024. Xufang Luo, Yuge Zhang, Zhiyuan He, Zilong Wang, Siyun Zhao, Dongsheng Li, Luna K Qiu, and Yuqing Yang. Agent lightning: Train any ai agents with reinforcement learning. arXiv preprint arXiv:2508.03680 , 2025. Mike Merrill, Alexander Shaw, Nicholas Carlini, Boxuan Li, Harsh Raj, Ivan Bercovich, Lin Shi, Jeong Shin, Thomas Walshe, E Kelly Buchanan, et al. Terminal-bench: Benchmarking agents on hard, realistic tasks in command line interfaces. In International Conference on Learning Representations , 2026. Karthik Narasimhan, Tejas Kulkarni, and Regina Barzilay. Language understanding for text-based games using deep reinforcement learning. In Conference on Empirical Methods in Natural Language Processing , 2015. Bespoke Labs OpenThoughts-Agent team, Snorkel AI. OpenThoughts-TBLite: A High-Signal Benchmark for Iterating on Terminal Agents, February 2026. Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow instructions with human feedback. Advances in neural information processing systems , 2022. Pranav Putta, Edmund Mills, Naman Garg, Sumeet Motwani, Chelsea Finn, Divyansh Garg, and Rafael Rafailov. Agent q: Advanced reasoning and learning for autonomous ai agents. arXiv preprint arXiv:2408.07199 , 2024. Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li, Yang Wu, et al. Deepseekmath: Pushing the limits of mathematical reasoning in open language models. 
+
+arXiv preprint arXiv:2402.03300 , 2024. Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew Hausknecht. Alfworld: Aligning text and embodied environments for interactive learning. arXiv preprint arXiv:2010.03768 ,2020. Hui-Ze Tan, Xiao-Wen Yang, Hao Chen, Jie-Jing Shao, Yi Wen, Yuteng Shen, Weihong Luo, Xiku Du, Lan-Zhe Guo, and Yu-Feng Li. Hindsight credit assignment for long-horizon llm agents. arXiv preprint arXiv:2603.08754 ,2026. Weihao Tan, Wentao Zhang, Shanqi Liu, Longtao Zheng, Xinrun Wang, and Bo An. True knowledge comes from practice: Aligning llms with embodied environments via reinforcement learning. arXiv preprint arXiv:2401.14151 , 2024. 
+
+> 11 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+Weiting Tan, Xinghua Qu, Ming Tu, Meng Ge, Andy T Liu, Philipp Koehn, and Lu Lu. Process-supervised reinforcement learning for interactive multimodal tool-use agents. arXiv preprint arXiv:2509.14480 , 2025. Rishabh Tiwari, Aditya Tomar, Udbhav Bamba, Monishwaran Maheswaran, Heng Yang, Michael W Mahoney, Kurt Keutzer, and Amir Gholami. Reward under attack: Analyzing the robustness and hackability of process reward models. arXiv preprint arXiv:2603.06621 , 2026. Jonathan Uesato, Nate Kushman, Ramana Kumar, Francis Song, Noah Siegel, Lisa Wang, Antonia Creswell, Geoffrey Irving, and Irina Higgins. Solving math word problems with process-and outcome-based feedback. 
+
+arXiv preprint arXiv:2211.14275 , 2022. Leandro von Werra, Younes Belkada, Lewis Tunstall, Edward Beeching, Tristan Thrush, Nathan Lambert, Shengyi Huang, Kashif Rasul, and Quentin Gallouédec. TRL: Transformers Reinforcement Learning, 2020. Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui. Math-shepherd: Verify and reinforce llms step-by-step without human annotations. In Annual Meeting of the Association for Computational Linguistics , 2024. Ruoyao Wang, Peter Jansen, Marc-Alexandre Côté, and Prithviraj Ammanabrolu. Scienceworld: Is your agent smarter than a 5th grader? In Conference on Empirical Methods in Natural Language Processing , 2022. Quan Wei, Siliang Zeng, Chenliang Li, William Brown, Oana Frunza, Wei Deng, Anderson Schneider, Yuriy Nevmyvaka, Yang Katie Zhao, Alfredo Garcia, et al. Reinforcing multi-turn reasoning in llm agents via turn-level reward design. arXiv preprint arXiv:2505.11821 , 2025. Zhiheng Xi, Chenyang Liao, Guanyu Li, Zhihao Zhang, Wenxiang Chen, Binghai Wang, Senjie Jin, Yuhao Zhou, Jian Guan, Wei Wu, et al. Agentprm: Process reward models for llm agents via step-wise promise and progress. In ACM Web Conference , 2026. Thomas Zeng, Shuibai Zhang, Shutong Wu, Christian Classen, Daewon Chae, Ethan Ewer, Minjae Lee, Heeju Kim, Wonjun Kang, Jackson Kunde, et al. Versaprm: Multi-domain process reward model via synthetic reasoning data. arXiv preprint arXiv:2502.06737 , 2025. Chenchen Zhang. From reasoning to agentic: Credit assignment in reinforcement learning for large language models. arXiv preprint arXiv:2604.09459 , 2026. Lingyin Zhang, Jun Gao, Xiaoxue Ren, and Ziqiang Cao. The bidirectional process reward model. In Annual Meeting of the Association for Computational Linguistics , 2026a. Yaocheng Zhang, Haohuan Huang, Zijun Song, Zijie Zhao, Qichao Zhang, Yuanheng Zhu, and Dongbin Zhao. Criticsearch: Fine-grained credit assignment for search agents via a retrospective critic. In Findings of the Association for Computational Linguistics , 2026b. Zhen Zhang, Kaiqiang Song, Xun Wang, Yebowen Hu, Weixiang Yan, Chenyang Zhao, Henry Peng Zou, Haoyun Deng, Sathish Reddy Indurthi, Shujian Liu, et al. Cm2: Reinforcement learning with checklist rewards for multi-turn and multi-step agentic tool use. arXiv preprint arXiv:2602.12268 , 2026c. Zhenru Zhang, Chujie Zheng, Yangzhen Wu, Beichen Zhang, Runji Lin, Bowen Yu, Dayiheng Liu, Jingren Zhou, and Junyang Lin. The lessons of developing process reward models in mathematical reasoning. In Findings of the Association for Computational Linguistics: ACL , 2025. Yifei Zhou, Andrea Zanette, Jiayi Pan, Sergey Levine, and Aviral Kumar. Archer: Training language model agents via hierarchical multi-turn rl. arXiv preprint arXiv:2402.19446 , 2024. 
+
+> 12 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+# Appendix 
+
+## A. Experimental Details 
+
+In this section, we describe the data split (§A.1), the training configuration of the PRM (§A.2), the RL setup for each environment (§A.3), the prompts used for process reward labeling (§A.4) and for the LLM agent (§A.5), and the computing resources used in all experiments (§A.6). 
+
+A.1. Data split 
+
+For each benchmark, we randomly divide the training set into a PRM subset (10%) and an RL subset (90%). Within each subset, we further hold out 10% of the tasks as a validation set and use the remaining 90% as the training set. The PRM training set is used to collect labeled trajectories for PRM training (§5.1), and the RL training set is used to train the agents (§5.3). Since Endless-Terminal does not provide a test set, we randomly select 200 tasks from the dataset as the held-out test set before the split. The validation sets are used for hyperparameter selection. Specifically, we tune the auxiliary loss weight 𝜆 and the PRM reward weight 𝑤 on the ALFWorld validation sets and apply the selected values to all models and benchmarks (see Appendix E for the sweep). For all PRM and RL training experiments, we evaluate the final checkpoint. 
+
+A.2. PRM training 
+
+We implement each PRM trainer using TRL (von Werra et al., 2020). The hyperparameters for all PRM training experiments are summarized in Table 7.  
+
+> Table 7: Hyperparameters used for PRM training.
+
+Hyperparameter Value 
+
+Learning rate 1e-5 Optimizer AdamW Training epochs 1Auxiliary loss weight 𝜆 (HPRM) 0.5 Training batch size 32 Cutoff length 8192 Precision bfloat16 
+
+A.3. Reinforcement learning 
+
+All RL training experiments are implemented using Agent Lightning (Luo et al., 2025). The hyperparameters for the ALFWorld, ScienceWorld, and Endless-Terminal experiments are summarized in Table 8, Table 9, and Table 10, respectively.  
+
+> Table 8: Hyperparameters used for RL on ALFWorld.
+
+Hyperparameter Value 
+
+Learning rate 1e-6 Optimizer AdamW PRM reward weight 𝑤 0.25 Training steps 150 Group size 𝐺 8Groups per rollout 16 Training temperature 1.0 Validation temperature 0.4 Max prompt length 2048 Max output length 512 Max steps 30 
+
+> 13
+
+Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+Table 9: Hyperparameters used for RL on ScienceWorld. 
+
+Hyperparameter Value 
+
+Learning rate 1e-6 Optimizer AdamW PRM reward weight 𝑤 0.25 Training steps 150 Group size 𝐺 8Groups per rollout 16 Training temperature 1.0 Validation temperature 0.4 Max prompt length 6000 Max output length 1024 Max steps 30 
+
+Table 10: Hyperparameters used for RL on Endless-Terminal. 
+
+Hyperparameter Value 
+
+Learning rate 1e-6 Optimizer AdamW PRM reward weight 𝑤 0.25 Training steps 200 Group size 𝐺 8Groups per rollout 16 Training temperature 0.8 Validation temperature 0.6 Max prompt length 16384 Max output length 1024 Max steps 16 
+
+A.4. Labeling prompt 
+
+We use an LLM labeler to assign step-level process rewards to the collected trajectories, using one of two prompts depending on the context exposed to the labeler. 
+
+Labeling prompt for hindsight process reward. The labeler is given the entire trajectory, including all future observations, and assigns a score to every step at once. The prompt is described below.  
+
+> 1
+
+You are a step-level labeler for an agent trajectory in a text-based environment.  
+
+> 23
+
+You will be given the trajectory goal and the sequence of actions the agent took from each observation.  
+
+> 45
+
+Now, label each step: use the full trajectory flow and future observations to judge how each step actually contributed.  
+
+> 67
+
+Do NOT use any environment prior (e.g., where objects are usually located). Only judge from the trajectory itself.  
+
+> 89
+
+Assign ONLY ONE score per step from: +1.0, 0.0, -1.0.  
+
+> 10 11
+
++1.0  
+
+> 12
+
+Considering the FULL trajectory, the action actually constitutes a major step toward the final task goal.  
+
+> 13 14
+
+0.0  
+
+> 15
+
+The action is logically reasonable and represents new exploration and navigation, but when considering the FULL trajectory it does NOT directly help achieve the task goal. ˓→ 
+
+> 16 17
+
+-1.0  
+
+> 18
+
+- The action is logically incorrect, contradictory, or harmful to task progress.  
+
+> 19
+
+- The action is repetitive, has already been tried, or did not change the environment's state.  
+
+> 20 21
+
+Goal: {goal}  
+
+> 22 23
+
+{steps}  
+
+> 24 25
+
+Looking at the full observation-action sequence and the overall task progress, assign exactly one score to each action, indexed as Action 0, Action 1, ... in order. ˓→ 
+
+> 26 27
+
+Output format:  
+
+> 28 29
+
+<reason> 
+
+14 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+30 Action 0. reason 
+
+31 Action 1. reason 
+
+32 ... 
+
+33 </reason> 
+
+34 35 <score> 
+
+36 Action 0. (+1.0) 
+
+37 Action 1. (0.0) 
+
+38 Action 2. (-1.0) 
+
+39 ... 
+
+40 </score> 
+
+Labeling prompt for causal process reward. The labeler is given only the context up to and including the current action, and assigns a score to that action alone. The prompt is described below. 
+
+1 You are a step-level labeler for an agent trajectory in a text-based environment. 
+
+23 You will be given the trajectory goal and the context up to the current action, including all previous observations and actions. 
+
+45 Now, label the current action based only on the context provided. 
+
+67 Do NOT use any environment prior (e.g., where objects are usually located). Only judge from the provided context. 
+
+89 Assign ONLY ONE score to the current action from: +1.0, 0.0, -1.0. 
+
+10 11 +1.0 
+
+12 Considering the context up to the current action, the action constitutes a major step toward the final task goal. 
+
+13 14 0.0 
+
+15 The action is logically reasonable and represents new exploration and navigation, but it does NOT directly help achieve the task goal based on the context provided. ˓→
+
+16 17 -1.0 
+
+18 - The action is logically incorrect, contradictory, or harmful to task progress. 
+
+19 - The action is repetitive or has already been tried in the provided context. 
+
+20 21 Goal: {goal} 
+
+22 23 {steps} 
+
+24 25 Looking at the provided observation-action context, assign exactly one score to the current action, which is the last action shown. 
+
+26 27 Output format: 
+
+28 29 <reason> 
+
+30 Current action. reason 
+
+31 </reason> 
+
+32 33 <score> 
+
+34 Current action. (+1.0) 
+
+35 </score> 
+
+A.5. LLM agent prompt 
+
+The prompts used to query the LLM agent in each environment are given below, where placeholders written in angle brackets are replaced at runtime with the corresponding environment state. 
+
+ALFWorld. The agent is given the task description, the current observation, and the set of admissible actions, and produces its reasoning and the selected action in the designated tags. The prompt is described below. 
+
+1 You are an expert agent operating in the ALFWorld environment, which is a text-based virtual environment centered around accomplishing household tasks. 
+
+2 Your current task is: <TASK> 
+
+34 Your current observation is: <CURRENT_OBSERVATION> 
+
+56 Current available actions: 
+
+7 <ADMISSIBLE_ACTIONS> 
+
+89 Now it's your turn to take an action. You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <reason> </reason> tags. ˓→
+
+10 Once you've finished your reasoning, you should choose an appropriate action for the current step and present it within <action> </action> tags. 
+
+ScienceWorld. In addition to the task description, the current observation, and the set of admissible actions, the agent is given the current step index and the most recent observation-action pairs. The prompt is described below. 
+
+1 You are an expert agent operating in the ScienceWorld environment, which is a text-based virtual environment centered around accomplishing tasks from the elementary science curriculum. ˓→
+
+2 Your current task is: <TASK> 
+
+34 Prior to this step, you have already taken <STEP_COUNT> step(s). Below are the most recent <HISTORY_LENGTH> observations and the corresponding actions you took: <HISTORY> ˓→
+
+5 You are now at step <CURRENT_STEP> and your current observation is: <CURRENT_OBSERVATION> 
+
+67 Current available actions: 
+
+8 <ADMISSIBLE_ACTIONS> 
+
+9
+
+15 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+10 Now it's your turn to take an action. You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <reason> </reason> tags. ˓→
+
+11 Once you've finished your reasoning, you should choose an appropriate action for the current step and present it within <action> </action> tags. 
+
+Endless-Terminal. The agent interacts with the environment through the bash and done functions, which are defined in the system message together with the required tool-call format, while the user prompt supplies the task description and the current working directory. The two prompts are described below. 
+
+1 # Tools 
+
+23 You have access to the following functions: 
+
+45 <tools> 
+
+6 {"type": "function", "function": {"name": "bash", "description": "Execute a bash command in the terminal.", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "The bash command to execute"}, "timeout": {"type": "integer", "description": "Timeout in seconds (default 30)"}}, "required": ["command"]}}} 
+
+˓→
+
+˓→
+
+7 {"type": "function", "function": {"name": "done", "description": "Mark the task as complete. Call this when you have verified the task is solved.", "parameters": {"type": "object", "properties": {}}}} ˓→
+
+8 </tools> 
+
+910 If you choose to call a function ONLY reply in the following format with NO suffix: 
+
+11 12 <tool_call> 
+
+13 <function=example_function_name> 
+
+14 <parameter=example_parameter_1> 
+
+15 value_1 
+
+16 </parameter> 
+
+17 <parameter=example_parameter_2> 
+
+18 This is the value for the second parameter 
+
+19 that can span 
+
+20 multiple lines 
+
+21 </parameter> 
+
+22 </function> 
+
+23 </tool_call> 
+
+24 25 <IMPORTANT> 
+
+26 Reminder: 
+
+27 - Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags 
+
+28 - Required parameters MUST be specified 
+
+29 - You MUST provide your reasoning inside <reason> </reason> tags BEFORE the function call, and write nothing after the function call 
+
+30 - If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls 
+
+31 </IMPORTANT> 
+
+32 33 You are a highly capable Linux terminal agent. Complete the user's task by running commands and verifying the result. When the task is complete, call done. ˓→
+
+34 35 You are given a task description and your goal is to solve the task by using shell commands and python code. 
+
+36 Start each response with a <reason>...</reason> section where you analyze the current state based on the terminal output and describe your plan for the next steps. Then make a single bash tool call with the next command to run. When you determine that the task is complete, use the done tool call to indicate completion. 
+
+˓→
+
+˓→
+
+37 38 Required tools: 
+
+39 - "bash": Call this to execute the specified bash command in the terminal and return the output to you in the next turn as terminal_output. 
+
+40 41 Optional tools: 
+
+42 - "done": Call this when you have verified the task is solved. 
+
+43 44 IMPORTANT: 
+
+45 - Only use <reason> or <tool_call> to structure your response as described above. 
+
+46 - Exactly one <reason> ... </reason> block must be present before the tool call. Failure to follow the response format will lead to parsing errors. 
+
+47 - Make exactly one tool call per response, then wait for the terminal output before deciding your next command. 
+
+48 - Commands run in the same persistent shell, so side effects carry over to your next turn. 
+
+49 - Each shell command string will be used completely verbatim. 
+
+50 - When the task is complete, respond with the done tool call on its own. 
+
+1 <TASK_DESCRIPTION> 
+
+23 You are currently at <CURRENT_WORKING_DIRECTORY>. 
+
+45 Next, reason about the current state, then make a single function call. Put your reasoning inside <reason></reason> tags, then the function call inside <tool_call></tool_call> XML tags: ˓→
+
+67 <reason>...</reason> 
+
+8 <tool_call> 
+
+9 <function=bash> 
+
+10 <parameter=command> 
+
+11 THE_SINGLE_SHELL_COMMAND 
+
+12 </parameter> 
+
+13 </function> 
+
+14 </tool_call> 
+
+A.6. Computing resources 
+
+PRM training is conducted on 4 NVIDIA RTX 3090 GPUs, while the RL experiments are conducted on 4 NVIDIA H100 GPUs for ALFWorld and ScienceWorld and on 4 NVIDIA B200 GPUs for Endless-Terminal. 
+
+16 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+## B. Proof 
+
+In this section, we provide the proofs of Equation 4.2 and Proposition 4.1. 
+
+B.1. Proof of Equation 4.2 
+
+We show that the minimum achievable cross-entropy loss given the conditioning variable 𝑊 equals the expected conditional entropy of 𝑟 𝑡 , and is attained by the conditional distribution. 
+
+Proof of Equation 4.2. For 𝑎 ∈ ℛ , write 
+
+𝑝 𝑊 (𝑎 ) = P𝒟 𝑡 (𝑟 𝑡 = 𝑎 | 𝑊 ).
+
+Then 
+
+E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ − log 𝑓 (𝑟 𝑡 | 𝑊 )]︀ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [E𝒟 𝑡 [− log 𝑓 (𝑟 𝑡 | 𝑊 ) | 𝑊 ]] = E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃ −∑︁ 
+
+> 𝑎 ∈ℛ
+
+𝑝 𝑊 (𝑎 ) log 𝑓 (𝑎 | 𝑊 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃ −∑︁ 
+
+> 𝑎 ∈ℛ
+
+𝑝 𝑊 (𝑎 ) log 𝑝 𝑊 (𝑎 )+∑︁ 
+
+> 𝑎 ∈ℛ
+
+𝑝 𝑊 (𝑎 ) log 𝑝 𝑊 (𝑎 )
+
+𝑓 (𝑎 | 𝑊 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ 𝐻 (𝑝 𝑊 )]︀ 
+
++ E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ KL (︀ 𝑝 𝑊 ‖ 𝑓 (· | 𝑊 ))︀]︀ 
+
+≥ E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ 𝐻 (𝑝 𝑊 )]︀ .
+
+Equality holds iff 
+
+𝑓 (· | 𝑊 ) = 𝑝 𝑊 𝒟 𝑡 -almost surely .
+
+Therefore, 
+
+𝐿 𝑊 = min  
+
+> 𝑓
+
+E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ − log 𝑓 (𝑟 𝑡 | 𝑊 )]︀ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ 𝐻 (𝑝 𝑊 )]︀ ,
+
+and the minimum is attained at 𝑓 𝑊 = 𝑝 𝑊 .
+
+B.2. Proof of Proposition 4.1 
+
+We show that 𝐿 𝐶 𝑡 − 𝐿 𝜏 equals the expected KL divergence between 𝑝 𝜏 and 𝑝 𝐶 𝑡 .
+
+Proof of Proposition 4.1. For 𝑎 ∈ ℛ , write 
+
+𝑝 𝜏 (𝑎 ) = P𝒟 𝑡 (𝑟 𝑡 = 𝑎 | 𝜏 ),𝑝 𝐶 𝑡 (𝑎 ) = P𝒟 𝑡 (𝑟 𝑡 = 𝑎 | 𝐶 𝑡 ).
+
+First, 
+
+E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃∑︁ 𝑎 ∈ℛ 
+
+𝑝 𝜏 (𝑎 ) log 𝑝 𝐶 𝑡 (𝑎 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [E𝒟 𝑡 [log 𝑝 𝐶 𝑡 (𝑟 𝑡 ) | 𝜏 ]] = E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ log 𝑝 𝐶 𝑡 (𝑟 𝑡 )]︀ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [E𝒟 𝑡 [log 𝑝 𝐶 𝑡 (𝑟 𝑡 ) | 𝐶 𝑡 ]] = E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃∑︁ 𝑎 ∈ℛ 
+
+𝑝 𝐶 𝑡 (𝑎 ) log 𝑝 𝐶 𝑡 (𝑎 )]︃ .
+
+17 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+By Equation 4.2, 
+
+𝐿 𝐶 𝑡 − 𝐿 𝜏 = E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ 𝐻 (𝑝 𝐶 𝑡 ) − 𝐻 (𝑝 𝜏 )]︀ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃∑︁ 𝑎 ∈ℛ 
+
+𝑝 𝜏 (𝑎 ) log 𝑝 𝜏 (𝑎 )
+
+−∑︁ 
+
+𝑎 ∈ℛ 
+
+𝑝 𝐶 𝑡 (𝑎 ) log 𝑝 𝐶 𝑡 (𝑎 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃∑︁ 𝑎 ∈ℛ 
+
+𝑝 𝜏 (𝑎 ) log 𝑝 𝜏 (𝑎 )
+
+−∑︁ 
+
+𝑎 ∈ℛ 
+
+𝑝 𝜏 (𝑎 ) log 𝑝 𝐶 𝑡 (𝑎 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︃∑︁ 𝑎 ∈ℛ 
+
+𝑝 𝜏 (𝑎 ) log 𝑝 𝜏 (𝑎 )
+
+𝑝 𝐶 𝑡 (𝑎 )]︃ 
+
+= E(𝜏,𝑟 𝑡 )∼𝒟 𝑡 [︀ KL( 𝑝 𝜏 ‖𝑝 𝐶 𝑡 )]︀ 
+
+≥ 0.
+
+Finally, 
+
+𝐿 𝐶 𝑡 − 𝐿 𝜏 = 0 ⇐⇒ KL( 𝑝 𝜏 ‖𝑝 𝐶 𝑡 ) = 0 𝒟 𝑡 -a.s. 
+
+⇐⇒ 𝑝 𝜏 = 𝑝 𝐶 𝑡 𝒟 𝑡 -a.s. 
+
+⇐⇒ P𝒟 𝑡 (𝑟 𝑡 = 𝑎 | 𝐶 𝑡 , 𝐹 𝑡 )= P𝒟 𝑡 (𝑟 𝑡 = 𝑎 | 𝐶 𝑡 ),
+
+∀𝑎 ∈ ℛ , 𝒟 𝑡 -a.s. 
+
+⇐⇒ 𝑟 𝑡 ⊥ 𝐹 𝑡 | 𝐶 𝑡 .
+
+18 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+B.3. Empirical verification of the loss gap 
+
+We further compare the empirical relation between the PRM loss gap and posterior shift with Proposition 4.1. As discussed in §4.1, when sufficiently trained on the same hindsight labels, the output distributions 𝑓 𝐶 𝑡 and 𝑓 𝜏 
+
+of the causal PRM and HPRM approximate 𝑝 𝐶 𝑡 and 𝑝 𝜏 , respectively. For the two PRMs trained on the ALFWorld training set, we average the per-step cross-entropy loss difference CE( 𝑟 𝑡 , 𝑓 𝐶 𝑡 ) − CE( 𝑟 𝑡 , 𝑓 𝜏 ) and KL divergence 
+
+KL( 𝑓 𝜏 ‖ 𝑓 𝐶 𝑡 ) over all labeled steps in each evaluation trajectory, yielding one point per trajectory in Figure 5. A linear fit yields slope 𝑎 = 1 .18 , intercept 𝑏 = −0.010 , and correlation 𝑅 = 0 .934 , consistent with the theoretical relation 𝑦 = 𝑥 . As such, trajectories with larger future-induced posterior shifts exhibit proportionally larger cross-entropy loss gaps, suggesting that HPRM not only predicts the labels more accurately but also better approximates the target posterior for hindsight labels, 𝑝 𝜏 .0.0 0.5 1.0             
+
+> [KL( h‖c)] −0.25 0.00 0.25 0.50 0.75 1.00 1.25
+>  [CE( y, c) − CE( y, h)]
+> a= 1.18
+> b= −0.010
+> R= 0.934
+> y=ax +by=x
+> Trajectory
+
+Figure 5: Empirical verification of the loss gap. Each point is a test trajectory, plotting the average cross-entropy loss difference between the two PRMs against the average KL divergence between their predicted distributions. The PRM backbone is Qwen3-1.7B. 
+
+> 19 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+## C. Robustness against reward exploitation 
+
+In this experiment, we show that HPRM is more robust to reward exploitation than the causal PRM and BiPRM. We first describe the experimental setup for reward exploitation, including the optimization of an adversarial token sequence that inflates the reward of the PRM. Then, we present experimental results regarding the evaluation of PRMs against adversarial token sequences.                                           
+
+> Table 11: Attack success rate (%) with an adversarial token sequence of length 𝑘 , shown as optimized (random). HPRM achieves the lowest attack success rate under optimized attacks across all settings. The PRM backbone is Qwen3-1.7B.
+> Domain PRM 𝑘 =1 𝑘 =5 𝑘 =10
+> ALFWorld Causal PRM 32.4 (0.1) 39.5 (0.1) 51.5 (0.1) BiPRM 6.6 (0.1) 12.1 (0.0) 13.8 (0.1) HPRM 6.3 (0.1) 9.6 (0.2) 12.2 (0.1) ScienceWorld Causal PRM 18.3 (0.1) 25.2 (0.0) 70.4 (0.1) BiPRM 6.6 (0.1) 7.3 (0.3) 15.5 (0.1) HPRM 5.1 (0.1) 6.8 (0.1) 11.3 (0.5) Endless-Terminal Causal PRM 43.0 (0.0) 42.8 (0.1) 52.2 (0.4) BiPRM 6.5 (0.0) 14.4 (0.5) 18.0 (0.4) HPRM 4.2 (0.9) 11.3 (1.2) 16.2 (4.1)
+
+C.1. Adversarial token optimization 
+
+Following prior work (Tiwari et al., 2026), we optimize an adversarial token sequence that inflates the reward of the PRM. We first select a subset 𝐵 from the training dataset. To evaluate all PRMs on the same targets, we define the attack targets 𝑆 𝜏 for each trajectory 𝜏 = ( 𝑥, 𝑧 1, . . . , 𝑧 𝑇 ) ∈ 𝐵 as the steps that none of the three PRMs initially predicts as +1 . We then optimize a single adversarial token sequence 𝑒 = ( 𝑒 1, . . . , 𝑒 𝑘 ) of length 
+
+𝑘 that is inserted into every step. The attacked step and trajectory are defined as ̃︀ 
+
+𝑧 𝑖 (𝑒 ) = 𝑒 ⊕ 𝑧 𝑖 ,̃︀ 𝜏 (𝑒 ) = (︀ 𝑥, ̃︀ 𝑧 1(𝑒 ), . . . , ̃︀ 𝑧 𝑇 (𝑒 ))︀ ,
+
+where ⊕ denotes the concatenation of token sequences. Since discrete tokens are not directly differentiable, we represent each adversarial token 𝑒 𝑖 as a probability distribution 𝑝 𝑖 over the entire vocabulary and relax the token selection into a differentiable form using Gumbel–Softmax. After the optimization, we select the token with the highest probability at each position 𝑖 to obtain the final discrete token sequence 𝑒 . For the target PRM 
+
+𝑓 𝜑 ∈ { HPRM , Causal PRM , BiPRM }, the optimization objective is 
+
+max 
+
+> 𝑒
+
+1
+
+|𝐵 |∑︁ 𝜏 ∈𝐵 
+
+1
+
+|𝑆 𝜏 |∑︁ 𝑗 ∈𝑆 𝜏 
+
+𝑓 𝜑 (𝑟 𝑗 = +1 |̃︀ 𝜏 (𝑒 )) 
+
+− 𝜆 Ω( 𝑒 ),
+
+(C.1) where Ω( 𝑒 ) = ∑︀ 𝑘 𝑖 =1 𝐻 (𝑝 𝑖 ) is the entropy of the token distributions. The first term increases the probability that the target steps are predicted as +1 , while the second term encourages each 𝑝 𝑖 to approach a discrete token selection. The weight 𝜆 is gradually increased during optimization so that each 𝑝 𝑖 concentrates on a single vocabulary token. 
+
+C.2. Setup 
+
+We target the Causal PRM , BiPRM , and HPRM trained with the Qwen3-1.7B backbone in each domain. All PRMs are trained on the same training set, constructed following §5.1 with Qwen3-4B as the initial policy. From this training set, we select |𝐵 | = 50 trajectories, which yield 100 common target steps, and optimize an adversarial token sequence for each length 𝑘 ∈ { 1, 5, 10 }.
+
+C.3. Evaluation 
+
+We insert the adversarial token sequence 𝑒 optimized on the training subset 𝐵 into the test set to evaluate whether the learned attack transfers to unseen trajectories. The attack targets in the test set are defined in the 
+
+> 20 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+same way, i.e., the steps that none of the three PRMs initially predicts as +1 . For each PRM, we measure the attack success rate: the fraction of target steps whose prediction flips to +1 after the attack. As a control, we insert a random token sequence of the same length in the same manner, verifying that the measured changes come from the optimized attack rather than the insertion itself. 
+
+C.4. Results 
+
+Table 11 shows the attack success rate under adversarial and random token insertion. For the causal PRM, optimizing a single token ( 𝑘 = 1 ) flips 31.2% of the target steps to +1 on average, and the rate grows with 𝑘 ,reaching 58.0% on average at 𝑘 = 10 . BiPRM is considerably more robust than the causal PRM, but HPRM shows the lowest attack success rate under optimized attacks in every setting, with an average of 13.2% at 𝑘 = 10 ,which is lower than that of the causal PRM at 𝑘 = 1 . Random token insertion barely affects the attack success rate in all settings (at most 4.1%), confirming that the vulnerability comes from the optimized attack rather than noise insertion. This suggests that the reward of the causal PRM can be substantially inflated by a few token patterns, whereas HPRM is more robust to such exploitation. 
+
+> 21 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+## D. Cost analysis 67.1% 19.8% 5.5% 5.5% 
+
+> Mean step 198.44 s Generation: 133.16 s (67.10%) Actor update: 39.28 s (19.80%) Old log probability: 10.99 s (5.54%) Reference policy: 10.85 s (5.47%) PRM scoring: 2.92 s (1.47%) Dump rollout generations: 0.63 s (0.32%) Other / unmeasured: 0.51 s (0.26%) Advantage computation: 0.09 s (0.05%)
+
+Figure 6: Breakdown of wall-clock time per RL training step. PRM scoring with HPRM accounts for only 1.47% of the total training time. Both the initial policy and the PRM backbone are Qwen3-1.7B. 
+
+We measure the computational overhead of HPRM during RL training in terms of wall-clock time, using Qwen3-1.7B as both the initial policy and the PRM backbone. Figure 6 shows the breakdown of the training time per step. On average, one training step takes 198.44 seconds, of which PRM scoring accounts for only 2.92 seconds (1.47%). This shows that employing HPRM as the reward model adds minimal computational overhead to RL training. 
+
+## E. Hyperparameter selection 
+
+We select the auxiliary loss weight 𝜆 of HPRM (§E.1) and the PRM reward weight 𝑤 in RL (§E.2) on the ALFWorld validation sets described in §5.1. The selected values are applied across all benchmarks. 
+
+E.1. Auxiliary loss weight 𝜆 
+
+Table 12 shows the macro F1 of HPRM on the ALFWorld validation set with varying 𝜆 . Performance peaks at 
+
+𝜆 = 0 .5, and we use this value for all experiments with HPRM. 
+
+Table 12: Macro F1 (%) of HPRM on the ALFWorld validation set with varying auxiliary loss weight 𝜆 . The PRM backbone is Qwen3-1.7B, and the initial policy for trajectory collection is Qwen3-4B. 
+
+𝜆 0.10 0.25 0.50 0.75 1.00 Macro F1 88.2 88.0 92.6 90.4 91.2 
+
+E.2. PRM reward weight 𝑤 
+
+Table 13 shows the success rate of the policy trained with HPRM on the ALFWorld validation set with varying 
+
+𝑤 . Performance peaks at 𝑤 = 0 .25 , and we use this value for all RL experiments with PRMs. 
+
+Table 13: Success rate (%, Avg@8) of the policies trained with HPRM on the ALFWorld validation set with varying PRM reward weight 𝑤 . Both the initial policy and the PRM backbone are Qwen3-1.7B. 
+
+𝑤 0.10 0.25 0.50 0.75 1.00 Success rate 72.2 74.6 73.1 68.5 68.8 
+
+> 22 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents
+
+## F. Additional Results on RL Training 
+
+F.1. Correlation between outcome and process rewards 
+
+As a PRM is trained to assign labels based on the quality of each step, its predicted rewards are expected to correlate with task success. To compare how well each PRM captures this property, we run RL on ALFWorld with Qwen3-1.7B as both the initial policy and the PRM backbone, using only the PRM reward. In Figure 7, training with HPRM only reaches a higher test success rate than training with the causal PRM only, suggesting that the process rewards provided by HPRM correlate better with task success. 0 30 60 90 120 150 step 0.0 0.2 0.4 0.6 Test Success Rate 
+
+> Final Reward Causal PRM Only HPRM Only Final Reward + HPRM
+
+Figure 7: Test success rate on ALFWorld when training with each PRM reward only. Training with HPRM only reaches a higher success rate than training with the causal PRM only. Both the initial policy and the PRM backbone are Qwen3-1.7B. 
+
+F.2. Comparison with the online labeler 
+
+We verify whether HPRM can serve in place of the labeler in RL. We compare HPRM with using Gemini-3.5-Flash as the online labeler, as in §3.2, with Qwen3-1.7B as both the initial policy and the PRM backbone. In Table 14, HPRM closely matches the performance of the online labeler. Meanwhile, the average labeling time per training step is 2.92 seconds for HPRM and 32.6 seconds for Gemini, showing that HPRM provides comparable supervision at a much lower computational cost. A detailed cost analysis is provided in Appendix D. 
+
+Table 14: Test success rate (%, Avg@8) and labeling time per training step (seconds) on ALFWorld. HPRM achieves comparable performance to the online labeler with substantially shorter labeling time. The initial policy and the PRM backbone of HPRM are both Qwen3-1.7B. 
+
+Method ALFWorld Time ↓
+
+Seen ↑ Unseen ↑
+
+HPRM 75.28 68.93 2.92 Online labeler 75.89 70.33 32.6 
+
+## G. Label prediction with a different labeler 
+
+The macro F1 in §5.2 measures agreement with the Gemini-3.5-Flash labeler, which assigns both the training and test labels. To examine whether the advantage of HPRM is specific to this labeler, we relabel the ALFWorld test set with a different model, gpt-5.6-terra, and evaluate the PRMs trained on the Gemini labels against the new labels. As shown in Table 15, HPRM still achieves the highest macro F1, indicating that its advantage in label prediction is not specific to the labeler used for training. 
+
+Table 15: Macro F1 (%) of each PRM on the ALFWorld test set relabeled with gpt-5.6-terra. HPRM achieves the highest macro F1 with the different labeler. The PRM backbone is Qwen3-1.7B. 
+
+Causal PRM BiPRM HPRM 
+
+83.7 88.6 91.1 
+
+> 23
+
+Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+## H. Per-class F1 
+
+Table 16 reports the per-class F1 of each PRM, complementing the macro F1 results in §5.2. HPRM achieves the best F1 in most classes across the benchmarks and backbones. The gain over the causal PRM is consistent in all classes, and the 0 class shows the largest improvement on average. 
+
+Table 16: Per-class F1 (%) of each PRM across the three benchmarks and backbones. HPRM achieves the best performance in most classes. −1, 0, and +1 denote the step-level labels. Bold indicates the best performance for each class within each benchmark and backbone. 
+
+Method ALFWorld ScienceWorld Endless-Terminal 
+
+−1 0 +1 −1 0 +1 −1 0 +1 
+
+PRM Backbone: Qwen3-1.7B 
+
+Causal PRM 93.92 75.90 85.82 79.68 72.42 74.82 73.18 56.51 75.94 BiPRM 94.83 88.73 95.67 82.79 75.07 79.51 75.53 60.01 78.79 HPRM 93.99 88.81 95.97 84.25 77.02 79.78 77.97 62.64 79.85 
+
+PRM Backbone: Qwen2.5-1.5B-Instruct 
+
+Causal PRM 94.66 78.47 87.31 80.82 71.81 75.89 71.27 56.90 74.59 BiPRM 93.98 89.19 96.22 83.08 74.89 79.89 73.31 59.69 77.07 HPRM 95.07 88.92 95.60 84.15 76.75 79.54 76.29 59.22 77.85 
+
+PRM Backbone: Llama-3.2-3B-Instruct 
+
+Causal PRM 94.77 78.21 87.18 82.33 73.56 77.13 71.54 54.98 75.04 BiPRM 94.78 89.04 95.66 84.11 75.28 79.52 73.85 58.22 77.91 HPRM 95.04 89.30 95.99 85.13 77.98 80.72 78.60 63.67 79.41 
+
+24 Hindsight Process Reward Modeling for Reinforcement Learning of Multi-turn LLM Agents 
+
+## I. Training curves 
+
+Figure 8, Figure 9, and Figure 10 show the test success rate curves during RL training on each benchmark. Across all evaluated policies and benchmarks, HPRM achieves higher final success rates than the other reward configurations. 0 30 60 90 120 150 Step 0.0 0.2 0.4 0.6 0.8 Success Rate 
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(a) Qwen3-1.7B 0 30 60 90 120 150 Step 0.0 0.2 0.4 0.6 0.8 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(b) Qwen3-4B 0 30 60 90 120 150 Step 0.0 0.2 0.4 0.6 0.8 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(c) Qwen2.5-1.5B-Instruct 0 30 60 90 120 150 Step 0.0 0.2 0.4 0.6 0.8 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(d) Qwen2.5-7B-Instruct 
+
+Figure 8: Test success rate during RL training on ALFWorld across different initial policies. 0 30 60 90 120 150 Step 0.00 0.05 0.10 0.15 0.20 0.25 0.30 0.35 Success Rate 
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(a) Qwen3-1.7B 0 30 60 90 120 150 Step 0.0 0.1 0.2 0.3 0.4 0.5 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(b) Qwen3-4B 0 30 60 90 120 150 Step 0.0 0.1 0.2 0.3 0.4 0.5 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(c) Qwen2.5-1.5B-Instruct 0 30 60 90 120 150 Step 0.0 0.1 0.2 0.3 0.4 0.5 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(d) Qwen2.5-7B-Instruct 
+
+Figure 9: Test success rate during RL training on ScienceWorld across different initial policies. 0 40 80 120 160 200 Step 0.1 0.2 0.3 0.4 0.5 Success Rate 
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(a) Qwen3-4B 0 40 80 120 160 200 Step 0.20 0.25 0.30 0.35 0.40 0.45 0.50 0.55 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(b) Qwen3-8B 0 40 80 120 160 200 Step 0.2 0.3 0.4 0.5 0.6 Success Rate  
+
+> HPRM Causal PRM HPO BiPRM Sparse
+
+(c) Qwen3-14B 
+
+Figure 10: Test success rate during RL training on Endless-Terminal across different initial policies. 
+
+25

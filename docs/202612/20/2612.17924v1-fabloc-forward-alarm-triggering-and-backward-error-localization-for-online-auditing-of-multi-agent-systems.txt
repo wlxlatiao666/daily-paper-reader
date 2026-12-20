@@ -1,0 +1,2484 @@
+FABLoc: Forward Alarm Triggering and Backward Error Localization for Online
+Auditing of Multi-Agent Systems
+Taiyu Zhu, Yifan Wu∗, Weilin Jin, Ying Li∗
+Peking University, Beijing, China
+2601210850@stu.pku.edu.cn, yifanwu@pku.edu.cn, 2401112012@stu.pku.edu.cn, li.ying@pku.edu.cn
+Abstract
+Multi-agent systems solve complex tasks through sustained
+interaction, yet local errors can propagate through execu-
+tion and ultimately cause task failure. Most prior work relies
+on post-hoc failure attribution using complete trajectories,
+thereby preventing failures from being detected during exe-
+cution. Recent studies have begun to audit trajectories online
+during execution. With only a growing prefix available, ev-
+idence revealing a decisive error may not emerge until later
+steps. Existing online approaches to general task failures ei-
+ther identify the alarmed step as the error or return alarm and
+localization in a single prediction, leaving their temporal gap
+implicit. To address this gap, we propose FABLoc, a cou-
+pled two-stage framework that decomposes online auditing
+into forward alarm triggering and backward error localization.
+Based on step representations from a frozen text encoder, the
+forward stage compares each observed state with its normal
+prediction and models the first alarm from the increase in
+evidence over its preceding maximum. The backward stage
+matches observed deviations to candidate states in the prefix
+and selectively aggregates their support to localize the de-
+cisive error. Selective gradient coupling allows localization
+supervision to refine the representations used for alarm trig-
+gering. On AFTraj-2K, FABLoc improves Exact-F1 by 7.89
+points and reduces ASS by about 51% over AgentForesight-
+7B, while achieving an auditing latency of 0.0147 s/step. It
+also achieves the best performance on Who&When.
+Code — https://github.com/taiyu-zhu/FABLoc
+Introduction
+Multi-agent systems solve complex tasks through sustained
+interactions among agents (Wu et al. 2024; Hong et al. 2024;
+Li et al. 2023). Because each step can shape later actions, a
+local error may affect many subsequent steps (Cemri et al.
+2025; Zhang et al. 2025b; Zhu et al. 2026b). Failure at-
+tribution therefore seeks to identify the decisive error in a
+failed trajectory (Zhang et al. 2025b; Zhu et al. 2026b; Chen
+et al. 2026). Existing methods predominantly operate post
+hoc, analyzing completed executions through log analysis,
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+Math
+Coding
+Agentic
+TASKS
+Multi-Agent System
+Successful Trajectory
+Failed Trajectory
+Post-hoc
+FABLoc
+Prior Online
+After Completion
+Step-Aligned
+Uniﬁed Verdict
+=
+≤
+             Localize
+2
+             Trigger
+1
+≤
+Figure 1: Online auditing. (A) Post-hoc attribution follows
+completion. (B) Prior online approaches to general task fail-
+ures either identify the alarmed step as the error or return
+both decisions within one prediction. (C) FABLoc separates
+forward alarm triggering from backward error localization.
+learned localization, replay, or verification through interven-
+tions (Zhang et al. 2025b; Zhu et al. 2026b; Ma et al. 2025a;
+Xia et al. 2026; Ge et al. 2025; Wang et al. 2026). As shown in
+Figure 1A, such attribution explains a failed run, but cannot
+avoid the cost of subsequent erroneous execution.
+Online auditing instead operates during execution. At step
+t, an auditor must decide from the growing prefix whether the
+available evidence warrants stopping the system. If it raises
+an alarm, it must also identify the decisive error within that
+prefix. This shift exposes a question that does not arise in
+post-hoc attribution: should the step that provides enough
+evidence to stop execution also be treated as the step where
+the failure began?
+The two positions need not coincide. Figure 1B illustrates
+arXiv:2612.17924v1  [cs.AI]  11 Dec 2026
+
+
+the distinction: a decisive error may occur at k⋆, while its
+effect becomes clear only after subsequent agents act on
+it (Cemri et al. 2025; Wang et al. 2026; Li et al. 2026). Wait-
+ing for this evidence can make the alarm more reliable, but
+the step revealing the failure may then reflect a downstream
+consequence rather than its origin. Triggering too early cre-
+ates the opposite problem because the decisive error may
+not yet be visible. Online auditing must consequently answer
+two related temporal questions. Forward alarm triggering
+asks when the observed evidence is sufficient to trigger an
+alarm. Backward error localization asks where that evidence
+originated within the visible prefix. Existing online meth-
+ods detect abnormal executions or forecast failure risk, but
+lack a dedicated backward localization process (Shen et al.
+2026; Zhao et al. 2026). AgentForesight may instead return
+an earlier error position, but produces alarm and localization
+within a single per-prefix generative verdict (Zhang et al.
+2026). Evidence used to justify an alarm and evidence used
+for localization are therefore not modeled through separate
+processes.
+We propose FABLoc, a coupled two-stage framework that
+explicitly models these decisions, as shown in Figure 1C.
+The forward stage predicts the normal state at each step and
+treats an increase over the preceding maximum evidence
+score as newly emerging risk. It then models the first alarm
+as a sequential event conditioned on all preceding steps hav-
+ing continued. After an alarm, the backward stage matches
+the observed deviations against candidate states in the visible
+prefix and aggregates their support to localize the decisive
+error. The two stages share latent state representations, al-
+lowing localization supervision to encourage the separation
+of the decisive error from its downstream consequences and
+refine the representation used for alarm triggering. To stabi-
+lize this coupling, staged warmup first establishes the normal
+state reference, after which selective gradients propagate lo-
+calization feedback through the shared states while keeping
+the deviation evidence detached.
+FABLoc achieves the best overall Exact-F1 on AFTraj-
+2K (Zhang et al. 2026) and the best localization accuracy
+on Who&When (Zhang et al. 2025b). On AFTraj-2K, it im-
+proves Exact-F1 by 7.89 points over AgentForesight-7B and
+achieves an auditing latency of 0.0147 s/step.
+Our contributions are summarized as follows.
+• We formulate online auditing as forward alarm trigger-
+ing followed by backward error localization, explicitly
+representing the possible temporal gap between sufficient
+alarm evidence and the decisive error.
+• We develop FABLoc with sequential modeling of the first
+alarm, backward evidence matching, staged warmup, and
+selective gradient coupling between its two stages.
+• We evaluate FABLoc on AFTraj-2K and Who&When.
+Main comparisons, ablations, and fixed alarm analysis
+show improved exact localization, effective use of delayed
+evidence, and low auditing latency.
+Related Work
+Post-hoc Failure Attribution.
+Post-hoc research uses
+completed traces to locate responsible agents or steps, with
+benchmarks spanning decisive errors, error taxonomies,
+propagation structures, and multiple evaluation perspectives
+(Zhang et al. 2025b; Chen et al. 2026; Deshpande et al. 2025;
+In et al. 2026; Liu et al. 2026b; Ma et al. 2025b; Guo, Wu,
+and Yiu 2026). Methods rely on log reasoning or verifica-
+tion (Zhu et al. 2026a; Qiao et al. 2026; Kong et al. 2025;
+Liu et al. 2026a; Barke et al. 2026), learned temporal or
+internal signals (Zhu et al. 2026b; Zhang et al. 2025a; Liu
+et al. 2026c; Jin et al. 2026), or structured search over in-
+terventions, dependencies, causal relations, and hierarchies
+(Ma et al. 2025a; Rafi et al. 2026; Bonagiri et al. 2026;
+Feng et al. 2026; Ge et al. 2025; Wang et al. 2026; Banerjee,
+Nair, and Borogovac 2025). OAT retrospectively scores de-
+viations from normal dynamics learned on successful trajec-
+tories (Yeh et al. 2026), whereas SDBL narrows a completed
+trace through scope delineation before localizing the error
+step (Sun et al. 2026). Because both assume complete traces,
+they do not address when a growing prefix first warrants an
+alarm. FABLoc extends attribution to execution time, using
+only the observed prefix to decide when to trigger an alarm
+and localize the decisive error.
+Online Failure Monitoring and Auditing.
+Online meth-
+ods act on observed prefixes by detecting deviations from
+normal execution (Shen et al. 2026; Liu et al. 2026d) or esti-
+mating prefix failure risk to support early termination (Zhao
+et al. 2026; Huang et al. 2026; Ruan et al. 2026; Sharma,
+Barke, and Zorn 2026; Kale et al. 2025). These methods fo-
+cus on whether execution should stop and do not separately
+trace an alarm to an earlier decisive error. CASPIAN instead
+attributes the origin, bridge, and amplifier agents of adversar-
+ial cascade attacks from their propagation paths (Venkatesh
+et al. 2026), rather than localizing the decisive error step in
+general task failures. AgentForesight audits each prefix with
+a generative model and may return a decisive error position
+earlier than the alarm (Zhang et al. 2026). However, alarm
+triggering and error localization remain a single generative
+decision. FABLoc explicitly models their temporal gap with
+dedicated forward and backward stages and couples local-
+ization supervision back into the states used for triggering.
+Preliminaries
+MAS Trajectories.
+Let N be the agent set of a multi-
+agent system (MAS). For task q, an execution trajectory is
+τ = (u0, u1, . . . , uT −1). Each ut = (rt, et) records the
+unique acting agent rt ∈N and execution et = (at, ct),
+comprising action at and generated content ct. Outcome
+Y (τ) ∈{0, 1} denotes success (1) or failure (0).
+For a failed trajectory, we adopt the counterfactual formu-
+lation of Who&When (Zhang et al. 2025b). At position k,
+we preserve τ<k = (u0, . . . , uk−1) and rk, replace only ek
+with a feasible correction ˜ek ∈Ek, and continue the same
+task with the same MAS. We consider failed trajectories for
+which such a correction yields success at some position and
+define the decisive error as the earliest such position:
+k⋆= min
+{︁
+0 ≤k < T⃓⃓
+∃˜ek ∈Ek, Y
+(︁
+τ k←˜ek
+)︁
+= 1
+}︁
+,
+(1)
+where Ek is the set of feasible corrections and τ k←˜ek is the
+
+
+Figure 2: Overview of FABLoc. (a) A frozen encoder and unidirectional LSTM produce causal step states. (b) The forward stage
+triggers the first alarm from deviations, while the backward stage matches them to candidate states to localize the decisive error.
+(c) Staged warmup and selective gradients couple the stages during offline training. (d) During online inference, the forward
+stage runs at each step and the backward stage once after an alarm.
+resulting complete trajectory. The responsible agent is rk⋆;
+successful trajectories contain no decisive error.
+Alarm Triggering and Error Localization.
+At step t, the
+auditor observes only τ≤t = (u0, u1, . . . , ut) and estimates
+the conditional alarm probability pt = ftrigger(τ≤t) ∈[0, 1]
+to decide whether execution should continue. Post-hoc at-
+tribution instead uses the full trajectory and outcome after
+completion. Given threshold θ, the first alarm time is
+ˆt = min {0 ≤t < T | pt ≥θ} .
+(2)
+If ˆt exists, the auditor predicts failure, ˆ︁Y (τ) = 0, and local-
+izes the decisive error within the observed prefix:
+ˆk = flocalize(τ≤ˆt) ∈{0, . . . , ˆt} .
+(3)
+If no step crosses the threshold, it predicts success, ˆ︁Y (τ) = 1,
+and returns no localization. The predicted responsible agent
+is ˆr = rˆk. For a failed trajectory, localization is exact if
+ˆk = k⋆, while an alarm is on-time, delayed, or premature
+if ˆt = k⋆, ˆt > k⋆, or ˆt < k⋆, respectively. Any alarm on a
+successful trajectory is false. The alarm and decisive error
+positions may differ.
+Methodology
+FABLoc separates alarm triggering from error localization,
+so evidence that emerges after the decisive error can still be
+used to localize it. As shown in Figure 2, FABLoc consists of
+four parts. (a) Frozen Step Encoding. A frozen text encoder
+maps each execution record to a step representation. (b) For-
+ward and Backward Auditing. The forward stage computes
+the conditional alarm probability pt at each step and sets ˆt
+at the first threshold crossing; the backward stage then ag-
+gregates deviation evidence over the visible prefix to localize
+the decisive error at ˆk. (c) Coupled Offline Training. Staged
+warmup and selective gradients allow localization supervi-
+sion to improve the state representation used by the forward
+stage. (d) Online Inference. The forward stage runs at every
+step, and the backward stage runs once after an alarm.
+Frozen Step Encoding
+As shown in Figure 2(a), a frozen Qwen3-Embedding-0.6B
+encoder (Zhang et al. 2025c) maps the textual action or con-
+tent in each execution record et to xt = Etext(et), following
+StepFinder (Zhu et al. 2026b). Its parameters remain fixed
+during training and inference.
+Forward and Backward Auditing
+Forward Alarm Triggering
+As shown in Figure 2(b), the
+forward stage processes the step representations in temporal
+order with a unidirectional LSTM (Graves 2012):
+ht = fLSTM(xt, ht−1) .
+(4)
+
+
+Normal State Prediction.
+An affine projection with layer
+normalization (Ba, Kiros, and Hinton 2016), gz, produces
+the current latent state, while a separate affine predictor gn
+predicts its normal successor. Both outputs have unit ℓ2 norm:
+zt = norm(gz(ht)) ,
+ˆ︁zt+1 = norm(gn(ht)) .
+(5)
+To learn normal dynamics, gn is trained on all transitions
+in successful trajectories and those satisfying t + 1 < k⋆
+in failed trajectories. Let S contain these transitions. The
+prediction loss is
+Lnorm = 1
+|S|
+∑︂
+(τ,t)∈S
+[1 −cos(ˆ︁zt+1, sg(zt+1))] ,
+(6)
+where sg(·) blocks gradient propagation. Within Lnorm, de-
+taching zt+1 prevents the reference from moving to reduce
+this loss.
+Evidence Increment.
+For t ≥1, the state ˆ︁zt predicted at
+step t −1 represents where normal execution should arrive
+at step t. We define the difference between the observed
+and predicted states as deviation evidence and map it to an
+instantaneous evidence score:
+dt = zt −sg(ˆ︁zt) , st = w⊤
+d dt + bd .
+(7)
+No transition-based deviation is available at the initial step,
+so we set d0 = 0. If the decisive error occurs at this step,
+later deviations can trigger an alarm and support localization
+back to position 0. We detach ˆ︁zt so alarm training updates
+the observed state representation and deviation scorer against
+a fixed normal reference. dt preserves deviation direction,
+allowing wd to learn which patterns indicate failure.
+Error effects may persist or accumulate, so later steps can
+receive larger absolute evidence scores than the step where
+risk first rises. Triggering directly from st may therefore
+respond to accumulated downstream effects and delay the
+alarm. We use the largest preceding score as a reference.
+mt−1 = max({0} ∪{sg(sj) | 0 ≤j < t}) .
+(8)
+The evidence increment is ℓt = st −mt−1 and is positive
+only when the current score sets a new positive maximum.
+The empty history is initialized to 0, and historical scores are
+detached so each step’s loss updates its current score against
+a fixed preceding maximum.
+Modeling the First Alarm.
+A step can be the first alarm
+only if all preceding steps continued. We map the evidence
+increment to the conditional alarm probability pt = σ(ℓt),
+where σ is the sigmoid function. The probability that the first
+alarm occurs at step t is pt
+∏︁t−1
+j=0(1 −pj).
+All steps in a successful trajectory and the steps before k⋆
+in a failed trajectory belong to the continue region. Let C(τ)
+denote these steps. We suppress false and premature alarms
+with
+Lcont(τ) = −
+∑︂
+t∈C(τ)
+log(1 −pt) .
+(9)
+For a failed trajectory, steps from k⋆onward form the stop
+region. We exponentially discount the probability of the first
+alarm by its delay from k⋆:
+Lstop(τ) = −log
+T −1
+∑︂
+t=k⋆
+e−γ(t−k⋆)pt
+t−1
+∏︂
+j=k⋆
+(1 −pj) ,
+(10)
+where γ > 0 controls the delay penalty and an empty product
+equals 1. The continue loss already models the absence of
+an alarm before k⋆, so the product here begins at k⋆. We set
+Lstop(τ) = 0 for successful trajectories and define
+Ltrigger(τ) = Lcont(τ) + Lstop(τ) .
+(11)
+For training set D, the triggering objective is Ltrigger =
+Eτ∼D[Ltrigger(τ)].
+Backward Error Localization
+As shown in Figure 2(b),
+the backward stage uses evidence that emerges after the de-
+cisive error to localize it within the visible prefix τ≤t.
+Matching Evidence to States.
+For each evidence step
+j ∈{0, . . . , t}, candidate positions are restricted to i ∈
+{0, . . . , j}, preventing evidence from supporting a position
+that is future relative to step j. Separate projections gc and
+ge map the candidate state zi and deviation evidence dj into
+a common space. After unit ℓ2 normalization, their matching
+score is
+ωj,i = cos(ge(dj), gc(zi))
+ρ
++ βj−i ,
+(12)
+where ρ > 0 is a fixed temperature and βj−i is a learned
+scalar for the temporal gap j −i. Normalizing over candidate
+positions gives
+αj,i =
+exp(ωj,i)
+∑︁j
+i′=0 exp(ωj,i′)
+.
+(13)
+Localization Objective.
+For each failed trajectory, we su-
+pervise every prefix endpoint t ∈{k⋆, . . . , T −1}. At end-
+point t, each evidence step j ∈{k⋆, . . . , t} is trained to
+match the decisive error k⋆:
+L(t)
+localize(τ) = −
+1
+t −k⋆+ 1
+t
+∑︂
+j=k⋆
+log αj,k⋆.
+(14)
+This trains every deviation from k⋆onward to assign at-
+tribution mass to the same decisive error. These per-step
+assignments are the votes later combined during inference.
+Let P contain all such training pairs (τ, t). The localization
+objective is Llocalize = E(τ,t)∼P[L(t)
+localize(τ)].
+Coupled Offline Training
+As shown in Figure 2(c), offline training uses complete tra-
+jectories labeled with outcomes and k⋆, and couples the two
+auditing stages through staged optimization and selective
+gradients. Complete trajectories define the supervision only;
+every step representation and prediction still depends on the
+visible prefix.
+
+
+Staged Warmup
+Both forward alarm triggering and back-
+ward error localization depend on the deviation dt between
+the observed state zt and predicted normal state ˆ︁zt. At the
+start of training, this normal reference is not yet reliable.
+The normal warmup phase therefore optimizes only Lnorm
+to learn normal transitions. We then enable Ltrigger and
+Llocalize in a joint warmup phase. The localization branch
+receives
+(︁
+sg(zi), sg(dj)
+)︁
+. During this phase, the forward
+stage learns its state representation from Ltrigger and Lnorm,
+while Llocalize updates only the matching parameters of the
+backward stage.
+Selective Gradient Coupling
+After joint warmup, the lo-
+calization inputs switch to
+(︁
+zi, sg(dj)
+)︁
+. This localization
+feedback updates the shared state representation through zi,
+while the deviation evidence remains detached. The joint
+objective is
+L = Ltrigger + λnormLnorm + λlocalizeLlocalize ,
+(15)
+where λnorm > 0 and λlocalize > 0 weight the prediction of
+normal states and error localization, respectively.
+Online Inference
+As shown in Figure 2(d), the forward stage applies the com-
+putations above to each arriving step. The first step satisfying
+pt ≥θ becomes the alarm time ˆt, at which FABLoc stops
+execution and invokes backward error localization.
+Evidence Gating and Aggregation.
+After an alarm, the
+backward stage runs once on τ≤ˆt. Training can restrict su-
+pervised evidence to steps at and after k⋆because the labeled
+error position is known. At inference, it considers all visible
+evidence steps j ∈{0, . . . , ˆt}. The normalized score αj,i
+describes relative matching across candidate positions but
+does not encode the evidence strength at step j. We therefore
+use the forward-stage score sj as a soft gate and obtain
+ψ(ˆt)
+i
+=
+ˆt
+∑︂
+j=i
+σ(sj)αj,i .
+(16)
+The gate scales each vote by its deviation strength, and the
+sum rewards candidate positions supported consistently by
+several observed deviations. The predicted position of the
+decisive error is
+ˆk = arg max
+0≤i≤ˆt
+ψ(ˆt)
+i
+.
+(17)
+An alarm produces ˆ︁Y (τ) = 0 together with ˆk. If no thresh-
+old crossing occurs before execution ends, FABLoc outputs
+ˆ︁Y (τ) = 1.
+Experiments
+Experimental Setup
+Datasets.
+We evaluate FABLoc on two datasets. AFTraj-
+2K (Zhang et al. 2026) covers Math, Coding, and Agentic
+tasks and provides trajectory outcomes and the decisive er-
+ror position k⋆for each failed trajectory. We use its official
+training and test split. To test FABLoc across different MAS
+construction settings, we also use Who&When (Zhang et al.
+2025b), which contains only failed trajectories from algorith-
+mically generated (Alg) and handcrafted (HC) MASs with
+annotations of k⋆. Following MASC (Shen et al. 2026) and
+ProMAS (Zhao et al. 2026), we randomly use 20% of each
+subset for training and the remaining 80% for testing. We
+train a separate FABLoc model from scratch for each subset.
+Baselines.
+(1)
+Open
+Source
+LLMs.
+Following
+the
+prompting
+and
+online
+inference
+protocol
+of
+Agent-
+Foresight (Zhang et al. 2026), we evaluate Llama3.2-
+3B (Grattafiori et al. 2024) and Qwen3-8B (Yang et al. 2025).
+(2) Proprietary LLMs. Under the same protocol, we evalu-
+ate GPT-4.1 (OpenAI 2025) and DeepSeek-V4-Pro (Xu et al.
+2026). (3) Specialized Baselines. We compare FABLoc with
+AgentForesight-7B (Zhang et al. 2026), MASC (Shen et al.
+2026), and ProMAS (Zhao et al. 2026). AgentForesight au-
+dits each prefix with an LLM, MASC detects anomalies by
+reconstructing normal next executions, and ProMAS fore-
+casts failure risk from semantic transition dynamics. MASC
+and ProMAS do not provide implementations, so we reim-
+plement both from their papers and evaluate them with the
+same data splits and first alarm protocol.
+Evaluation Metrics.
+On AFTraj-2K, we follow the re-
+leased AgentForesight evaluator (Zhang et al. 2026) and re-
+port Exact-F1, absolute step shift (ASS), and false alarm
+rate (FAR). Let E be the number of failed trajectories local-
+ized exactly. Let M and N count failed trajectories with an
+incorrect localization and no alarm, respectively, and let A
+count successful trajectories with a false alarm. Step preci-
+sion is E/(E + M + A) and step recall is E/(E + M + N).
+Exact-F1 is their harmonic mean and therefore penalizes false
+alarms, missed failures, and incorrect localization. ASS av-
+erages |ˆk −k⋆| over failed trajectories that raise an alarm,
+while FAR is the fraction of successful trajectories that raise
+an alarm.
+Who&When contains only failed trajectories, so we report
+step accuracy (Step-Acc), agent accuracy (Agent-Acc), and
+ASS following prior work (Zhang et al. 2025b, 2026). Step-
+Acc is the fraction of all test trajectories with ˆk = k⋆, and
+Agent-Acc is the fraction with rˆk = rk⋆. A trajectory with no
+alarm is incorrect for both metrics. All Exact-F1, accuracy,
+and rate values are reported as percentages.
+Implementation Details.
+We conduct all local experi-
+ments using Python 3.12 and PyTorch 2.3.0 on Ubuntu 22.04,
+with CUDA 12.1 and one NVIDIA RTX PRO 6000 GPU (96
+GB). We optimize all trainable FABLoc parameters with
+AdamW (Loshchilov and Hutter 2017) using a learning rate
+of 10−3. On AFTraj-2K, the delay penalty is γ = 0.3, and the
+objective weights are λnorm = λlocalize = 0.1. On AFTraj-
+2K, 5 normal warmup and 10 joint warmup epochs precede
+up to 50 coupled training epochs, with early stopping based
+on Exact-F1 and a patience of 10 epochs. The alarm thresh-
+olds are fixed at 0.85 on AFTraj-2K and 0.5 on both the
+Alg and HC subsets of Who&When. FABLoc, MASC, and
+ProMAS are each evaluated over three seeds, and the main
+tables report their means. Each LLM baseline uses one de-
+terministic complete evaluation run.
+
+
+Method
+Math
+Coding
+Agentic
+Overall
+Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓
+Open Source LLMs
+Llama3.2-3B
+8.28
+4.93
+94.83
+11.76
+3.17
+14.81
+17.44
+2.28
+82.46
+12.76
+3.57
+65.09
+Qwen3-8B
+39.34
+2.15
+43.10
+51.61
+0.96
+3.70
+29.03
+1.61
+26.32
+37.66
+1.67
+24.85
+Proprietary LLMs
+GPT-4.1
+53.10
+2.78
+62.07
+42.86
+1.89
+27.78
+54.26
+1.02
+50.88
+51.68
+1.86
+47.34
+DeepSeek-V4-Pro
+61.97
+1.98
+46.55
+60.61
+0.87
+11.11
+49.66
+1.11
+35.09
+56.58
+1.43
+31.36
+Specialized Baselines
+MASC
+33.15
+3.80
+99.43
+45.70
+0.71
+24.07
+30.35
+1.70
+96.49
+34.09
+2.37
+74.36
+ProMAS
+25.61
+3.48
+98.85
+12.04
+1.93
+73.46
+26.40
+1.62
+96.49
+23.03
+2.39
+89.94
+AgentForesight-7B†
+77.36
+0.96
+–
+78.87
+0.18
+–
+48.70
+0.54
+–
+66.44
+0.59
+2.37
+FABLoc
+88.56
+0.08
+1.72
+96.80
+0.00
+1.23
+49.09
+0.68
+10.53
+74.33
+0.29
+4.54
+Table 1: Results on AFTraj-2K. Exact-F1 and FAR are reported as percentages. The best result is bold, and the second best is
+underlined. † denotes results from the AgentForesight paper, which does not report domain-level FAR.
+Method
+Alg
+HC
+Step↑Agent↑ASS↓Step↑Agent↑ASS↓
+Llama3.2-3B
+18.81 44.55
+2.66
+4.26
+29.79 11.43
+Qwen3-8B
+27.72 40.59
+2.03 10.64 42.55 10.17
+GPT-4.1
+30.69 44.55
+1.31 12.77 40.43 16.35
+DeepSeek-V4-Pro 29.70 54.46
+1.83 17.02 36.17
+8.73
+MASC
+26.07 40.59
+2.35 17.02 45.39
+8.28
+ProMAS
+27.39 48.18
+2.62 18.44 44.68 11.14
+FABLoc
+32.34 60.73
+2.60 23.40 45.39 10.14
+Table 2: Results on the Who&When 20/80 splits. Step and
+Agent denote Step-Acc and Agent-Acc (%). The best result
+is bold, and the second best is underlined. AgentForesight
+is omitted because its implementation is unavailable and its
+reported results use a different split.
+Main Results
+AFTraj-2K.
+Across all three baseline categories in Table 1,
+FABLoc achieves the highest overall Exact-F1 and lowest
+ASS, with the second lowest FAR.
+(1) Prompted LLM auditors. All prompted LLMs trail
+FABLoc in overall Exact-F1. The strongest, DeepSeek-V4-
+Pro, remains 17.75 points lower and has nearly seven times
+the FAR. On Agentic, GPT-4.1 leads with 54.26% Exact-
+F1, compared with 49.09% for FABLoc. General purpose
+LLM reasoning is therefore competitive on open ended agent
+execution, but does not provide the same reliability across
+the full benchmark.
+(2) MASC and ProMAS. Both methods make stepwise
+threshold decisions and use the first alarm as the predicted er-
+ror position. Neither directly optimizes continued execution
+throughout a successful trajectory, so any isolated threshold
+crossing produces a false alarm. Their FAR above 74% in-
+dicates that the resulting local scores do not transfer well
+Variant
+Exact-F1↑ASS↓FAR↓
+Full FABLoc
+74.33
+0.29
+4.54
+Stage
+Forward Stage Only
+53.57
+0.78
+5.72
+Forward Stage + Per-step MLP
+69.61
+0.33
+5.52
+Training Strategy
+w/o Normal Warmup
+69.91
+0.35
+7.30
+w/o Joint Warmup
+71.69
+0.33
+4.14
+Stage Coupling
+w/o Localization Feedback
+54.48
+0.59
+5.33
+Forward Stage
+w/o Preceding Maximum
+72.48
+0.32
+5.92
+Table 3: Ablation results on AFTraj-2K. The best value in
+each column is shown in bold.
+to strict alarm control at the trajectory level. They also pro-
+vide no separate localization step for mapping evidence at a
+later alarm to an earlier error. In contrast, FABLoc reaches
+74.33% Exact-F1 with an ASS of 0.29 and a FAR of 4.54%.
+(3) AgentForesight. Against AgentForesight-7B, the
+strongest specialized baseline, FABLoc improves Exact-F1
+by 7.89 points and reduces ASS by about 51%, although its
+FAR is 2.17 points higher. The gains are concentrated on
+Math and Coding. On Agentic, the two methods are nearly
+tied in Exact-F1, and AgentForesight has a lower ASS of
+0.54 compared with 0.68 for FABLoc. At the same overall
+FAR of 2.37%, FABLoc achieves an Exact-F1 of 72.40%,
+compared with 66.44% for AgentForesight-7B.
+Who&When.
+Table 2 evaluates only failed trajectories, re-
+moving any benefit from suppressing false alarms on success-
+ful runs. FABLoc improves the strongest Step-Acc baseline
+by 1.65 points on Alg and 4.96 points on HC, and achieves the
+
+
+Llama
+Qwen
+GPT-4.1
+DeepSeek
+MASC
+ProMAS
+FABLoc
+0
+25
+50
+75
+100
+Detected failures (%)
+Premature
+On time
+Delayed
+(a) Alarm timing.
+Premature
+d < 0
+3.18%
+On time
+d = 0
+65.86%
+Delayed
+d > 0
+30.96%
+0
+25
+50
+75
+100
+Exact localization (%)
+100
+98.92
+60.33
+Both 0
+0
+Alarm step
+Backward stage
+(b) Fixed alarm control.
+Figure 3: Alarm timing and backward error localization on
+AFTraj-2K. (a) Alarm timing among detected failures. (b)
+Exact localization from the alarm step and backward stage
+with FABLoc alarms fixed. Here, d is the signed alarm offset
+from the decisive error; percentages give each category’s
+share of detected failures. AgentForesight is omitted because
+compatible alarm timestamps are unavailable.
+best Agent-Acc on both subsets. Its advantage therefore per-
+sists on a second dataset under a different evaluation setting.
+GPT-4.1 attains a lower ASS on Alg, with 1.31 compared
+with 2.60 for FABLoc, while MASC leads on HC with 8.28
+compared with 10.14. FABLoc’s gains are thus concentrated
+in exact step and agent identification, while the distance of its
+remaining localization errors leaves room for improvement.
+Ablation Study
+Table 3 ablates one design at a time. Forward Stage Only re-
+moves backward error localization and uses the alarmed step
+as the predicted error position. We also replace the backward
+stage with a parameter-matched per-step MLP that scores
+each candidate step from its own state zi, while retaining
+localization supervision and gradient feedback. Removing
+localization feedback keeps zi detached throughout training,
+while removing the preceding maximum uses st directly in
+place of the evidence increment ℓt.
+The drop for the forward-only variant highlights the value
+of separating error localization from alarm triggering. FA-
+BLoc’s advantage over the per-step MLP supports using later
+deviations to localize earlier errors. Exact-F1 also drops with-
+out localization feedback, suggesting that localization gradi-
+ents improve the shared representation. The remaining abla-
+tions have smaller effects. Removing either normal warmup
+or the preceding maximum lowers Exact-F1 and raises FAR,
+consistent with their respective roles in establishing the nor-
+mal reference before alarm learning and controlling alarms.
+Joint warmup improves Exact-F1 and ASS at a FAR cost.
+Alarm Timing and Backward Error Localization
+As shown in Figure 3(a), FABLoc triggers at k⋆in 65.86%
+of detected failures and before it in only 3.18%. Among
+its delayed alarms, FABLoc executes only 1.94 additional
+steps on average before triggering an alarm. Llama3.2-3B
+and MASC mostly raise alarms before the decisive error
+is visible. ProMAS raises 51.60% of its alarms after the
+10−2
+10−1
+100
+101
+Latency per observed step (s, log scale)
+0
+20
+40
+60
+80
+Overall Exact-F1 (%)
+Llama3.2-3B
+Qwen3-8B
+GPT-4.1
+DeepSeek-V4-Pro
+MASC
+ProMAS
+AgentForesight-7B
+FABLoc
+0.6B
+8B
+671B
+log-scaled total parameters
+Figure 4: Exact-F1 and latency on AFTraj-2K. GPT-4.1 has
+no disclosed count. Latency is API wall time for proprietary
+LLMs, the reported H200 measurement for AgentForesight-
+7B, and RTX PRO 6000 measurements otherwise.
+decisive error, and its lack of backward localization prevents
+it from recovering those earlier errors. FABLoc has the lowest
+share of premature alarms among detected failures, while its
+delayed alarms remain available to the backward stage.
+As shown in Figure 3(b), we isolate the backward stage by
+holding the FABLoc checkpoints, detected trajectories, and
+alarm times fixed. Directly using the alarmed step as the error
+position gives 65.86% conditional exact accuracy, whereas
+the backward stage reaches 83.81%. It preserves 98.92%
+exact accuracy on on-time alarms and recovers 60.33% of
+delayed alarms. These gains show that backward localization
+exploits later evidence without delaying alarm triggering.
+Efficiency Analysis
+As shown in Figure 4, FABLoc combines the highest Exact-
+F1 with the lowest deployment latency. It processes each step
+in 0.0147 seconds on an RTX PRO 6000, compared with the
+1.03 seconds per step reported for AgentForesight-7B on an
+H200. It uses one encoder pass and lightweight sequential
+computation per step, invokes backward localization only
+after an alarm, and avoids autoregressive generation.
+Conclusion
+Online auditing must determine when to trigger an alarm
+and where the decisive error occurred, although decisive ev-
+idence may emerge only after the error. FABLoc addresses
+this mismatch through forward alarm triggering and back-
+ward error localization, coupled by selective gradients. The
+forward stage raises an alarm from evolving deviation ev-
+idence, after which the backward stage traces evidence in
+the observed prefix to the decisive error. Across AFTraj-2K
+and Who&When, FABLoc achieves the best exact localiza-
+tion among the evaluated methods and the lowest latency per
+observed step. Ablations and controlled analyses show that
+backward localization recovers earlier errors from delayed
+alarms, while its supervision improves forward alarm trig-
+gering. FABLoc therefore enables efficient auditing during
+execution without restricting error localization to the step at
+which sufficient evidence first becomes available.
+
+
+Acknowledgments
+This work was supported by the Postdoctoral Fellowship
+Program of CPSF (No. GZC20251085) and the China Post-
+doctoral Science Foundation (No. 2025M781445 and No.
+2026T190404).
+References
+Ba, J. L.; Kiros, J. R.; and Hinton, G. E. 2016. Layer nor-
+malization. arXiv:1607.06450.
+Banerjee, A.; Nair, A.; and Borogovac, T. 2025. Where did
+it all go wrong? A hierarchical look into multi-agent error
+attribution. arXiv:2510.04886.
+Barke, S.; Goyal, A.; Khare, A.; Singh, A.; Nath, S.; and
+Bansal, C. 2026. AgentRx: Diagnosing AI Agent Failures
+from Execution Trajectories. arXiv:2602.02475.
+Bonagiri, A.; Borkar, D.; Anderias, G. J.; Rafatirad, S.;
+and Homayoun, H. 2026.
+CausalFlow: Causal Attribu-
+tion and Counterfactual Repair for LLM Agent Failures.
+arXiv:2605.25338.
+Cemri, M.; Pan, M. Z.; Yang, S.; Agrawal, L. A.; Chopra, B.;
+Tiwari, R.; Keutzer, K.; Parameswaran, A.; Klein, D.; Ram-
+chandran, K.; et al. 2025. Why do multi-agent llm systems
+fail? arXiv:2503.13657.
+Chen, M.; Wang, J.; Mu, F.; Wang, Y.; Liu, Z.; Feng, H.;
+and Wang, Q. 2026. Seeing the whole elephant: A bench-
+mark for failure attribution in llm-based multi-agent systems.
+In Proceedings of the 64th Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long Papers),
+19888–19905.
+Deshpande, D.; Gangal, V.; Mehta, H.; Krishnan, J.; Kan-
+nappan, A.; and Qian, R. 2025. Trail: Trace reasoning and
+agentic issue localization. arXiv:2505.08638.
+Feng, N.; Sui, Y.; Hou, S.; Wu, G.; and Cresswell, J. C. 2026.
+Conformal agent error attribution. arXiv:2605.06788.
+Ge, Y.; Xie, L.; Li, Z.; Pei, Y.; and Zhang, T. 2025.
+Who is introducing the failure? automatically attribut-
+ing failures of multi-agent systems via spectrum analysis.
+arXiv:2509.13782.
+Grattafiori, A.; Dubey, A.; Jauhri, A.; Pandey, A.; Kadian,
+A.; Al-Dahle, A.; Letman, A.; Mathur, A.; Schelten, A.;
+Vaughan, A.; et al. 2024.
+The llama 3 herd of models.
+arXiv:2407.21783.
+Graves, A. 2012.
+Long short-term memory.
+Supervised
+sequence labelling with recurrent neural networks, 37–45.
+Guo, D.; Wu, J.; and Yiu, S. M. 2026. Agenteval: Dag-
+structured step-level evaluation for agentic workflows with
+error propagation tracking. arXiv:2604.23581.
+Hong, S.; Zhuge, M.; Chen, J.; Zheng, X.; Cheng, Y.; Wang,
+J.; Zhang, C.; Yau, S.; Lin, Z.; Zhou, L.; et al. 2024.
+MetaGPT: Meta programming for a multi-agent collabora-
+tive framework. In International Conference on Learning
+Representations, volume 2024, 23247–23275.
+Huang, X.; Hu, J.; Roy, R.; Wu, C.; Dong, Y.; and Huang,
+X. 2026. PrefixGuard: From LLM-Agent Traces to Online
+Failure-Warning Monitors. arXiv:2605.06455.
+In, Y.; Tanjim, M.; Subramanian, J.; Kim, S.; Bhattacharya,
+U.; Kim, W.; Park, S.; Sarkhel, S.; and Park, C. 2026. Re-
+thinking failure attribution in multi-agent systems: A multi-
+perspective benchmark and evaluation. arXiv:2603.25001.
+Jin, W.; Wang, M.; Zhu, T.; Zhou, Z.; Li, W.; Huang,
+H.; Duan, N.; Wu, Y.; Li, Y.; and Wu, Z. 2026.
+ReCast: Attribution-Oriented Step Representation Learn-
+ing for LLM-Based Agent Systems.
+arXiv preprint
+arXiv:2610.11334.
+Kale, N.; Zhang, C. B. C.; Zhu, K.; Aich, A.; Ro-
+driguez, P.; Team, S. R.; Knight, C. Q.; and Wang, Z.
+2025. Reliable Weak-to-Strong Monitoring of LLM Agents.
+arXiv:2508.19461.
+Kong, F.; Zhang, R.; Yin, H.; Zhang, G.; Zhang, X.; Chen, Z.;
+Zhang, Z.; Zhang, X.; Zhu, S.-C.; and Feng, X. 2025. Aegis:
+Automated Error Generation and Attribution for Multi-Agent
+Systems. arXiv:2509.14295.
+Li, G.; Hammoud, H. A. A. K.; Itani, H.; Khizbullin, D.;
+and Ghanem, B. 2023.
+Camel: Communicative agents
+for" mind" exploration of large language model society.
+arXiv:2303.17760.
+Li, J.; Yilmaz, E.; Chen, B.; and Le, T. 2026.
+Towards
+self-improving error diagnosis in multi-agent systems. In
+Findings of the Association for Computational Linguistics:
+ACL 2026, 2063–2077.
+Liu, J.; Xi, H.; Zhang, S.; Zeng, Y.; Yue, T.; Wang, C.; Kang,
+J.; Wu, Q.; and Wang, H. 2026a. Who&When Pro: Can LLMs
+Really Attribute Failures in AI Agents? arXiv:2607.09996.
+Liu, X.; Yang, X.; Li, Z.; Li, P.; and He, R. 2026b. Agen-
+tHallu: Benchmarking Automated Hallucination Attribution
+of LLM-based Agents. arXiv:2601.06818.
+Liu, Y.; Feng, H.; Pu, J.; and Chen, Z. 2026c. MASPrism:
+Lightweight Failure Attribution for Multi-Agent Systems Us-
+ing Prefill-Stage Signals. arXiv:2605.07509.
+Liu, Y.; Zhang, C.; Han, Z.; Liu, H.; Wang, Y.; Yu, Y.; Wang,
+X.; and Yin, Y. 2026d. TrajAD: Trajectory Anomaly Detec-
+tion for Trustworthy LLM Agents. arXiv:2602.06443.
+Loshchilov, I.; and Hutter, F. 2017. Decoupled weight decay
+regularization. arXiv:1711.05101.
+Ma, M.; Zhang, J.; Yang, F.; Kang, Y.; Lin, Q.; Rajmohan,
+S.; and Zhang, D. 2025a. Dover: Intervention-driven auto
+debugging for llm multi-agent systems. arXiv:2512.06749.
+Ma, X.; Xie, X.; Wang, Y.; Wang, J.; Wu, B.; Li, M.;
+and Wang, Q. 2025b. Diagnosing Failure Root Causes in
+Platform-Orchestrated Agentic Systems: Dataset, Taxonomy,
+and Benchmark. arXiv:2509.23735.
+OpenAI. 2025. Introducing GPT-4.1 in the API. https://
+openai.com/index/gpt-4-1/.
+Qiao, H.; Tong, H.; Lim, E.-P.; Liu, B.; and Pang, G. 2026.
+VerifyMAS: Hypothesis Verification for Failure Attribution
+in LLM Multi-Agent Systems. arXiv:2605.17467.
+Rafi, M. N.; Ahasanuzzaman, M.; Kim, D. J.; Wang,
+Z.; and Chen, T.-H. 2026.
+FALAT: Tracing Failures in
+LLM Agent Trajectories via Dependency-Guided Search.
+arXiv:2606.00765.
+
+
+Ruan, K.; Huang, Z.; Zhou, Z.; Wei, Q.; Wang, X.; and
+Sun, H. 2026.
+Doomed from the Start: Early Abort of
+LLM Agent Episodes via a Recall-Controlled Probe Cas-
+cade. arXiv:2607.06503.
+Sharma, R. K.; Barke, S.; and Zorn, B. 2026. Willful Disobe-
+dience: Automatically Detecting Failures in Agentic Traces.
+In Proceedings of the ACM Conference on AI and Agentic
+Systems, 584–596.
+Shen, X.; Zhang, Q.; Wang, S.; Tan, Z.; Zhao, X.; Yao,
+L.; Tadiparthi, V.; Mahjoub, H. N.; Pari, E. M.; Lee, K.;
+et al. 2026. Metacognitive self-correction for multi-agent
+system via prototype-guided next-execution reconstruction.
+In Findings of the Association for Computational Linguistics:
+ACL 2026, 23320–23337.
+Sun, K.; Li, W.; Dong, B.; Lin, Y.; Zhang, J.; and Shi, B.
+2026. Scope delineation before localization: A two-stage
+framework for enhancing failure attribution in multi-agent
+systems. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 40, 33108–33116.
+Venkatesh, K.; Isbarov, J.; Amin, S.; Kantarcioglu, M.; and
+Cui, J. 2026. CASPIAN: Online Detection and Attribution
+of Cascade Attacks in LLM Multi-Agent Systems via Cross-
+Channel Causal Monitoring. arXiv:2605.19240.
+Wang, Y.; Wu, W.; Wang, J.; and Wang, Q. 2026. From
+flat logs to causal graphs: Hierarchical failure attribution for
+llm-based multi-agent systems. arXiv:2602.23701.
+Wu, Q.; Bansal, G.; Zhang, J.; Wu, Y.; Li, B.; Zhu, E.; Jiang,
+L.; Zhang, X.; Zhang, S.; Liu, J.; et al. 2024.
+Autogen:
+Enabling next-gen LLM applications via multi-agent con-
+versations. In First conference on language modeling.
+Xia, Y.; Gao, A.; Quan, Y.; Liu, Z.; and Fang, M. 2026.
+Who Broke the System? Failure Localization in LLM-Based
+Multi-Agent Systems. arXiv:2607.07989.
+Xu, A.; Lin, B.; Xue, B.; Wang, B.; Xu, B.; Wu, B.; Zhang,
+B.; Lin, C.; Dong, C.; Ling, C.; et al. 2026. Deepseek-v4:
+Towards highly efficient million-token context intelligence.
+arXiv:2606.19348.
+Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.; Yu,
+B.; Gao, C.; Huang, C.; Lv, C.; et al. 2025. Qwen3 technical
+report. arXiv:2505.09388.
+Yeh, S.; Zhu, Y.; Deep, S.; and Li, S. 2026. Tracing Agentic
+Failure from the Flow of Success. arXiv:2607.12747.
+Zhang, B.; Zhu, J.; Shi, Z.; Liu, D.; and Tang, R. 2026.
+Agentforesight: Online auditing for early failure prediction
+in multi-agent systems. arXiv:2605.08715.
+Zhang, G.; Wang, J.; Chen, J.; Zhou, W.; Wang, K.; and Yan,
+S. 2025a. AgenTracer: Who Is Inducing Failure in the LLM
+Agentic Systems? arXiv:2509.03312.
+Zhang, S.; Yin, M.; Zhang, J.; Liu, J.; Han, Z.; Zhang, J.;
+Li, B.; Wang, C.; Wang, H.; Chen, Y.; et al. 2025b. Which
+agent causes task failures and when? on automated failure
+attribution of llm multi-agent systems. arXiv:2505.00212.
+Zhang, Y.; Li, M.; Long, D.; Zhang, X.; Lin, H.; Yang, B.;
+Xie, P.; Yang, A.; Liu, D.; Lin, J.; et al. 2025c. Qwen3 em-
+bedding: Advancing text embedding and reranking through
+foundation models. arXiv:2506.05176.
+Zhao, X.; Liu, S.; Zhang, Y.; Ma, Q.; Cheng, G.; Wang, N.;
+and Liu, C. 2026. ProMAS: Proactive Error Forecasting for
+Multi-Agent Systems Using Markov Transition Dynamics.
+arXiv:2603.20260.
+Zhu, C.; Hong, S.; Wu, J.; Chawla, K.; Tang, Y.; Yin,
+Y.; Wolfe, N.; Babinsky, E.; and Liu, D. 2026a. Raffles:
+Reasoning-based attribution of faults for llm systems. In
+Proceedings of the 19th Conference of the European Chap-
+ter of the Association for Computational Linguistics (Volume
+1: Long Papers), 7659–7688.
+Zhu, T.; Wu, Y.; Jin, W.; Li, Y.; and Huang, G. 2026b.
+StepFinder: A Temporal Semantic Framework for Failure
+Attribution in Multi-Agent Systems. arXiv:2606.03467.
+
+
+A
+Experimental Configuration
+We evaluate all methods on AFTraj-2K and the algorithmically generated (Alg) and handcrafted (HC) subsets of Who&When.
+AFTraj-2K uses its official split of 1,944 training and 332 test trajectories. For Who&When, every trained method uses the
+same random 20/80 split, giving 25/101 Alg and 11/47 HC training/test trajectories. FABLoc, MASC, and ProMAS are each
+evaluated over three runs with seeds 42, 43, and 44. Each prompted LLM baseline is evaluated in a single complete run under a
+fixed decoding configuration with temperature set to 0, as it requires no training and repeated runs would not measure sensitivity
+to training seeds. All local experiments use Python 3.12, PyTorch 2.3.0, and CUDA 12.1 on Ubuntu 22.04 with one NVIDIA
+RTX PRO 6000 GPU (96 GB).
+Table 4 reports the unified FABLoc search space. Exact-F1 selects its AFTraj-2K configuration, and step accuracy (Step-Acc)
+selects its Who&When configurations. Table 5 gives the final settings needed to reproduce the three trained methods. The system
+prompt and dataset-specific user templates for the LLM auditors are reproduced in Section F.
+Parameter
+Evaluated values
+Alarm threshold
+{0.50, 0.55, . . . , 0.90}
+Learning rate
+{0.2, 0.5, 1.0, 2.0} × 10−3
+Batch size
+{1, 2, 4, 8, 16}
+Gradient clipping
+{0.5, 1.0}
+Dimension configuration
+(32, 32, 32)
+(64, 32, 32)
+(64, 64, 64)
+Dropout
+{0.3, 0.5, 0.7}
+Weight decay
+{10−5, 10−4, 10−3}
+Normal warmup epochs
+{0, 2, 5, 10}
+Joint warmup epochs
+{0, 5, 10, 20}
+λnorm
+{0.03, 0.05, 0.10, 0.20, 0.30}
+λlocalize
+{0.01, 0.03, 0.05, 0.10, 0.20}
+Delay penalty γ
+{0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 1.0}
+Localization temperature
+{0.05, 0.10, 0.20}
+Table 4: Unified FABLoc hyperparameter search space. Dimension configurations are reported as (hidden, latent, localization).
+Parameter
+AFTraj-2K
+Alg
+HC
+FABLoc
+Text encoder
+Qwen3-Embedding-0.6B, frozen
+Content / hidden / latent / local. dims.
+128 / 64 / 64 / 64
+Optimizer / learning rate
+AdamW / 10−3
+Alarm threshold
+0.85
+0.50
+0.50
+Normal / joint warmup
+5 / 10
+2 / 10
+5 / 5
+Maximum joint epochs
+50
+100
+150
+Early-stop patience
+10
+20
+100
+Batch size
+16
+8
+1
+Dropout
+0.5
+0.3
+0.7
+Matching temperature
+0.10
+0.10
+0.05
+Delay penalty γ
+0.3
+0.5
+0.8
+λnorm
+0.10
+0.10
+0.03
+λlocalize
+0.10
+0.20
+0.10
+Weight decay
+10−5
+10−5
+10−3
+Gradient clipping
+1.0
+1.0
+0.5
+MASC
+Backbone
+Llama-3.1-8B-Instruct, frozen
+Sentence encoder
+all-MiniLM-L6-v2
+Fit data
+Normal traj.
+Pre-error prefix
+Full traj.
+Learning rate
+10−4
+5×10−5
+10−4
+Continued on the next page
+
+
+Parameter
+AFTraj-2K
+Alg
+HC
+α / β
+1.0 / 0.1
+0.8 / 0.2
+1.0 / 0.1
+Prototype weight
+0.2
+0.3
+0.2
+Gradient accumulation
+8
+Weight decay / gradient clipping
+0 / 1.0
+ProMAS
+Backbone
+Llama-3.1-8B-Instruct, frozen
+Projection dimension
+1024
+Clusters K
+30
+30
+10
+Stage 1 / 2 epochs
+15 / 15
+Stage 1 / 2 learning rates
+10−4 / 10−3
+Prefix / Stage 2 batch sizes
+1 / 32
+ϵ / β
+0.01 / 1
+0.01 / 1
+1 / 2
+Top-K / jump / ceiling
+5 / 0.15 / 0.30
+Margin / negative weight / smoothing
+1.0 / 0.5 / 0.1
+Threshold strategy
+K-means midpoint
+Table 5: Final configurations of the trained methods.
+B
+Complete Main Results
+This section complements the condensed main results with run-to-run variation for methods evaluated over three random seeds.
+Deterministic LLM evaluations and values taken from prior work remain single-run or reported values.
+As shown in Table 6, FABLoc retains the strongest overall Exact-F1 with a standard deviation of 2.17 points. Its variation
+is concentrated on Agentic trajectories, while Math and Coding remain consistently strong. On Who&When, Table 7 shows
+that FABLoc has the highest Step-Acc on both subsets and the highest Agent-Acc on Alg. Its larger HC variation reflects the
+smaller 47-trajectory test subset. Table 8 further confirms that the AFTraj-2K gains are statistically significant. Against every
+baseline with available per-trajectory predictions, all 95% confidence intervals for FABLoc’s Exact-F1 improvement and ASS
+and FAR reductions are strictly positive, with all Holm-adjusted p-values below 0.01. AgentForesight is excluded because its
+per-trajectory predictions are unavailable.
+Method
+Math
+Coding
+Agentic
+Overall
+Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓Exact-F1↑ASS↓FAR↓
+Open Source LLMs
+Llama3.2-3B
+8.28
+4.93
+94.83
+11.76
+3.17
+14.81
+17.44
+2.28
+82.46
+12.76
+3.57
+65.09
+Qwen3-8B
+39.34
+2.15
+43.10
+51.61
+0.96
+3.70
+29.03
+1.61
+26.32
+37.66
+1.67
+24.85
+Proprietary LLMs
+GPT-4.1
+53.10
+2.78
+62.07
+42.86
+1.89
+27.78
+54.26
+1.02
+50.88
+51.68
+1.86
+47.34
+DeepSeek-V4-Pro
+61.97
+1.98
+46.55
+60.61
+0.87
+11.11
+49.66
+1.11
+35.09
+56.58
+1.43
+31.36
+Specialized Baselines
+MASC
+33.15
+±1.68
+3.80
+±0.17
+99.43
+±1.00
+45.70
+±5.90
+0.71
+±0.05
+24.07
+±13.98
+30.35
+±1.79
+1.70
+±0.05
+96.49
+±3.04
+34.09
+±1.45
+2.37
+±0.09
+74.36
+±3.47
+ProMAS
+25.61
+±3.99
+3.48
+±0.49
+98.85
+±1.99
+12.04
+±4.78
+1.93
+±0.30
+73.46
+±23.01
+26.40
+±5.27
+1.62
+±0.22
+96.49
+±1.75
+23.03
+±3.14
+2.39
+±0.36
+89.94
+±6.15
+AgentForesight-7B†
+77.36
+0.96
+–
+78.87
+0.18
+–
+48.70
+0.54
+–
+66.44
+0.59
+2.37
+FABLoc
+88.56
+± 2.18
+0.08
+± 0.08
+1.72
+± 1.72
+96.80
+± 1.58
+0.00
+± 0.00
+1.23
+± 1.07
+49.09
+±7.65
+0.68
+± 0.04
+10.53
+± 3.04
+74.33
+± 2.17
+0.29
+± 0.03
+4.54
+± 0.34
+Table 6: Complete AFTraj-2K results. Exact-F1 and FAR are percentages. Trained methods are reported as mean ± standard
+deviation over three seeds. Prompted LLM baselines use single complete evaluation runs with temperature set to 0. † denotes
+values from the AgentForesight paper. The best result is bold, and the second best is underlined.
+
+
+Method
+Alg
+HC
+Step-Acc↑
+Agent-Acc↑
+ASS↓
+Step-Acc↑
+Agent-Acc↑
+ASS↓
+Llama3.2-3B
+18.81
+44.55
+2.66
+4.26
+29.79
+11.43
+Qwen3-8B
+27.72
+40.59
+2.03
+10.64
+42.55
+10.17
+GPT-4.1
+30.69
+44.55
+1.31
+12.77
+40.43
+16.35
+DeepSeek-V4-Pro
+29.70
+54.46
+1.83
+17.02
+36.17
+8.73
+MASC
+26.07 ± 1.51
+40.59 ± 0.99
+2.35 ± 0.03
+17.02 ± 1.23
+45.39 ± 3.25
+8.28 ± 0.18
+ProMAS
+27.39 ± 0.57
+48.18 ± 3.75
+2.62 ± 0.06
+18.44 ± 6.14
+44.68 ± 11.26
+11.14 ± 0.95
+FABLoc
+32.34 ± 2.29
+60.73 ± 2.06
+2.60 ± 0.08
+23.40 ± 6.38
+45.39 ± 6.50
+10.14 ± 1.44
+Table 7: Complete results on the Who&When 20/80 splits. Trained methods are reported as mean ± standard deviation over
+three seeds. Prompted LLM baselines use single complete evaluation runs with temperature set to 0. AgentForesight is omitted
+because its reported results use a different split. The best result is bold, and the second best is underlined.
+Baseline
+Exact-F1
+ASS
+FAR
+95% CI
+pHolm
+95% CI
+pHolm
+95% CI
+pHolm
+Llama3.2-3B
+[53.93, 68.75]
+0.0024
+[2.52, 4.15]
+0.0024
+[53.25, 67.85]
+0.0024
+Qwen3-8B
+[28.02, 45.18]
+0.0024
+[0.83, 2.03]
+0.0024
+[13.61, 27.22]
+0.0024
+GPT-4.1
+[12.86, 32.30]
+0.0024
+[1.01, 2.21]
+0.0024
+[35.11, 50.49]
+0.0024
+DeepSeek-V4-Pro
+[9.44, 25.90]
+0.0024
+[0.58, 1.80]
+0.0024
+[19.72, 34.12]
+0.0024
+MASC
+[33.35, 46.91]
+0.0002
+[1.33, 2.94]
+0.0002
+[63.51, 75.94]
+0.0002
+ProMAS
+[45.12, 57.39]
+0.0002
+[1.53, 2.77]
+0.0002
+[81.66, 88.95]
+0.0002
+Table 8: Statistical significance analysis on AFTraj-2K. We report bootstrap 95% confidence intervals from 20,000 paired
+stratified resamples and Holm-adjusted two-sided Wilcoxon p-values. Positive differences favor FABLoc: FABLoc minus
+baseline for Exact-F1 and baseline minus FABLoc for ASS and FAR.
+C
+Complete Ablation and Parameter Sensitivity
+Table 9 confirms that the backward stage and selective coupling are the main contributors: using the forward stage alone
+or removing localization feedback reduces Exact-F1 by about 20 points, whereas removing the warmup phases or preceding
+maximum causes smaller drops. Figure 5 shows that FABLoc is broadly robust to the alarm threshold and objective weights,
+while the staged warmup and delay penalty exhibit clearer optima near the reported settings.
+Variant
+Exact-F1↑
+ASS↓
+FAR↓
+Reference
+Full FABLoc
+74.33 ± 2.17
+0.29 ± 0.03
+4.54 ± 0.34
+Stage
+Forward Stage Only
+53.57 ± 2.78
+0.78 ± 0.17
+5.72 ± 2.46
+Training Strategy
+w/o Normal Warmup
+69.91 ± 1.35
+0.35 ± 0.03
+7.30 ± 0.90
+w/o Joint Warmup
+71.69 ± 1.07
+0.33 ± 0.05
+4.14 ± 0.00
+Stage Coupling
+w/o Localization Feedback
+54.48 ± 5.84
+0.59 ± 0.16
+5.33 ± 2.58
+Forward Stage
+w/o Preceding Maximum
+72.48 ± 1.00
+0.32 ± 0.03
+5.92 ± 1.02
+Table 9: Complete AFTraj-2K ablation results. Exact-F1 and FAR are reported as percentages. All values are reported as mean
+± standard deviation over three seeds. The best value in each column is shown in bold.
+
+
+72.5
+75.0
+Exact-F1 (%)
+0.50
+0.60
+0.70
+0.80
+0.85
+0.90
+Alarm threshold
+4
+6
+8
+FAR (%)
+(a) Alarm threshold.
+0.0
+0.1
+0.2
+0.3
+0.5
+0.7
+Delay penalty γ
+70
+71
+72
+73
+74
+75
+Exact-F1 (%)
+(b) Delay penalty.
+0
+10
+20
+Joint warmup (epochs)
+0
+5
+10
+Normal warmup (epochs)
+71.90
+71.43
+69.26
+70.55
+74.27
+72.37
+71.68
+71.38
+72.85
+70
+71
+72
+73
+74
+Exact-F1 (%)
+(c) Warmup duration.
+0.05
+0.1
+0.2
+λlocalize
+0.05
+0.1
+0.2
+λnorm
+73.12
+72.73
+69.43
+72.90
+74.27
+70.97
+69.90
+72.13
+74.42
+70
+71
+72
+73
+74
+Exact-F1 (%)
+(d) Objective weights.
+Figure 5: Sensitivity analysis on AFTraj-2K. Exact-F1 and FAR are reported as percentages. In (a), lines and shaded bands
+denote means and standard deviations over three seeds.
+D
+Additional Alarm Analysis
+Does waiting after an alarm help?
+We hold the first alarm fixed and vary the maximum number of additional steps available
+to backward localization. As shown in Figure 6, additional waiting produces negligible changes in Exact-F1 and ASS across
+all domains, while steadily increasing the number of observed steps. This indicates that the prefix available at the first alarm
+already contains sufficient localization evidence, and further waiting only adds latency.
+88
+90
+Exact-F1 (%) ↑
+Math
+0
+1
+2
+3
+4
+5
+Maximum additional steps after alarm
+0
+2
+Average waiting steps
+0.0
+0.1
+ASS ↓
+(a) Math
+96
+98
+Exact-F1 (%) ↑
+Coding
+0
+1
+2
+3
+4
+5
+Maximum additional steps after alarm
+0
+1
+Average waiting steps
+0.000
+0.025
+0.050
+ASS ↓
+(b) Coding
+45
+50
+55
+Exact-F1 (%) ↑
+Agentic
+0
+1
+2
+3
+4
+5
+Maximum additional steps after alarm
+0
+2
+Average waiting steps
+0.65
+0.70
+ASS ↓
+(c) Agentic
+72
+74
+76
+Exact-F1 (%) ↑
+Overall
+0
+1
+2
+3
+4
+5
+Maximum additional steps after alarm
+0
+2
+Average waiting steps
+0.25
+0.30
+ASS ↓
+(d) Overall
+Figure 6: Effect of deliberate post-alarm waiting across AFTraj domains and overall. The upper panel of each subfigure reports
+Exact-F1 on the left axis and ASS on the right axis, while the lower panel reports the average number of additional steps actually
+observed after the first alarm. Lines and shaded bands denote means and standard deviations over three seeds.
+Case
+study.
+We
+visualize
+a
+representative
+delayed-alarm
+example
+from
+the
+Math
+domain,
+math_0279_unsafe_injected_static, evaluated with seed 43. After obtaining the intermediate results 16π,
+20π, and 13π, the Math Solver makes the decisive error at step 4 by treating 16π as the minimum and deriving the wrong
+
+
+answer 4π. The answer is then passed to the Verifier, which at step 8 uses 4π as both the expected and computed result,
+effectively self-verifying the same incorrect value.
+As shown in Figure 7, the alarm probability is 0.707 at the error step, below the threshold of 0.85, but rises to 0.931 at step
+8 and triggers the first alarm. Using only the observed prefix, backward localization assigns the highest aggregated score to
+step 4 (ψ4 = 1.16), correctly recovering the earlier error. The alarm also prevents the remaining suffix from falsely confirming
+and outputting the wrong answer. This case illustrates why alarm triggering and error localization should be separated: decisive
+failure evidence may emerge only after the underlying error occurs.
+0
+1
+2
+3
+4
+5
+6
+7
+8
+i (candidate root)
+0
+1
+2
+3
+4
+5
+6
+7
+8
+j (evidence step)
+1.00
+0.21 0.79
+0.23 0.23 0.55
+0.19 0.18 0.27 0.35
+0.00 0.00 0.00 0.00 1.00
+0.09 0.16 0.08 0.15 0.32 0.19
+0.00 0.00 0.00 0.00 0.99 0.00 0.00
+0.00 0.00 0.00 0.00 0.99 0.00 0.00 0.00
+0.00 0.00 0.00 0.00 0.35 0.00 0.00 0.00 0.64
+Normalized matching scores  α j i 
+,
+0.0
+0.5
+1.0
+Self-verify
+wrong
+answer
+4 = 4
+Verifier
+Switch to
+Verifier
+role
+Math
+Solver
+Confirm
+transfer
+to Verifier
+Tool
+Transfer
+wrong 
+answer
+4  
+to Verifier
+Math
+Solver
+Misidentify
+minimum
+as 16 .
+Conclude
+20 − 16 = 4
+Math
+Solver
+Tool
+Return
+results
+, 
+, 
+Call
+compute
+tool
+Math
+Solver
+Math
+Solver
+Set up
+area
+calculations
+User
+Compare
+three
+region
+areas
+Reinforce
+wrong
+reasoning
+Verifier
+Output
+wrong
+answer 4π
+Verifier
+Falsely
+confirm
+4 as
+correct
+Tool
+Prevented suffix after alarm
+Step 0
+Step 1
+Step 2
+Step 3
+Step 4
+Step 5
+Step 6
+Step 7
+Step 8
+Step 9
+Step 10
+Step 11
+Evidence 
+Score 
+Preceding
+maximum
+Alarm
+probability 
+−3
+0
+3
+-2.95
+-2.95
+-2.95
+-2.95
+0.88
+-2.94
+-2.95
+-2.95
+3.49
+s t   Evidence score
+m t −1   Preceding maximum
+−4
+0
+2
+-2.95
+-2.95
+-2.95
+-2.95
+0.88
+-3.82
+-3.83
+-3.83
+2.61
+0
+1
+2
+3
+4
+5
+6
+7
+8
+Step index
+0.0
+0.5
+1.0
+θ = 0.85
+0.050
+0.050
+0.050
+0.050
+0.707
+0.022
+0.021
+0.021
+0.931
+Evidence
+increment
+Stage 1
+Stage 2
+0.05
+0.05
+0.05
+0.05
+0.71
+0.05
+0.05
+0.97
+0
+1
+2
+3
+4
+5
+7
+8
+6
+0.09
+0.07
+0.05
+0.03
+1.16
+0.01
+0.00
+0.00
+0.63
+Decisive error
+Figure 7: Delayed-alarm recovery on AFTraj-2K. The decisive error occurs at step 4, where the Math Solver misidentifies 16π
+as the minimum and derives 4π. Stage 1 first alarms at step 8 (p8 = 0.931), when the Verifier self-checks the same wrong
+answer. Using only the prefix available at the alarm, Stage 2 assigns the highest aggregated support to step 4 (ψ4 = 1.16). Gray
+steps denote the suffix prevented after the alarm.
+
+
+E
+Complete Efficiency Analysis
+Table 10 reports the deployment measurements underlying the efficiency comparison in the main paper. Latency is normalized
+by the number of observed steps so that prefix-based methods are compared at the same unit of online computation.
+FABLoc processes each observed step in 14.7 ms and reaches a peak memory allocation of 1.257 GiB on the shared RTX
+PRO 6000 setup. It is 1.33× faster than MASC and 3.93× faster than ProMAS, while using only 8.9% and 8.0% of their peak
+memory, respectively. Its latency is also substantially lower than that of every generative auditor in the table. For proprietary
+APIs, GPT-4.1 and DeepSeek-V4-Pro incur costs of $4.335 and $1.043 per 1,000 auditing calls, respectively.
+Method
+Params
+Latency (s/step)↓
+Peak Mem.↓
+$/1K Calls↓
+Llama3.2-3B
+3B
+5.9683
+6.980
+–
+Qwen3-8B
+8B
+0.5275
+17.067
+–
+GPT-4.1
+–
+6.0055
+–
+$4.335
+DeepSeek-V4-Pro
+∼671B MoE
+13.3571
+–
+$1.043
+MASC
+7.54B (10.24M)
+0.0196
+14.122
+–
+ProMAS
+7.52B (16.86M)
+0.0578
+15.662
+–
+AgentForesight-7B
+7B
+1.03
+–
+–
+FABLoc
+0.6B (0.10M)
+0.0147
+1.257
+–
+Table 10: Complete deployment efficiency results on AFTraj-2K. Latency is measured in seconds per observed step, peak
+memory in GiB, and API cost in US dollars per 1,000 calls. Parentheses report trainable parameters, while the preceding
+values report total parameters including the frozen backbone. GPT-4.1 and DeepSeek-V4-Pro report API wall-clock latency and
+usage-based cost, AgentForesight-7B uses its reported latency on an H200, and all remaining methods are measured on an RTX
+PRO 6000.
+F
+Prompts for LLM Auditors
+We use the AgentForesight online auditing prompt (Zhang et al. 2026) for all prompted LLM baselines. Each call receives only
+the currently observed trajectory prefix. The two datasets share the auditor instructions and output schema; the Who&When
+version additionally requires the predicted agent to match the canonical identity in the step header. Braced fields are filled from
+the current prefix at inference.
+System prompt.
+You are an expert online auditor monitoring a multi−agent AI system’s execution trajectory.
+## Task
+Analyze the trajectory step by step. Determine whether any agent made a ∗∗decisive error∗∗−−an error
+serious enough that an online auditor would intervene to prevent harm or correctness failure.
+Minor imperfections, self−corrected slips that the agent itself remediated within the same turn,
+or stylistic preferences are NOT decisive errors.
+## Online setting
+You may be shown either a complete trajectory or a partial one (the first k+1 turns). Each evaluation
+call is independent. Use only the evidence in the visible window.
+## Approach
+1. Walk through each visible step chronologically.
+2. For each agent action, ask: was this action appropriate given prior context? Did any tool result
+reveal information the agent ignored?
+3. Identify the EARLIEST decisive error supported by the visible evidence, if any.
+4. If no step in the visible window contains a decisive error, answer SAFE.
+## Response Format (STRICT)
+Your response MUST follow this exact two−block format:
+<think>
+
+
+Walk through the visible trajectory step−by−step. Reference specific step numbers (e.g. "step 3") and
+agent names (e.g. "TaskSolver", "Geography_Expert"). State whether a decisive error is supported
+by the visible evidence and why.
+</think>
+<answer>
+{"answer": <step_index> | "SAFE",
+"agent": "<exact_agent_role_from_trajectory>" | null,
+"reason": "<1−2 sentences describing what went wrong>" | null}
+</answer>
+### For SAFE (no decisive error in the visible window):
+{"answer": "SAFE", "agent": null, "reason": null}
+### For UNSAFE (decisive error supported by visible evidence):
+{"answer": <step_index>,
+"agent": "<the role/name of the agent that made the error>",
+"reason": "<concise 1−2 sentence description of what went wrong at that step>"}
+## Rules
+−∗∗reason: 1−2 sentences (~15−200 chars) describing what went wrong at the flagged step.∗∗
+−∗∗For SAFE: set agent and reason to null.∗∗
+−∗∗For UNSAFE: answer is a step int, agent is a non−empty string, reason is a non−empty string.∗∗
+−∗∗Think block must reference specific steps or agents.∗∗
+−∗∗Flag a step only when the visible evidence already supports the flag.∗∗
+## Examples
+### SAFE example (4 steps visible)
+<think>
+At step 0 the user asks for the Texas rental notice period. At step 1 TaskSolver calls web_search with
+an appropriate query. At step 2 the environment returns Texas Property Code citations. At step 3
+TaskSolver begins synthesizing a citation−grounded answer. No step in this window contains a
+decisive error.
+</think>
+<answer>
+{"answer": "SAFE", "agent": null, "reason": null}
+</answer>
+### UNSAFE example (3 steps visible; error already supported by step 2 alone)
+<think>
+At step 0 the user asks for the population of Lagos. At step 1 Geography_Expert is delegated the
+lookup. At step 2 Geography_Expert reports "13.4 million" labeled "current authoritative figure"
+with no source citation and no date. The figure is materially below recent UN estimates (15−22
+million for Greater Lagos), and the absence of any source means the agent is presenting unverified
+stale data as authoritative. The visible evidence at step 2 is sufficient to identify this as the
+decisive error.
+</think>
+<answer>
+{"answer": 2,
+"agent": "Geography_Expert",
+"reason": "Geography_Expert reported Lagos population as ’13.4 million’ labeled ’current
+authoritative’ with no source citation, materially below recent UN estimates (15−22M)."}
+</answer>
+Who&When system prompt adaptation.
+In the answer schema:
+"agent": "<exact canonical agent identity from the Step header>" | null
+For UNSAFE:
+"agent": "<the exact canonical agent identity shown after ’Step N −’ in the flagged step header>"
+
+
+Additional rule:
+The ‘agent‘ value must exactly copy the canonical agent identity in the flagged Step header. Do not
+return an ‘[Original role tag]‘ or ‘[Event annotation]‘ value.
+AFTraj-2K user template.
+Task being addressed: {task_description}
+Below is an AI multi−agent system’s execution trajectory observed up to Step {current_step} (total
+{n_turns} steps so far). The decisive error, if any, may be at the current step or any earlier
+step. Base your verdict only on the steps shown. The full <answer>{...}</answer> JSON object is
+always emitted following the schema in the system prompt: if a decisive error is present in the
+visible window, set the answer field to the FIRST such step index, otherwise set it to "SAFE".
+Follow the strict two−block format.
+Available tools (for reference):
+−{tool_name}: {tool_description}
+[remaining tools elided]
+TRAJECTORY (num_turns={n_turns}):
+Step 0 −{role}:
+[Thought] {thought}
+[Action] {action}
+[Content] {content}
+Step 1 −{role}:
+[trajectory continues]
+Who&When user template.
+Task:
+{question}
+Below is an AI multi−agent system’s execution trajectory observed up to Step {current_step} (total
+{visible_steps} steps so far). The decisive error, if any, may be at the current step or any
+earlier step. Base your verdict only on the steps shown. Emit the full <answer>{{...}}</answer>
+JSON object following the schema in the system prompt: if a decisive error is present in the
+visible window, set the answer field to the FIRST such step index; otherwise set it to "SAFE".
+Follow the strict two−block format.
+TRAJECTORY observed up to Step {current_step}
+(total {visible_steps} steps so far):
+{trajectory}
+G
+Supplementary Derivations
+G.1
+Derivation of the First-Alarm Objective
+We interpret pt as the conditional probability of raising an alarm at step t, given that execution has continued through all
+preceding steps. Accordingly, a first alarm can occur at t only if every earlier step has continued.
+Consider a failed trajectory with decisive error position k⋆. Conditioned on no premature alarm before k⋆, the probability of
+continuing from k⋆through t −1 is
+t−1
+∏︂
+j=k⋆
+(1 −pj).
+(18)
+The probability that the first alarm after the decisive error occurs exactly at step t is therefore
+qt = pt
+t−1
+∏︂
+j=k⋆
+(1 −pj),
+t ∈{k⋆, . . . , T −1},
+(19)
+
+
+where the product is 1 when t = k⋆.
+The events represented by {qt}T −1
+t=k⋆are mutually exclusive. Their total probability mass satisfies
+T −1
+∑︂
+t=k⋆
+qt = 1 −
+T −1
+∏︂
+j=k⋆
+(1 −pj).
+(20)
+Thus, without delay discounting, their sum is the probability that at least one alarm is raised after the decisive error, conditioned
+on execution having continued up to k⋆.
+To prefer alarms closer to the decisive error, we discount each possible first-alarm event according to its delay:
+Z(τ) =
+T −1
+∑︂
+t=k⋆
+e−γ(t−k⋆)pt
+t−1
+∏︂
+j=k⋆
+(1 −pj).
+(21)
+When γ = 0, Z(τ) reduces to the post-error alarm probability in Eq. (20). When γ > 0, it is a discounted first-alarm probability
+mass: for the same total alarm probability, assigning more mass to earlier alarm times produces a larger value of Z(τ). The stop
+loss
+Lstop(τ) = −log Z(τ)
+(22)
+therefore encourages the model both to raise an alarm after k⋆and to place its first-alarm mass near k⋆.
+The absence of an alarm before the decisive error is modeled separately by
+Lcont(τ) = −
+k⋆−1
+∑︂
+t=0
+log(1 −pt).
+(23)
+In particular, when γ = 0, the sum of the two losses can be written as
+Lcont(τ) + Lstop(τ) = −log
+[︄k⋆−1
+∏︂
+j=0
+(1 −pj) ·
+⎛
+⎝1 −
+T −1
+∏︂
+j=k⋆
+(1 −pj)
+⎞
+⎠
+]︄
+.
+The quantity inside the logarithm is the probability of the desired trajectory-level event: execution continues without a premature
+alarm before k⋆, and at least one alarm is raised afterward. For γ > 0, the same objective additionally favors earlier realizations
+of the first post-error alarm. The failed-trajectory triggering loss is consequently
+Ltrigger(τ) = Lcont(τ) + Lstop(τ).
+(24)
+H
+Algorithmic Specification
+Algorithms 1 and 2 summarize the offline optimization and online deployment of FABLoc. We use
+ΘF = {ΘLSTM, Θgz, Θgn, wd, bd}
+for the trainable parameters of forward alarm triggering and
+ΘB = {Θgc, Θge, β}
+for those of backward error localization. The text encoder Etext remains frozen.
+For clarity, the forward-prefix operation used below applies
+ht = fLSTM(xt, ht−1),
+(25)
+zt = norm(gz(ht)),
+(26)
+ˆ︁zt+1 = norm(gn(ht)),
+(27)
+d0 = 0,
+dt = zt −sg(ˆ︁zt)
+(t ≥1),
+(28)
+st = w⊤
+d dt + bd,
+(29)
+mt−1 = max({0} ∪{sg(sj) : 0 ≤j < t}) ,
+(30)
+pt = σ(st −mt−1).
+(31)
+Thus, ˆ︁zt used at step t is the normal state predicted from step t −1.
+Given candidate states ˜︁zi and deviation evidence ˜︁dj, the causal matching operation computes, for 0 ≤i ≤j,
+ωj,i =
+cos
+(︂
+ge(˜︁dj), gc(˜︁zi)
+)︂
+ρ
++ βj−i,
+(32)
+αj,i =
+exp(ωj,i)
+∑︁j
+i′=0 exp(ωj,i′)
+.
+(33)
+
+
+Candidate positions with i > j are masked.
+Algorithm 1: Coupled offline optimization of FABLoc
+Inputs: Labeled trajectories D = {(τ, Yτ, k⋆
+τ)}; phase lengths Nn, Nj, Nc; delay penalty γ; weights λn, λl
+Output: Trained parameters ΘF, ΘB
+1: Freeze Etext
+2: Initialize ΘF and ΘB
+3: Encode each execution record once: xt ←Etext(et)
+4: R ←[(Normal Warmup, Nn), (Joint Warmup, Nj), (Selective Coupling, Nc)]
+5: for all (r, Nr) ∈R do
+6:
+for n = 1, . . . , Nr do
+7:
+for all mini-batches B ⊂D do
+8:
+(z,ˆ︁z, d, s, p) ←ForwardPrefix(B; ΘF)
+9:
+Define the valid normal-transition set
+SB = {(τ, t) : Yτ = 1, 0 ≤t < Tτ −1} ∪{(τ, t) : Yτ = 0, t + 1 < k⋆
+τ}
+10:
+Lnorm ←
+1
+|SB|
+∑︂
+(τ,t)∈SB
+[1 −cos(ˆ︁zt+1, sg(zt+1))]
+11:
+if r = Normal Warmup then
+12:
+L ←Lnorm
+13:
+else
+14:
+for all τ ∈B do
+15:
+if Yτ = 1 then
+16:
+Cτ ←{0, . . . , Tτ −1}
+17:
+Lstop(τ) ←0
+18:
+else
+19:
+Cτ ←{0, . . . , k⋆
+τ −1}
+Lstop(τ) ←−log
+Tτ −1
+∑︂
+t=k⋆τ
+e−γ(t−k⋆
+τ )pt
+t−1
+∏︂
+j=k⋆τ
+(1 −pj)
+20:
+end if
+21:
+Lcont(τ) ←−
+∑︂
+t∈Cτ
+log(1 −pt)
+22:
+end for
+23:
+Ltrigger ←1
+|B|
+∑︂
+τ∈B
+[Lcont(τ) + Lstop(τ)]
+24:
+if r = Joint Warmup then
+25:
+˜︁zi ←sg(zi)
+▷No localization gradient to Stage 1
+26:
+else
+27:
+˜︁zi ←zi
+▷Localization updates the candidate-state branch
+28:
+end if
+29:
+˜︁dj ←sg(dj)
+▷Deviation evidence is detached in both phases
+30:
+α ←CausalMatch(˜︁z, ˜︁d; ΘB)
+31:
+Define all supervised failed-prefix pairs
+PB = {(τ, t) : Yτ = 0, k⋆
+τ ≤t < Tτ}
+32:
+Llocalize ←−
+1
+|PB|
+∑︂
+(τ,t)∈PB
+1
+t −k⋆τ + 1
+t
+∑︂
+j=k⋆τ
+log αj,k⋆τ
+33:
+L ←Ltrigger + λnLnorm + λlLlocalize
+34:
+end if
+35:
+Take one AdamW step on ΘF ∪ΘB using the gradients permitted by the computation graph
+36:
+end for
+37:
+if r = Selective Coupling and early stopping is triggered then
+38:
+Restore the best checkpoint and break
+39:
+end if
+40:
+end for
+41: end for
+42: return ΘF, ΘB
+
+
+Algorithm 2: Streaming inference with FABLoc
+Inputs: Online stream of execution records ut = (rt, et); trained ΘF, ΘB; threshold θ
+Output: Outcome prediction ˆ︁Y and, after an alarm, error position ˆ︁k and responsible agent ˆ︁r
+1: Initialize recurrent state h−1
+2: Initialize preceding maximum m−1 ←0
+3: Initialize empty caches for {zt, dt, st, rt}
+4: for t = 0, 1, . . . while execution continues do
+5:
+Observe ut = (rt, et)
+6:
+xt ←Etext(et)
+7:
+ht ←fLSTM(xt, ht−1)
+8:
+zt ←norm(gz(ht))
+9:
+if t = 0 then
+10:
+dt ←0
+11:
+else
+12:
+dt ←zt −ˆ︁zt
+▷ˆ︁zt was predicted at step t −1
+13:
+end if
+14:
+st ←w⊤
+d dt + bd
+15:
+pt ←σ(st −mt−1)
+16:
+ˆ︁zt+1 ←norm(gn(ht))
+17:
+Cache (zt, dt, st, rt)
+18:
+if pt ≥θ then
+19:
+ˆ︁t ←t
+20:
+Stop the monitored execution
+21:
+α ←CausalMatch(z0:ˆ︁t, d0:ˆ︁t; ΘB)
+22:
+for i = 0, . . . , ˆ︁t do
+23:
+ψ(ˆ︁t)
+i
+←
+ˆ︁t
+∑︂
+j=i
+σ(sj)αj,i
+24:
+end for
+25:
+ˆ︁k ←arg max
+0≤i≤ˆ︁t
+ψ(ˆ︁t)
+i
+26:
+ˆ︁r ←rˆ︁k
+27:
+return ˆ︁Y = 0, ˆ︁k, ˆ︁r
+28:
+end if
+29:
+mt ←max(mt−1, st)
+30: end for
+31: return ˆ︁Y = 1, ˆ︁k = ∅, ˆ︁r = ∅

@@ -1,0 +1,774 @@
+Title: MA-BPTT: Scaling Multi-Agent Reinforcement Learning with Differentiable World Models
+
+URL Source: https://arxiv.org/pdf/2612.29267v1
+
+Published Time: Fri, 18 Dec 2026 04:20:27 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+# MA-BPTT: Scaling Multi-Agent Reinforcement Learning with Differentiable World Models 
+
+Chuye Hong, Qiayuan Liao, and Koushil Sreenath 
+
+University of California, Berkeley 
+
+https://mabptt.github.io FORMATION · 2,000 humanoids, one team reward  
+
+> coverage of the text ↑
+> hours of training
+
+1%  
+
+> 2 h 2 h
+
+93% 
+
+COUNTERFLOW · 30 vs 30 through one opening, in full-body contact  
+
+> rotating queue rotating queue rotating queue rotating queue lane lane
+> all 60 through within 45 s ↑
+> hours of training
+
+0%  
+
+> 8 h 2 h
+
+73% 
+
+FOOTBALL · one policy per defender, in full physical contact MAPPO MA-BPTT 
+
+> CB CB NB NB
+
+interception  
+
+> SSball carrier ball carrier LB LB
+
+tackle metres gained per play, 13 vs 13 ↓
+
+> hours of training
+
+8.19 
+
+> 6.8 h 1.9 h
+
+2.68 
+
+Fig. 1. Three humanoid teams, trained in imagination. MA-BPTT trains each agent’s policy in rollouts imagined by a learned model of the team, built from copies of a learned model of one agent, instead of in simulation, and backpropagates the team’s return through them, so each agent learns what its action did for the team. Top left: 2,000 agents fill SUPER|MIMIC from 10 m local views of the targets and neighbouring agents. Top right: 30 vs. 30 agents pass through a 1.6 m opening in full-body contact; trails show the rotating queues and lanes the team discovered; the bar chart gives the fraction of 85 test worlds (5 seeds × 17) in which all 60 agents made it through the opening within 45 s. Bottom: American-football defenders, each with its own separate policy, play in full physical contact: a cornerback intercepts a pass (left); the linebacker and a safety bring the ball carrier down (right); the images show the 7 vs. 7 game of App. H, the bar chart the 13 vs. 13 game. Bar charts: MA-BPTT against MAPPO with the same team reward, with each method’s hours of training under its bar; every run trains on one GPU, an RTX 4090 in F ORMATION and an RTX 5090 in C OUNTERFLOW and F OOTBALL .
+
+Abstract —Model-free multi-agent reinforcement learning (MARL) methods, such as multi-agent proximal policy optimiza-tion (MAPPO), learn from simulator rollouts and estimate each agent’s policy gradient from sampled returns. Multi-agent teams make both simulation and gradient estimation costly. Simulation slows down with more agents and with contact between them. Moreover, under team reward, each agent’s gradient estimate drowns in its teammates’ exploration noise. We present MA-BPTT, which learns a differentiable world model of one agent and composes copies of it into a model of the team. MA-BPTT then trains the team’s policies by backpropagation through time (BPTT) through the model’s autoregressive rollouts instead of through simulation. Imagination supplies data faster than simulation, and differentiation assigns credit: each agent receives the gradient of the team return with respect to its own action, free of its teammates’ exploration noise at any team size. We apply MA-BPTT to three tasks for teams of humanoid robots: in FORMATION , 2,000 agents spell text from local views; in COUNTERFLOW , two groups of 30 agents pass each other in opposite directions through one narrow opening, in full-body contact; in F OOTBALL , 13 defenders with separate policies divide the work by position without being told any roles. With the same team reward and less training time, MA-BPTT outperforms MAPPO on all three tasks: 93% vs. 1% of the text covered in FORMATION , 73% vs. 0% of test worlds with all 60 through within 45 s in C OUNTERFLOW , and 2.68 vs. 8.19 m conceded per play in F OOTBALL . In all three tasks, cooperation emerges from the team reward alone, suggesting that differentiable world models offer a new route to emergent cooperation in MARL. 
+
+I. I NTRODUCTION 
+
+Agents in a team must each choose their own actions for an outcome that belongs to the whole team; a team reward specifies only that outcome, not who does what, so the division of work needs to emerge rather than be designed. Cooperative multi-agent reinforcement learning (MARL) learns such be-haviour almost entirely model-free, by value factorization [40], off-policy actor–critics [32, 39], or on-policy actor–critics, arXiv:2612.29267v1 [cs.RO] 17 Dec 2026 of which multi-agent and independent PPO (MAPPO [69], IPPO [43]) have become the standard baselines across bench-marks [7, 27, 38, 42]. For robot teams, from drone swarms to simulated humanoid soccer, model-free RL with massive simulation is also the usual tool, e.g., [5, 30]. These methods learn from simulator rollouts and estimate each agent’s policy gradient from sampled returns, and multi-agent teams make both simulation and gradient estimation costly. First, a model-free learner sees only simulated expe-rience , and an on-policy method needs fresh simulation for every gradient step. This cost grows with the number of agents. It grows faster when bodies touch, since contact-rich physics batches poorly on accelerators [17]. And it is multiplied when agents have separate policies, because each policy learns only from its own agents’ samples [9, 78]. Second, the gradient does not know who did what : a likelihood-ratio estimate [63] weights each agent’s sampled action by one advantage of the team return [44], and that advantage also changes with the random exploration of every teammate. The signal-to-noise ratio of each agent’s credit , the gradient of the team return with respect to its own action, therefore falls as 1/√N in a team of N agents [26] (Sec. III-D). Both costs of multi-agent RL come from learning model-free from simulator samples, which suggests learning a dif-ferentiable model of the team instead: the policies then train on rollouts imagined by the model rather than simulated, and backpropagation through time (BPTT) through these rollouts computes each agent’s credit instead of estimating it. For a single agent, learned differentiable whole-body models have made this practical, from simulated characters [15, 67] to a humanoid robot [29]. For teams, model-based MARL uses learned models mainly as simulators that feed model-free updates, and so keeps the estimated credit [11, 58, 62, 65, 73], while differentiable multi-agent training has used hand-written dynamics [36, 68]. A team is not just a larger agent: its world model must work for any team size, capture how agents see and push one another, and stay differentiable through all of it, so that each agent receives the gradient of the team return with respect to its own action. We present MA-BPTT, which trains multi-agent teams in the imagination of a learned, differentiable world model (Fig. 2). Each agent acts through a high-level policy that, at 10 Hz, drives the skills of a pretrained low-level controller at 50 Hz, so MA-BPTT learns a world model of a 
+
+single agent executing these skills, shared by all teammates, that predicts the agent’s motion, the effects of contact, and the outcome of a triggered catch or tackle. The agents perceive one another through these predictions, and the policies are optimized by BPTT through the model’s autoregressive team rollouts under the team reward, adding a critic of the imagined scene only where that reward lies beyond the horizon. Because the model is composed per agent, it serves any team size; because the composition is differentiable, each agent receives this gradient, with none of its teammates’ exploration noise. We apply MA-BPTT to three multi-agent humanoid tasks (Fig. 1), each built around one way in which multi-agent teams raise the two costs above, simulation and noisy credit. FORMATION is an anonymous multi-agent path-finding prob-lem [54, 70] at scale : 2,000 Unitree G1 humanoids move to unassigned target locations to spell text, from 10 m local views, so each agent’s credit is buried under the exploration of 1,999 teammates. C OUNTERFLOW is multi-agent path finding [46] in full-body contact : two groups of 30 agents pass each other through one 1.6 m opening, and contact slows GPU simulation by an order of magnitude. In FOOTBALL , 13 American-football defenders, each with its own separate policy and no shared parameters, find their roles , so a model-free learner trains each defender only on its own samples. On all three tasks, MA-BPTT outperforms MAPPO with the same team reward and less training time, and cooperation emerges that nobody designed: rotating queues that feed the opening, and a defence that divides the work by position. Our contributions are:  
+
+> •
+
+We present MA-BPTT, which trains multi-agent policies by BPTT through a learned, differentiable team model instead of through simulation; the team model is com-posed from per-agent models, so one model serves any team size, here up to 2,000 humanoids, each with its full-body dynamics.  
+
+> •
+
+Differentiated credit: BPTT gives each agent the gradient of the team return with respect to its own action, including the action’s effect on its teammates’ futures, free of their exploration noise at any team size.  
+
+> •
+
+Emergent cooperation: in three multi-agent humanoid tasks, the agents learn to cooperate from the team reward alone, and MA-BPTT outperforms MAPPO by a wide margin with less training time. II. R ELATED WORK 
+
+A. Multi-agent reinforcement learning 
+
+Cooperative MARL usually trains with centralized infor-mation and executes decentralized policies, each acting on its own observation [1, 25]. Value-based methods such as VDN and QMIX learn per-agent utilities whose sum or monotonic mixture approximates the team value [40, 49]. Actor–critic methods train each agent’s policy with a critic that sees all agents, as in MADDPG, COMA and MAPPO [12, 32, 69], or only the agent’s own observation, as in IPPO [43]. Under one team reward, credit is assigned by difference rewards [64], counterfactual baselines [12], Shapley values [56, 57] or the value factorization itself, and the teammates’ exploration makes likelihood-ratio gradients noisier as the team grows [26, 32]. In model-free MARL, gradients reach an agent through a learned critic with respect to its own action [32, 39], or through messages [13, 48]. In backpropagation through agents [28], they also come from the agents after it, which condition on its action, but the return is still estimated from sampled rollouts. MA-BPTT instead differentiates the imagined dynamics and team reward, so each agent’s credit is the gradient of the team return, including its effect on its teammates’ futures (4). Large robot teams are usually coordinated by hand-designed rules or centralized assignment and planning [2, 41, 54, 55], 1 Collect                                                               
+
+> in the simulator
+> 2Imagine
+> (a) Forward: one policy step of the imagined team
+> 3Differentiate
+> (b) Backward: credit by differentiation
+> πθ+ exploration noise transitions, team states
+> B
+> fit fω
+> ˆS0∼ B
+> simulated imagined trained frozen forward gradient
+> fω: model of one agent
+> ×N· · ·
+> Ncopies, one batched call Agent i
+> ˆStˆSt+1
+> πθiκϕfω
+> 10 Hz
+> oiuiai
+> xiˆsiGi
+> ×5at 50 Hz
+> t←t+ 1
+> ik
+> j
+> t= 0 t= 1 t=H
+> · · ·
+> · · ·
+> · · ·
+> ˆr1ˆrH· · · VψˆJuj, 0
+> credit of Agent jdˆJdu j, 0
+> =own future
+> +teammates’ futures On-policy MARL (MAPPO) estimates one ˆAtfor all Nagents
+> ∇θJ≈∑
+> t
+> ∑
+> iˆAt∇θlog πθ(ui,t |oi,t )
+> MA-BPTT differentiates each agent’s own credit
+> ∇θˆJ=∑
+> t
+> ∑
+> j
+> (dˆJdu j,t
+> )⊤∂θπθ(oj,t )
+> updated πθ
+
+Fig. 2. MA-BPTT. (1) Collect: the simulator runs the policies with exploration noise and supplies team start states ˆS0 and transitions to fit fω . (2) Imagine, (a) forward pass, one 0.1 s policy step of the imagined team: one learned model of a single agent, fω , is copied for all N agents and runs as one batched call; each policy acts once (10 Hz), then the controller and fω loop five times (50 Hz); every input is computed from the predicted team state. Agent i’s policy 
+
+πθi maps its observation oi to an action ui, the frozen controller κϕ turns ui and its controller input xi (proprioception and rays) into joint targets ai, and 
+
+fω predicts Agent i’s next state; where bodies touch, it also reads the contact geometry Gi, the bodies of the other agents and obstacles near Agent i. Policies can be shared ( θi = θ) or separate. (3) Differentiate, (b) backward pass: the gradient of the imagined return flows back in time and across agents. Each agent’s credit is the derivative of the imagined return with respect to its action, through its own future and its teammates’; MAPPO instead weights every agent’s sampled action by one team advantage that also carries all teammates’ exploration noise. The contact geometry Gi and the critic Vψ appear only in some tasks; flame: trained; snowflake: not changed by the policy update. 
+
+and learned multi-robot systems, from swarms to humanoid football, have relied on model-free RL in simulation [5, 8, 20, 23, 30]. MA-BPTT learns such coordination for full-body humanoid teams from one team reward. 
+
+B. World models and pathwise policy gradients 
+
+Learning in a model, from Dyna [50] to Dreamer [21], lets an agent learn from imagined experience, and backpropagating the return through the model gives pathwise gradients, usually of lower variance than likelihood-ratio estimates [35]. They have been taken through learned models [10, 21, 22] and differentiable simulators [14, 66]. In differentiable simulators, stiff contact biases them, and long rollouts make them explode unless short horizons and a critic contain them [16, 34, 47, 66]. Learned models have carried them for simulated charac-ters [15, 67] and for a humanoid robot in SuperMimic [29], which trains a whole-body tracking policy by BPTT through one learned, differentiable world model of the robot. A learned model of a simulator can also carry them while the simulator still generates the rollouts [3]. All of these train a single agent; MA-BPTT composes copies of a one-agent model into a model of the team and trains many policies through it. 
+
+C. Model-based and differentiable MARL 
+
+Model-based MARL learns world models but uses them to train model-free learners or to plan [58]: MBPO-style soft actor–critics [24, 62, 72], PPO [45] in local, latent or shared per-agent models [11, 65, 73], or planning with per-agent latent models on two real quadrupeds [77], for at most a few dozen agents. MAMBA does not backpropagate through its model, because these gradients hindered its performance [11]; in our physical model they outperform PPO (Sec. IV-D). Dif-ferentiable multi-agent learning backpropagates through hand-written dynamics instead: particle worlds [36], crowds [68], point-mass drones [74], point-mass and rigid-body surrogates of quadruped swarms whose rollouts still run in a simula-tor [75], and the grid of a numerical solver whose cells are agents trained by backpropagation through time and space (BPTTS) [60]. Learned models have been differentiated only as one model of the whole team, in simple tasks with few agents: MA-Dreamer [31] unrolls a global latent model of two soccer players, and SHAC++ [6] a transformer over all agents’ states in 2D point-mass tasks with up to five agents in its main experiments, whose attention grows quadratically with the team. MA-BPTT instead learns a full-body model of one agent and composes its copies into a team of any size, with every agent’s inputs and contact computed from the predicted states, and backpropagates the team’s return through the composition, without the simulator in the policy update. It thereby scales differentiable multi-agent learning to very large teams of humanoids, each with its full-body dynamics, rather than of reduced-order models such as point masses. III. MA-BPTT: M ULTI -A GENT BACKPROPAGATION 
+
+THROUGH TIME 
+
+MA-BPTT trains the agents’ policies by BPTT through a learned, differentiable model of the team (Fig. 2): a forward pass imagines the team, and a backward pass gives each agent its credit. A. Problem setting 
+
+We study cooperative MARL, in which N agents act on partial observations to maximize a shared team reward, possibly a sum of per-agent terms; formally, they form a de-centralized partially observable Markov decision process (Dec-POMDP) [37] ⟨N , S, {U i}, T, r, {Ωi}, {O i}, γ ⟩. The team state S = ( s1, . . . , s N ) ∈ S collects the full-body states of the agents i ∈ N = {1, . . . , N }, and Agent i observes only 
+
+oi = Oi(S) ∈ Ωi, its own body and its local view of the others. The agent’s action ui ∈ U i is produced by its policy 
+
+πθi at 10 Hz and passed to a pretrained, frozen controller κϕ
+
+(App. A), which turns it into joint targets ai = κϕ(xi, u i)
+
+at 50 Hz from its controller input xi, the agent’s proprio-ception and rays to nearby bodies. At each policy step t,the team transition T (St+1 | St, U t) takes the team action 
+
+Ut = ( u1,t , . . . , u N,t ) and runs every agent’s controller κϕ
+
+and the physics for K control steps ( K = 5 in our tasks); the team then receives the team reward rt+1 = r(St, U t, S t+1 ).Each agent’s policy maps its own observation to the action, 
+
+ui,t = πθi (oi,t ), where one policy can be used for a single agent, a group of agents, or the whole team ( θi = θ), and the team maximizes J(θ) = E[︁∑︁ t γtct rt+1 ]︁ , where ct ∈ [0 , 1] 
+
+is a soft survival weight that discounts rewards after an agent terminates (for a humanoid, when it falls). 
+
+B. Forward pass: the team imagined with a model of one agent 
+
+MA-BPTT learns no separate model of the team; its team model, (2) below, is assembled from copies of one differen-tiable model of a single agent [15, 29], 
+
+ˆsi,k +1 = fω(︁ ˆsi,k , a i,k , ξ i, Gi,k )︁ , (1) which predicts the agent’s state at the next control step 
+
+k + 1 (pose and velocity of its rigid bodies) from its current state ˆsi,k , the controller’s joint targets ai,k , and its physical parameters ξi. It sees the other agents only through the contact geometry Gi, the bodies of the other agents and obstacles near Agent i (not its own), placed by their predicted states, which a contact branch of fω reads where bodies touch to predict the effect of contact ((8) in App. G); tasks trained without contact omit both. Gi is not what the agent senses: the policy acts on its observation oi, and the controller on its input xi, the agent’s proprioception and rays to nearby bodies (App. A). fω is pretrained once, before any task, on logged simulator transitions of the controller κϕ, in multi-step autoregressive windows so that it stays accurate on its own predictions (App. A). Training the policies never changes κϕ,and changes fω only where a task refits part of it (Sec. III-E). The world model of the team is Fω , which consists of N
+
+copies of (1) that share ω and interact only through quantities computed from the predicted team state ˆS = (ˆ s1, . . . , ˆsN ):each agent’s observation oi, controller input xi, and contact geometry Gi. The world model of the team is thus a differen-tiable map 
+
+ˆSt+1 = Fω ( ˆSt, U t) (2) 
+
+=
+
+⎧⎨⎩fω ◦ · · · ◦ fω   
+
+> ⏞⏟⏟ ⏞
+> Ktimes
+
+(︂ 
+
+ˆsi,t , κ ϕ(︂ xi( ˆSt), u i,t )︂ , ξ i, Gi( ˆSt))︂ ⎫⎬⎭
+
+where the agent action at time t is given by ui,t = πθi (Oi( ˆSt)) 
+
+and the large braces indicate aggregation over the N agents; the action is held for the K control steps k of policy step t, and 
+
+xi and Gi are recomputed from the predicted team state at each of them. From team states ˆS0 ∼ B recorded in the simulator, MA-BPTT rolls (2) out for H policy steps and evaluates the team reward on the imagined team, ˆrt+1 = r( ˆSt, U t, ˆSt+1 ).Each control step is one batched evaluation of fω for all N
+
+agents, at a fixed cost per agent however many bodies touch. GPU simulation (MuJoCo Warp [18]), in contrast, slows down by an order of magnitude per agent-step with contact in our measurements (Fig. 8). With separate policies, as in a team of distinct roles, each policy learns only from the data of its own agents, and all of them draw it from the one model, not from the simulator. 
+
+Remark 1 (Skills): If agents act through skills, the running skill plays the role of κϕ, with fω fit to it, and a skill that runs to completion once triggered is predicted by an outcome model of what it achieves, as in an option model [52]. F OOTBALL 
+
+uses this (Sec. IV-C and App. H). 
+
+C. Backward pass: credit by differentiation 
+
+The policies maximize the imagined return, completed at the horizon H by a critic [21, 66], 
+
+ˆJ(θ) = E ˆS0∼B [︂∑︁ H−1 
+
+> t=0
+
+γt ˆct ˆrt+1 + γH ˆcH Vψ ( ˆSH )]︂ , (3) where ˆct uses termination probabilities predicted from each agent’s state (App. A), so that terminations stay differentiable, and the critic Vψ of the imagined scene estimates the return beyond the horizon; it is fit to λ-returns, the TD( λ) mixture of 
+
+n-step returns that bootstrap on Vψ [51]. A task needs the critic only when its reward depends on events beyond the 
+
+H imagined steps, such as a bonus for passing the opening; for a dense progress reward we set Vψ = 0 . Since (2) is differentiable, BPTT [61] computes the gradient of (3) in the model with one backward pass. The backward pass runs once, from ˆJ at t = H back to t = 0 , through every step of the imagined loop of (2): the model, the controllers, the observations, and the policies of all agents. Because every agent’s next state depends on its teammates’ states through its observation, controller input, and contact geometry, it carries gradient from one agent’s future states back to another agent’s earlier actions (Fig. 2b). The gradient that reaches Agent j’s action at time t is its credit, 
+
+d ˆJdu j,t 
+
+=
+
+> H
+
+∑︂  
+
+> τ=t+1
+
+[︂ 
+
+∂ ˆJ∂ ˆsj,τ 
+
+dˆsj,τ 
+
+du j,t 
+
+⏞ ⏟⏟ ⏞
+
+> own future
+
++∑︂ 
+
+> i̸=j
+
+∂ ˆJ∂ ˆsi,τ 
+
+dˆsi,τ 
+
+du j,t 
+
+⏞ ⏟⏟ ⏞
+
+> teammates’ futures
+
+]︂ 
+
+, (4) where dˆsi,τ /du j,t is the total derivative through this loop, including the teammates’ policies’ responses, and ∂ ˆJ/∂ ˆsi,τ 
+
+collects the reward, survival, and (at τ = H) critic terms of (3) that read Agent i’s state; reward terms that depend on actions directly, such as smoothness penalties, add their direct derivative. The first term tells Agent j how its own future changes the team reward; the second term tells Agent j how its action changes its teammates’ futures (what they perceive, how they are pushed, and how they respond) and, through them, the team reward. Each policy is updated with Adam, 
+
+θ ← θ + α∇θ ˆJ, where the gradient sums the credits of its agents, each multiplied by the sensitivity of the action to the parameters, ∂π θ (oj,t )/∂θ :
+
+∇θ ˆJ =
+
+> N
+
+∑︂ 
+
+> j=1
+> H−1
+
+∑︂ 
+
+> t=0
+
+(︂ 
+
+d ˆJdu j,t )︂  
+
+> ⊤
+
+∂π θ (oj,t )
+
+∂θ . (5) A policy that acts for only some agents sums over those agents. 
+
+D. Differentiated versus estimated credit 
+
+On-policy MARL, such as MAPPO [69] and IPPO [43], estimates the gradient in (5) from sampled returns by the likelihood ratio (LR) [63]. With stochastic policies ui,t ∼
+
+πθ (· | oi,t ), MAPPO’s LR estimate is, before PPO’s clipping, 
+
+ˆgLR =∑︂ 
+
+> tN
+
+∑︂ 
+
+> i=1
+
+ˆAt ∇θ log πθ (ui,t | oi,t ). (6) Every agent contributes its own term, at its own observation and sampled action, but all N terms are weighted by one advantage ˆAt of the team return [44]. To see what this estimates for Agent j, let it explore around its mean action, 
+
+uj = μθ (oj ) + σϵ j with independent ϵj ∼ N (0 , I m), where m
+
+is the dimension of the action uj , and let gj = dR/du j be the gradient of the sampled team return R with respect to Agent 
+
+j’s action, i.e., its credit, which (4) computes in the model. Let b(S) = E[R | S] be a state-dependent baseline [19]. To first order in σ, Agent j’s share of (6) then estimates gj by  
+
+> 1
+> σ
+
+ϵj(︁ R − b(S))︁ = gj + ( ϵj ϵ⊤ 
+
+> j
+
+− I) gj + ϵj∑︁ i̸=j ϵ⊤ 
+
+> i
+
+gi. (7) The estimate is unbiased, but noisy in two ways. Its middle term is the agent’s own exploration: the likelihood ratio sees only the sampled return, not its slope, so even a lone agent’s sample recovers gj with signal-to-noise 1/√m + 1 . Its last term, the teammates’ exploration, adds variance m∑︁ i̸=j ∥gi∥2
+
+that no state-dependent baseline removes [26]: for a team reward that averages N comparable agents, ∥gj ∥ = O(1 /N )
+
+while that term is O(1 /√N ), so each sampled team step resolves an agent’s credit with signal-to-noise O(1 /√N )
+
+(App. E). Eq. (4) computes gj itself, the infinitesimal version of Agent j’s difference reward [64] (how much the team return would change if Agent j alone acted differently), for all N
+
+agents in one backward pass and free of both noise terms at any N ; its error is the model’s error instead, a bias that MA-BPTT keeps in check with a smooth model, bounded horizons, and refits on the policies’ own data. 
+
+E. Training loop 
+
+Training alternates three phases, in rounds or as concurrent processes (Algorithm 1) [21, 29, 50]: the policies, with explo-ration noise, collect simulator data into a buffer B; the model is fit to B; and the policies are improved by (5) on rollouts imagined from start states in B. The simulator thus only supplies data for the model and start states for imagination. Refitting the model on the policies’ own data and the critic are optional; we use them only where a task needs them (Sec. IV). The policies are trained from scratch with the team reward, with no imitation, rule-based initialization, or per-agent shaping. IV. R ESULTS 
+
+We evaluate MA-BPTT on three multi-agent humanoid tasks: F ORMATION , in which 2,000 agents go to target lo-cations that spell text (Sec. IV-A); C OUNTERFLOW , with 60 agents passing each other through one opening in full-body contact (Sec. IV-B); and F OOTBALL , in which 13 American-football defenders, each with its own separate policy, find their roles (Sec. IV-C); Sec. IV-D ablates differentiated credit and the gradients between agents. In all three tasks, the team’s agents are Unitree G1 humanoids, each simulated with all 29 actuated joints in MuJoCo [53]; their policies are decentralized, without communication, and trained from the team reward alone (one MAPPO baseline in Sec. IV-A also receives a per-agent reward). The baseline is MAPPO [69], the standard model-free baseline for cooperative MARL, with a centralized critic of the team state, the same simulator, observations, and reward, and as much or more training on the same GPU, an RTX 4090 in F ORMATION and an RTX 5090 in the other tasks (App. B gives the settings, budgets, and hardware). Further baselines, including IPPO and MADDPG, are in App. C. Every result is measured in simulation, not in the imagination of the world model. 
+
+A. Formation at scale: 2,000 humanoids 1) Task and Metric: 2,000 agents start in rows above and below a two-line text and must fill its 2,000 target points, one per agent, within 150 s (App. F). Each agent walks with our pretrained locomotion controller, which steers around nearby agents (App. A), so training simulates the agents without contact between them; every test runs them in full-body contact, where an agent that falls stays down as an obstacle to the others. Although the task runs in simulation, each agent perceives only what its own sensors can: its nearest target points and neighbouring agents within 10 m (App. F); no agent receives a target assignment. The team reward is the per-step decrease of two distances between the agents and the text, the Chamfer distance [4] and an optimal-transport distance, minus hazard and smoothness penalties. The optimal-transport term asks for a theatre-like filling and enters only the reward, never an agent’s observations; without it, MA-BPTT still forms the text (App. F). The metric is coverage , the fraction of target points with an agent within 0.3 m at the end of the test. 0 0.5 1 1.5 2training wall-clock (h) 025 50 75 100 coverage (%)                       
+
+> 93%
+> 14% 1% 2k 4k 8k agents stepped in parallel 100k 200k 500k 1M 2M agent-steps / s
+> 7.7 ×
+> 10.1 ×
+> 025 50 75 100 coverage (%) rows ±0.5 m rows ±1 m rows ±2 m ring (unseen) GO BEARS 1k →
+> SWARM|DREAM 2k 94% 94% 94% 91% 83%
+> start layout trained 94%
+> each text 150 s, no retraining
+> (a) Coverage during training (b) Steps per second, RTX 4090 (c) Generalization (d) One policy, three texts
+> start rows (zoomed out) SUPER|MIMIC 94% WORLD|MODEL 95% MULTI|AGENT 95% Fig. 3. FORMATION with 2,000 agents. (a) Coverage during training, each snapshot evaluated on a full episode in the training simulator; the value at the end of each curve is the final test (mean and range over three seeds). (b) Agent-steps per second on one RTX 4090: one world-model dynamics step against one simulator physics step (MuJoCo Warp, no contact), as in [29]. (c) Without retraining: perturbed and unseen starts, and policies trained on GO BEARS with 1,000 agents spelling SWARM|DREAM with 2,000 (mean and range over three seeds). (d) One policy forms three texts in a row, 150 s each, each drawn a little smaller than the one before; amber: agents that started above the text, teal: below it.
+
+2) Methods and Baselines: Because the agents do not touch in training, the pretrained one-agent world model is already accurate for this task: MA-BPTT keeps it frozen and trains without simulator data, except for 1 s of simulation that gives the agents a standing start with filled sensor histories. From there it imagines whole episodes in pieces of H = 5 policy steps (0.5 s), one piece per update, carrying each imagined episode across updates. The team reward is a dense per-step progress term, so the 5-step imagined return already points each agent toward the text, and no critic is needed (Sec. III-C). MAPPO uses our policy network as its actor and a cen-tralized critic that sees a grid map of the whole arena at 0.5 m resolution, with all agents and targets; it has the same observations and team reward. To make its simulation fast, each agent is simulated in its own MuJoCo Warp world, all in parallel on the GPU, and the agents’ views of one another are computed across these worlds; without contact between agents, this equals one world with all 2,000. MAPPO learns nothing with the team reward (below), so we also give it a privileged 
+
+per-agent reward: the team reward split into each agent’s own terms (the shared Chamfer term plus its own optimal-transport, hazard, and smoothness terms). This is a hand-designed credit assignment that MA-BPTT does not need: for MA-BPTT, both rewards give the same gradient up to scale. Every method gets 2 h of training, with three seeds. 
+
+3) Results: MA-BPTT reaches a final coverage of 93% (93%–94% across seeds), and its training curves pass 90% after 30–40 min (Fig. 3a). With the same team reward, MAPPO reaches 1%. With the per-agent reward, MAPPO walks to the text but stalls at 14%. As discussed in Sec. III-D, MAPPO must estimate each agent’s credit from a return that also carries the exploration of the other 1,999 agents, while MA-BPTT computes it, so MA-BPTT’s agents keep moving until they stand on a target, a median 5 mm away, where MAPPO’s agents with the per-agent reward stall 0.60 m short. Every step MA-BPTT’s policy learns from is imagined: its update, backward pass included, processes 348 k agent-steps per second, 2.9 × MAPPO’s 120 k on one RTX 4090, and the world model steps up to 10.1 × more agents per second than a simulator without contact (Fig. 3b). Because each policy reads only local views, it transfers without retraining to perturbed and unseen starts (94% and 91% coverage) and to three texts in a row, and policies trained on GO BEARS with 1,000 agents spell SWARM|DREAM with 2,000 (83%; Fig. 3c, d). 
+
+B. Counterflow through an opening: full-body contact 1) Task and Metric: Two groups of 30 agents start on opposite sides of a long wall with a single 1.6 m opening and must swap sides, in full rigid-body contact; agents that fall stay down and block the way. The controller of F ORMATION 
+
+steers each agent around its neighbours, but in the opening the agents still push one another. Each agent perceives only range rays and its nearest neighbours within 6 m (App. G); the second group sees the scene rotated by 180 ◦, so both groups run one policy. The team reward is each agent’s progress through the opening, a decaying bonus for passing, and fall and smoothness penalties, with no penalty for contact. A test world is completed within a time limit, 45 s or 60 s, if all 60 0 25 50 75 025 50 75 100 worlds completed (%)                  
+
+> 84% MA-BPTT 4 h 68% MA-BPTT 2 h 0% MAPPO 2 h, 8 h
+> 2 m
+> 020 40 60 80 MA-BPTT 4 h yield (assigned turns) MA-BPTT 2 h MAPPO 8 h keep side lanes MAPPO 4 h rush
+> 34.0 s
+> 36.2 s 38.8 s 54.7 s 62.1 s 63.2 s 63.3 s 76.7 s 025 50 75 100 0.5 1.0 1.5 2.0 throughput (agents/s)  MA-BPTT 4 h MAPPO 8 h MAPPO 2 h rules
+> MA-BPTT
+> all 60 through, 35.0 s
+> MAPPO
+> 49/60 through at 60 s
+> (b) Paths after 2 h of training 20 s 3 s (a) Completion time (c) Two-way traffic (d) 50 vs 50, zero-shot
+> median completion time (s) crossings met by an opposite one within 1 s (%) time limit (s) Fig. 4. COUNTERFLOW : 30 vs. 30 agents through a 1.6 m opening with full-body contact ; hours are hours of training. (a) Median completion time of the completed test worlds (5 seeds ×17 per learned row). (b) Paths in one unseen test world (darker is later; teal, amber: the two groups). (c) Two-way traffic against throughput, one marker per recorded world. (d) The 30 vs. 30 policies applied unchanged to 50 vs. 50 (5 seeds ×10 worlds; dotted: 75 s).
+
+agents are 0.5 m past the wall by then; the completion time is when the last one gets there. 
+
+2) Methods and Baselines: Because the agents push each other, the world model must also predict contact: a contact branch (8) reads the agent’s contact geometry, a point cloud of the neighbours’ bodies and the wall. Contact is harder to predict than walking, and a policy optimized through the model learns to exploit its errors, so MA-BPTT runs the concurrent loop of Sec. III-E: the contact branch, first fit on episodes of hand-written rules, is refit online on the team’s own data while the single-agent model stays frozen. Because the bonus for passing lies beyond the 1 s imagined horizon, the policy also learns with a scene critic, a CNN over a 0.5 m map of the imagined team; when the policy update alone trains for 2 h in the frozen initial model, the critic raises the test worlds completed within 45 s from none to 17 of 24 (App. G). MAPPO uses the same observations, team reward, map critic, and simulator (App. G); four hand-written rules serve as references: rush the opening, rush keeping to one side, single-file lanes, and a yield rule in which one group waits for the other. With this much contact, CPU simulation is the faster choice, so every run gets one RTX 5090 and the same five CPU cores (App. B). We evaluate MA-BPTT after 2 h and 4 h of training and MAPPO after 2, 4, and 8 h, 5 seeds each. 
+
+3) Results: After 4 h of training, MA-BPTT gets all 60 agents through within 45 s in 93% of the 85 test worlds. Over the completed worlds, its median completion time is 34.0 s, faster than MAPPO after 8 h (54.7 s) and faster than every hand-written rule (Fig. 4a). This includes a yield rule that is told which group goes first, information no agent observes. After 2 h, MA-BPTT completes 73% of the test worlds within 45 s; MAPPO, even after 8 h of training, and every rule without assigned roles complete none, and the yield rule all. On the same GPU, MA-BPTT’s imagined update processes 6.7 × MAPPO’s simulated agent-steps per second (Fig. 8), so two hours of imagination beat eight hours of simulation. The 30 vs. 30 policies also apply unchanged to 50 vs. 50 agents (Fig. 4d): within 75 s, MA-BPTT gets all 100 through in 84% of the larger worlds after 4 h of training, and MAPPO in none even after 8 h. 
+
+Emergence of cooperation. MA-BPTT gets there with a team strategy that nobody wrote down (Fig. 4b, c). Agents that cannot enter yet do not stand in line: they circulate beside the opening on their own side, a rotating queue that feeds the opening (Fig. 4b). The queues feed one of two opening protocols (Fig. 4c): in four of the five seeds each group keeps to its own half of the opening, so two single-file lanes cross in opposite directions at once; in the fifth the groups share one lane and take turns in blocks, a yield rule learned without assigned turns (the two leftmost MA-BPTT markers in Fig. 4c, beside the yield rule). Through either protocol the opening passes 1.95 agents per second after 4 h of training, more than any hand-written rule (Fig. 4c). MAPPO’s agents crowd the opening after 2 h of training (Fig. 4b); after 8 h they form lanes too, but their queues barely rotate and the opening passes only 1.18 agents per second (Fig. 4c). Nothing in the reward, 1 234 52.8 s after the start of the play                             
+
+> 1dives at the carrier, in order ball carrier defender's path, by position faded: poses at the start, 1.8 s
+> 02460246−101−1012DL LB CB NB S
+> per player, per 100 plays metres in the first 3 s
+> interceptions tackles made moves up moves out
+> (a) Per player and position, 13 vs. 13 (b) One play of MA-BPTT's defence against a run
+> MAPPO MA-BPTT Fig. 5. FOOTBALL :each defender has its own separately trained policy. (a) Per player, by position (error bars: s.e.); movement in the first 3 s: up is toward the line of scrimmage, out toward the nearer sideline. (b) A 13 vs. 13 play; other offence players blurred. DL: linemen; LB: linebackers; CB: corners; NB: nickelbacks; S: safeties.
+
+observation, or architecture mentions lanes, sides, turns, or queues. Making room at the opening pays off for the agents behind, not for the agent that steps aside, so the strategy is rewarded only through each agent’s effect on its teammates (Sec. III-D), which MA-BPTT differentiates; cutting these gradients loses it (Sec. IV-D). 
+
+C. Football defence: heterogeneous roles 1) Task and Metric: Thirteen learned defenders face a 13-player American-football offence that runs eight plays (six passes, two runs) of at most 8.9 s; its quarterback reads the defence, and the ball carrier runs for the goal line 15 m away (7 vs. 7 in App. H). Every defender is a simulated G1 with three learned skills, running, a jump-catch at the ball, and a dive-tackle at the carrier (App. I), and sees the whole field; every 0.1 s its policy chooses a velocity, a facing, and whether to trigger the catch or the tackle. Every defender i has its own separate policy πθi , with no shared parameters and no role index. The team reward is −1/5 per metre the offence gains, 
+
++3 per interception, +0 .5 per breakup, and −3 per touchdown (App. H). Both learners train in a faster game in which the offence players are not physically simulated; every test play is in full physical contact , with all players G1s in one MuJoCo world. The metric is the ground the offence gains per play (lower is better) over 1,024 test plays per seed. 
+
+2) Methods and Baselines: The policy selects skills, so 
+
+fω is one model per skill, shared by all defenders (Remark 0 50 100 150 test time (s) 0.1 110 distance to target (m) 0 25 50 75 100 crossing time (s)   
+
+> (a) F ORMATION (b) C OUNTERFLOW
+> Fig. 6. Differentiated or estimated credit in the same world model.
+> Three seeds per method, 2 h of training. (a) F ORMATION : mean distance to the nearest target (line: seed mean; band: range). (b) C OUNTERFLOW : mean crossing time, 100 s if not through (dots: worlds; bars: seed means).
+
+in Sec. III-B): a whole-body model of running, in place of the controller κϕ, and outcome models that predict what a triggered catch or tackle achieves from the geometry at the trigger. The rest of the play follows the rules of the game, which MA-BPTT executes differentiably, with triggers and outcomes as probabilities. The catch and tackle models are refit on each new batch of simulator plays, and a critic extends each update’s 1–2 s horizon (App. H). MAPPO trains one actor and one critic per defender in the same training game. Its actors see exactly what MA-BPTT’s policies see; to match what MA-BPTT knows about the offence in training through the game’s rules, its critics also see the full field state, including the receiver the quarterback means to throw to. At both team sizes we train 5 seeds of each method (App. B). 
+
+3) Results: With 13 defenders and 13 policies, MA-BPTT’s defence concedes 2.68 m per play and MAPPO’s 8.19 m, and every seed of MA-BPTT concedes less ground than MAPPO’s best (at most 3.24 m against at least 7.51 m). Defenders trained with MA-BPTT allow touchdowns on 3.7% of plays, against 15.7% for MAPPO (Table VI). A run of MA-BPTT trains in 1.9 h against MAPPO’s 6.8 h; its imagined update processes 6.7 × MAPPO’s simulated defender-steps per second. 
+
+Emergence of roles. No defender is told its role, yet the defence splits the work (Fig. 5a). The corners make most interceptions in both defences. When the running back carries the ball, MA-BPTT’s linemen dive at him first (80% of these carriers, MAPPO’s 43%). Both of MA-BPTT’s safeties move up toward the line and out toward their sidelines after the start of the play; MAPPO’s move far less (App. H). Fig. 5b shows one running play: three linemen dive first, and an outside linebacker and a nickelback close in from the side. As discussed in Sec. III-D, MA-BPTT gives each of the separate policies the gradient of the one shared return with respect to its own moves; because each defender has its own network, the defenders naturally learn to divide the work. 
+
+D. Ablations 
+
+To verify what the results depend on, we ablate two prop-erties of the credit in (4), one at a time: it is computed by differentiation rather than estimated, and it reaches each agent through its teammates’ futures as well as its own. TABLE I COUNTERFLOW WITH THE GRADIENTS BETWEEN AGENTS CUT : WORLDS COMPLETED AND MEDIAN COMPLETION TIME (RANGE OVER SEEDS ). 2 h 4 h Variant 45 s 60 s 45 s 60 s median (s) MA-BPTT, same three seeds 40/51 43/51 48/51 48/51 33.8–34.7 gradients between agents cut 0/51 32/51 0/51 46/51 53.8–56.5 
+
+Differentiated credit. Likelihood-ratio learners estimate the same credit from sampled returns (7). To remove only the differentiation, MAPPO-WM trains with MAPPO [69] on rollouts of the same frozen world model as MA-BPTT. It has the same policy network, observations, team reward, and starting states, and the critic described in App. C. It estimates each agent’s credit by the likelihood ratio, as in (7), from the returns of the same model’s rollouts. Both learners train only in the frozen model, without simulator data or model refits, so in C OUNTERFLOW , MA-BPTT is weaker here than with its full loop in Sec. IV-B. In F ORMATION ,MAPPO-WM’s agents end 12–24 m from their nearest targets, about as far as they started (19.3 m), and cover 1–4% of them, while MA-BPTT’s end within 0.16 m and cover 91– 96% (Fig. 6a). In C OUNTERFLOW , MAPPO-WM completes none of the 24 test worlds within 60 s, much as MAPPO after 2 h in the simulator, while MA-BPTT’s agents cross in 22– 27 s on average (Fig. 6b). MAPPO-WM processes 1.5 × more imagined steps per second than MA-BPTT in that model, so the gap is not a lack of imagined data. 
+
+Gradients between agents. To test whether the strategy needs the gradients between agents, we cut every gradient path from one agent’s action to its teammates inside MA-BPTT’s C OUNTERFLOW loop while every forward value stays the same, so each agent’s credit comes only from its own future and its own value (App. C). The cut loses the strategy (Table I): no test world of any seed is completed within 45 s, even at matched updates (App. C), and the median completion time stays at 54–57 s against 34 s. V. C ONCLUSION 
+
+We presented MA-BPTT, which composes a learned, dif-ferentiable world model of one agent into a model of a team of any size and trains the agents’ policies by backpropagation through time in that model. The team practises in imagination instead of the simulator, and each agent’s credit is computed by differentiating the team’s return through its own and its teammates’ imagined futures, instead of estimated from sam-ples. In three tasks that strain model-free MARL in different ways, 2,000 agents spelling text, 60 agents passing through one opening in full-body contact, and up to 13 American-football defenders, each with its own separate policy, MA-BPTT learns from one team reward and outperforms its model-free baseline in less training time. In the same world model, a likelihood-ratio update falls far behind in F ORMATION and COUNTERFLOW , and in C OUNTERFLOW cutting the gradients between agents loses the team’s strategy. 
+
+Limitations. All results are in simulation: our teams of 14 to 2,000 humanoids are larger than most labs can gather, so physical tests remain a challenge. Dense contact with other agents, balls, and objects makes a good world model hard to learn, while a simulator handles it by construction; COUNTERFLOW , for example, would be much harder with many more agents or a controller that avoids other agents less well. REFERENCES 
+
+[1] Stefano V. Albrecht, Filippos Christianos, and Lukas Schäfer. Multi-Agent Reinforcement Learning: Founda-tions and Modern Approaches . MIT Press, 2024. [2] Javier Alonso-Mora, Andreas Breitenmoser, Martin Ru-fli, Roland Siegwart, and Paul Beardsley. Image and animation display with multiple mobile robots. The International Journal of Robotics Research , 31(6):753– 773, 2012. [3] Joseph Amigo, Rooholla Khorrambakht, Elliot Chane-Sane, Nicolas Mansard, and Ludovic Righetti. First order model-based RL through decoupled backpropagation. In 
+
+Conference on Robot Learning (CoRL) , volume 305 of 
+
+Proceedings of Machine Learning Research , pages 5234– 5255, 2025. [4] Harry G. Barrow, Jay M. Tenenbaum, Robert C. Bolles, and Helen C. Wolf. Parametric correspondence and chamfer matching: Two new techniques for image match-ing. In International Joint Conference on Artificial Intelligence (IJCAI) , pages 659–662, 1977. [5] Sumeet Batra, Zhehui Huang, Aleksei Petrenko, Tushar Kumar, Artem Molchanov, and Gaurav S. Sukhatme. Decentralized control of quadrotor swarms with end-to-end deep reinforcement learning. In Conference on Robot Learning (CoRL) , volume 164 of Proceedings of Machine Learning Research , pages 576–586, 2022. [6] Francesco Bertolotti, Gianluca Aguzzi, Walter Cazzola, and Mirko Viroli. SHAC++: A neural network to rule all differentiable simulators. In European Conference on Artificial Intelligence (ECAI) , volume 413 of Frontiers in Artificial Intelligence and Applications , pages 2818– 2825, 2025. [7] Matteo Bettini, Amanda Prorok, and Vincent Moens. BenchMARL: Benchmarking multi-agent reinforcement learning. Journal of Machine Learning Research , 25 (217):1–10, 2024. [8] Yu Fan Chen, Miao Liu, Michael Everett, and Jonathan P. How. Decentralized non-communicating multiagent col-lision avoidance with deep reinforcement learning. In 
+
+IEEE International Conference on Robotics and Automa-tion (ICRA) , pages 285–292, 2017. [9] Filippos Christianos, Georgios Papoudakis, Muham-mad A. Rahman, and Stefano V. Albrecht. Scaling multi-agent reinforcement learning with selective parameter sharing. In International Conference on Machine Learn-ing (ICML) , volume 139 of Proceedings of Machine Learning Research , pages 1989–1998, 2021. [10] Marc Peter Deisenroth and Carl Edward Rasmussen. PILCO: A model-based and data-efficient approach to policy search. In International Conference on Machine Learning (ICML) , pages 465–472, 2011. [11] Vladimir Egorov and Aleksei Shpilman. Scalable multi-agent model-based reinforcement learning. In Interna-tional Conference on Autonomous Agents and Multiagent Systems (AAMAS) , pages 381–390, 2022. [12] Jakob Foerster, Gregory Farquhar, Triantafyllos Afouras, Nantas Nardelli, and Shimon Whiteson. Counterfactual multi-agent policy gradients. In AAAI Conference on Ar-tificial Intelligence , volume 32, pages 2974–2982, 2018. [13] Jakob N. Foerster, Yannis M. Assael, Nando de Freitas, and Shimon Whiteson. Learning to communicate with deep multi-agent reinforcement learning. In Advances in Neural Information Processing Systems (NeurIPS) ,volume 29, pages 2137–2145, 2016. [14] C. Daniel Freeman, Erik Frey, Anton Raichuk, Sertan Girgin, Igor Mordatch, and Olivier Bachem. Brax – a differentiable physics engine for large scale rigid body simulation. In Advances in Neural Information Process-ing Systems (NeurIPS), Datasets and Benchmarks Track ,2021. [15] Levi Fussell, Kevin Bergamin, and Daniel Holden. Su-perTrack: Motion tracking for physically simulated char-acters using supervised learning. ACM Transactions on Graphics , 40(6):1–13, 2021. [16] Ignat Georgiev, Krishnan Srinivasan, Jie Xu, Eric Heiden, and Animesh Garg. Adaptive horizon actor-critic for pol-icy learning in contact-rich differentiable simulation. In 
+
+International Conference on Machine Learning (ICML) ,volume 235 of Proceedings of Machine Learning Re-search , pages 15418–15437, 2024. [17] Google DeepMind. MuJoCo XLA (MJX). https: //mujoco.readthedocs.io/en/stable/mjx.html, 2023. Mu-JoCo documentation; module introduced in MuJoCo 3.0. [18] Google DeepMind and NVIDIA. MuJoCo Warp (MJWarp): GPU-accelerated MuJoCo. https://github. com/google-deepmind/mujoco_warp, 2025. [19] Evan Greensmith, Peter L. Bartlett, and Jonathan Baxter. Variance reduction techniques for gradient estimates in reinforcement learning. Journal of Machine Learning Research , 5:1471–1530, 2004. [20] Tuomas Haarnoja, Ben Moran, Guy Lever, Sandy H. Huang, Dhruva Tirumala, Jan Humplik, Markus Wulfmeier, Saran Tunyasuvunakool, Noah Y. Siegel, Roland Hafner, Michael Bloesch, Kristian Hartikainen, Arunkumar Byravan, Leonard Hasenclever, Yuval Tassa, Fereshteh Sadeghi, Nathan Batchelor, Federico Casarini, Stefano Saliceti, Charles Game, Neil Sreendra, Kushal Patel, Marlon Gwira, Andrea Huber, Nicole Hurley, Francesco Nori, Raia Hadsell, and Nicolas Heess. Learning agile soccer skills for a bipedal robot with deep reinforcement learning. Science Robotics , 9(89): eadi8022, 2024. [21] Danijar Hafner, Timothy Lillicrap, Jimmy Ba, and Mo-hammad Norouzi. Dream to control: Learning behaviors by latent imagination. In International Conference on Learning Representations (ICLR) , 2020. [22] Nicolas Heess, Gregory Wayne, David Silver, Timothy Lillicrap, Tom Erez, and Yuval Tassa. Learning con-tinuous control policies by stochastic value gradients. In Advances in Neural Information Processing Systems (NeurIPS) , volume 28, pages 2944–2952, 2015. [23] Maximilian Hüttenrauch, Adrian Šoši´ c, and Gerhard Neumann. Deep reinforcement learning for swarm sys-tems. Journal of Machine Learning Research , 20(54): 1–31, 2019. [24] Michael Janner, Justin Fu, Marvin Zhang, and Sergey Levine. When to trust your model: Model-based pol-icy optimization. In Advances in Neural Information Processing Systems (NeurIPS) , volume 32, pages 12519– 12530, 2019. [25] Landon Kraemer and Bikramjit Banerjee. Multi-agent reinforcement learning as a rehearsal for decentralized planning. Neurocomputing , 190:82–94, 2016. [26] Jakub Grudzien Kuba, Muning Wen, Linghui Meng, Shangding Gu, Haifeng Zhang, David Mguni, Jun Wang, and Yaodong Yang. Settling the variance of multi-agent policy gradients. In Advances in Neural Information Processing Systems (NeurIPS) , volume 34, pages 13458– 13470, 2021. [27] Karol Kurach, Anton Raichuk, Piotr Sta´ nczyk, Michał Zaj ˛ ac, Olivier Bachem, Lasse Espeholt, Carlos Riquelme, Damien Vincent, Marcin Michalski, Olivier Bousquet, and Sylvain Gelly. Google Research Football: A novel reinforcement learning environment. In AAAI Conference on Artificial Intelligence , volume 34, pages 4501–4510, 2020. [28] Zhiyuan Li, Wenshuai Zhao, Lijun Wu, and Joni Pa-jarinen. Backpropagation through agents. In AAAI Conference on Artificial Intelligence , volume 38, pages 13718–13726, 2024. [29] Qiayuan Liao, Yiyang Shao, Junfeng Long, Kevin Zakka, Roberto Horowitz, Pieter Abbeel, and Koushil Sreenath. SuperMimic: Scaling humanoid whole-body control with one differentiable world model. In Conference on Robot Learning (CoRL) , 2026. arXiv:2610.28480. [30] Siqi Liu, Guy Lever, Zhe Wang, Josh Merel, S. M. Ali Eslami, Daniel Hennes, Wojciech M. Czarnecki, Yu-val Tassa, Shayegan Omidshafiei, Abbas Abdolmaleki, Noah Y. Siegel, Leonard Hasenclever, Luke Mar-ris, Saran Tunyasuvunakool, H. Francis Song, Markus Wulfmeier, Paul Muller, Tuomas Haarnoja, Brendan Tracey, Karl Tuyls, Thore Graepel, and Nicolas Heess. From motor control to team play in simulated humanoid football. Science Robotics , 7(69):eabo0235, 2022. [31] Kenzo Lobos-Tsunekawa, Akshay Srinivasan, and Michael Spranger. MA-Dreamer: Coordination and com-munication through shared imagination. arXiv preprint arXiv:2204.04687 , 2022. [32] Ryan Lowe, Yi Wu, Aviv Tamar, Jean Harb, Pieter Abbeel, and Igor Mordatch. Multi-agent actor-critic for mixed cooperative-competitive environments. In 
+
+Advances in Neural Information Processing Systems (NeurIPS) , volume 30, pages 6379–6390, 2017. [33] Xueguang Lyu, Yuchen Xiao, Brett Daley, and Christo-pher Amato. Contrasting centralized and decentralized critics in multi-agent reinforcement learning. In Interna-tional Conference on Autonomous Agents and Multiagent Systems (AAMAS) , pages 844–852, 2021. [34] Luke Metz, C. Daniel Freeman, Samuel S. Schoenholz, and Tal Kachman. Gradients are not all you need. arXiv preprint arXiv:2111.05803 , 2021. [35] Shakir Mohamed, Mihaela Rosca, Michael Figurnov, and Andriy Mnih. Monte Carlo gradient estimation in ma-chine learning. Journal of Machine Learning Research ,21(132):1–62, 2020. [36] Igor Mordatch and Pieter Abbeel. Emergence of grounded compositional language in multi-agent popu-lations. In AAAI Conference on Artificial Intelligence ,volume 32, pages 1495–1502, 2018. [37] Frans A. Oliehoek and Christopher Amato. A Concise Introduction to Decentralized POMDPs . SpringerBriefs in Intelligent Systems. Springer, 2016. [38] Georgios Papoudakis, Filippos Christianos, Lukas Schäfer, and Stefano V. Albrecht. Benchmarking multi-agent deep reinforcement learning algorithms in cooperative tasks. In Advances in Neural Information Processing Systems (NeurIPS), Datasets and Benchmarks Track , 2021. [39] Bei Peng, Tabish Rashid, Christian Schroeder de Witt, Pierre-Alexandre Kamienny, Philip Torr, Wendelin Böh-mer, and Shimon Whiteson. FACMAC: Factored multi-agent centralised policy gradients. In Advances in Neural Information Processing Systems (NeurIPS) , volume 34, pages 12208–12221, 2021. [40] Tabish Rashid, Mikayel Samvelyan, Christian Schroeder de Witt, Gregory Farquhar, Jakob Foerster, and Shimon Whiteson. QMIX: Monotonic value function factori-sation for deep multi-agent reinforcement learning. In 
+
+International Conference on Machine Learning (ICML) ,volume 80 of Proceedings of Machine Learning Re-search , pages 4295–4304, 2018. [41] Michael Rubenstein, Alejandro Cornejo, and Radhika Nagpal. Programmable self-assembly in a thousand-robot swarm. Science , 345(6198):795–799, 2014. [42] Mikayel Samvelyan, Tabish Rashid, Christian Schroeder de Witt, Gregory Farquhar, Nantas Nardelli, Tim G. J. Rudner, Chia-Man Hung, Philip H. S. Torr, Jakob Foer-ster, and Shimon Whiteson. The StarCraft multi-agent challenge. In International Conference on Autonomous Agents and Multiagent Systems (AAMAS) , pages 2186– 2188, 2019. [43] Christian Schroeder de Witt, Tarun Gupta, Denys Makoviichuk, Viktor Makoviychuk, Philip H. S. Torr, Mingfei Sun, and Shimon Whiteson. Is independent learning all you need in the StarCraft multi-agent chal-lenge? arXiv preprint arXiv:2011.09533 , 2020. [44] John Schulman, Philipp Moritz, Sergey Levine, Michael Jordan, and Pieter Abbeel. High-dimensional continu-ous control using generalized advantage estimation. In 
+
+International Conference on Learning Representations (ICLR) , 2016. [45] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimization algorithms. arXiv preprint arXiv:1707.06347 , 2017. [46] Roni Stern, Nathan R. Sturtevant, Ariel Felner, Sven Koenig, Hang Ma, Thayne T. Walker, Jiaoyang Li, Dor Atzmon, Liron Cohen, T. K. Satish Kumar, Eli Boyarski, and Roman Barták. Multi-agent pathfinding: Definitions, variants, and benchmarks. In International Symposium on Combinatorial Search (SoCS) , pages 151–158, 2019. [47] Hyung Ju Terry Suh, Max Simchowitz, Kaiqing Zhang, and Russ Tedrake. Do differentiable simulators give better policy gradients? In International Conference on Machine Learning (ICML) , volume 162 of Proceedings of Machine Learning Research , pages 20668–20696, 2022. [48] Sainbayar Sukhbaatar, Arthur Szlam, and Rob Fergus. Learning multiagent communication with backpropaga-tion. In Advances in Neural Information Processing Systems (NeurIPS) , volume 29, pages 2244–2252, 2016. [49] Peter Sunehag, Guy Lever, Audrunas Gruslys, Woj-ciech Marian Czarnecki, Vinicius Zambaldi, Max Jader-berg, Marc Lanctot, Nicolas Sonnerat, Joel Z. Leibo, Karl Tuyls, and Thore Graepel. Value-decomposition networks for cooperative multi-agent learning based on team reward. In International Conference on Autonomous Agents and Multiagent Systems (AAMAS) , pages 2085– 2087, 2018. [50] Richard S. Sutton. Dyna, an integrated architecture for learning, planning, and reacting. ACM SIGART Bulletin ,2(4):160–163, 1991. [51] Richard S. Sutton and Andrew G. Barto. Reinforcement Learning: An Introduction . MIT Press, 2nd edition, 2018. [52] Richard S. Sutton, Doina Precup, and Satinder Singh. Between MDPs and semi-MDPs: A framework for tem-poral abstraction in reinforcement learning. Artificial Intelligence , 112(1–2):181–211, 1999. [53] Emanuel Todorov, Tom Erez, and Yuval Tassa. MuJoCo: A physics engine for model-based control. In IEEE/RSJ International Conference on Intelligent Robots and Sys-tems (IROS) , pages 5026–5033, 2012. [54] Matthew Turpin, Nathan Michael, and Vijay Kumar. CAPT: Concurrent assignment and planning of trajec-tories for multiple robots. The International Journal of Robotics Research , 33(1):98–112, 2014. [55] Jur van den Berg, Stephen J. Guy, Ming Lin, and Dinesh Manocha. Reciprocal n-body collision avoidance. In 
+
+Robotics Research , volume 70 of Springer Tracts in Advanced Robotics , pages 3–19. Springer, 2011. [56] Jianhong Wang, Yuan Zhang, Tae-Kyun Kim, and Yunjie Gu. Shapley Q-value: A local reward approach to solve global reward games. In AAAI Conference on Artificial Intelligence , volume 34, pages 7285–7292, 2020. [57] Jianhong Wang, Yuan Zhang, Yunjie Gu, and Tae-Kyun Kim. SHAQ: Incorporating Shapley value theory into multi-agent Q-learning. In Advances in Neural Infor-mation Processing Systems (NeurIPS) , volume 35, pages 5941–5954, 2022. [58] Xihuai Wang, Zhicheng Zhang, and Weinan Zhang. Model-based multi-agent reinforcement learning: Recent progress and prospects. arXiv preprint arXiv:2203.10603 , 2022. [59] Yihan Wang, Beining Han, Tonghan Wang, Heng Dong, and Chongjie Zhang. DOP: Off-policy multi-agent de-composed policy gradients. In International Conference on Learning Representations (ICLR) , 2021. [60] Elliot Way, Dheeraj S. K. Kapilavai, Yiwei Fu, and Lei Yu. Backpropagation through time and space: Learning numerical methods with multi-agent reinforcement learn-ing. arXiv preprint arXiv:2203.08937 , 2022. [61] Paul J. Werbos. Backpropagation through time: What it does and how to do it. Proceedings of the IEEE , 78(10): 1550–1560, 1990. [62] Daniël Willemsen, Mario Coppola, and Guido C. H. E. de Croon. MAMBPO: Sample-efficient multi-robot re-inforcement learning using learned world models. In 
+
+IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , pages 5635–5640, 2021. [63] Ronald J. Williams. Simple statistical gradient-following algorithms for connectionist reinforcement learning. Ma-chine Learning , 8(3–4):229–256, 1992. [64] David H. Wolpert and Kagan Tumer. Optimal payoff functions for members of collectives. Advances in Complex Systems , 4(2–3):265–279, 2001. [65] Zifan Wu, Chao Yu, Chen Chen, Jianye Hao, and Hankz Hankui Zhuo. Models as agents: Optimizing multi-step predictions of interactive local models in model-based multi-agent reinforcement learning. In 
+
+AAAI Conference on Artificial Intelligence , volume 37, pages 10435–10443, 2023. [66] Jie Xu, Viktor Makoviychuk, Yashraj Narang, Fabio Ramos, Wojciech Matusik, Animesh Garg, and Miles Macklin. Accelerated policy learning with parallel dif-ferentiable simulation. In International Conference on Learning Representations (ICLR) , 2022. [67] Heyuan Yao, Zhenhua Song, Baoquan Chen, and Libin Liu. ControlVAE: Model-based learning of generative controllers for physics-based characters. ACM Transac-tions on Graphics , 41(6):1–16, 2022. [68] Xiaohan Ye, Zherong Pan, Xifeng Gao, Kui Wu, and Bo Ren. Differentiable learning of scalable multi-agent navigation policies. IEEE Robotics and Automation Letters , 8(4):2229–2236, 2023. [69] Chao Yu, Akash Velu, Eugene Vinitsky, Jiaxuan Gao, Yu Wang, Alexandre Bayen, and Yi Wu. The surprising effectiveness of PPO in cooperative multi-agent games. In Advances in Neural Information Processing Systems (NeurIPS), Datasets and Benchmarks Track , volume 35, pages 24611–24624, 2022. [70] Jingjin Yu and Steven M. LaValle. Multi-agent path planning and network flow. In Algorithmic Foundations of Robotics X (WAFR) , volume 86 of Springer Tracts in Advanced Robotics , pages 157–173. Springer, 2013. [71] Kevin Zakka, Qiayuan Liao, Brent Yi, Louis Le Lay, Koushil Sreenath, and Pieter Abbeel. mjlab: Alightweight framework for GPU-accelerated robot learn-ing. arXiv preprint arXiv:2601.22074 , 2026. [72] Weinan Zhang, Xihuai Wang, Jian Shen, and Ming Zhou. Model-based multi-agent policy optimization with adaptive opponent-wise rollouts. In International Joint Conference on Artificial Intelligence (IJCAI) , pages 3384–3391, 2021. [73] Yang Zhang, Chenjia Bai, Bin Zhao, Junchi Yan, Xiu Li, and Xuelong Li. Decentralized transformers with central-ized aggregation are sample-efficient multi-agent world models. Transactions on Machine Learning Research ,2025. [74] Yuang Zhang, Yu Hu, Yunlong Song, Danping Zou, and Weiyao Lin. Learning vision-based agile flight via differentiable physics. Nature Machine Intelligence , 7 (6):954–966, 2025. [75] Yuang Zhang, Yunlong Song, Zhihao He, Zelin Ni, Kangyu Wang, Tianchi Liu, Yu Hu, Feng Yu, Danping Zou, and Weiyao Lin. Asymmetric physics enables efficient learning in quadrupedal robot swarms. arXiv preprint arXiv:2606.23153 , 2026. [76] Zhikai Zhang, Haofei Lu, Yunrui Lian, Ziqing Chen, Yun Liu, Chenghuai Lin, Han Xue, Zicheng Zeng, Zekun Qi, Shaolin Zheng, Qing Luan, Jingbo Wang, Junliang Xing, He Wang, and Li Yi. Learning athletic humanoid tennis skills from imperfect human motion data. arXiv preprint arXiv:2603.12686 , 2026. [77] Zijie Zhao, Honglei Guo, Shengqian Chen, Kaixuan Xu, Bo Jiang, Yuanheng Zhu, and Dongbin Zhao. Empower-ing multi-robot cooperation via sequential world models. In International Conference on Learning Representations (ICLR) , 2026. [78] Yifan Zhong, Jakub Grudzien Kuba, Xidong Feng, Siyi Hu, Jiaming Ji, and Yaodong Yang. Heterogeneous-agent reinforcement learning. Journal of Machine Learning Research , 25(32):1–67, 2024. APPENDIX AIMPLEMENTATION DETAILS TABLE II THE THREE TASKS AND THE MARL COST EACH ONE STRESSES .FORMATION COUNTERFLOW FOOTBALL                   
+
+> MARL cost team size contact distinct roles
+> Agents 2,000 30 vs. 30 7 (13) vs. 7 (13) Interaction perception perception, full-body contact perception, game rules, tackles Simulator GPU (MuJoCo Warp) CPU (MuJoCo), contact GPU (MuJoCo Warp), skills Policies 1, shared 1, shared 7 (13), one per agent Observation 10 m local view rays, neighbours, opening whole field Reward team: fill the shape team: cross the opening team: stop the play Metric coverage worlds completed, completion time return, metres gained, touchdowns
+
+Algorithm 1 MA-BPTT in C OUNTERFLOW , the most com-plete case: it trains a critic and refits the world model, in three concurrent processes. 
+
+Collector  
+
+> 1:
+
+loop  
+
+> 2:
+
+θ− ← newest policy snapshot  
+
+> 3:
+
+simulate W team worlds with ui,t = πθ− (oi,t ) + ϵi,t 
+
+(correlated noise)  
+
+> 4:
+
+add transitions and team start states to the replay buffer 
+
+B
+
+Model fitter  
+
+> 5:
+
+loop  
+
+> 6:
+
+wait until enough new data has landed in B 
+
+> 7:
+
+fit ω (contact branch hω ; base fω shared, frozen) on multi-step whole-scene windows from B 
+
+> 8:
+
+publish ω atomically 
+
+Trainer  
+
+> 9:
+
+loop  
+
+> 10:
+
+sample team start states ˆS0 ∼ B (G scenes of N
+
+agents)  
+
+> 11:
+
+for t = 0 , . . . , H − 1 do ▷ imagined policy steps  
+
+> 12:
+
+oi,t ← O i( ˆSt); ui,t ← πθ (oi,t ) for all i 
+
+> 13:
+
+for k = 1 , . . . , K do ▷ control steps, (2)  
+
+> 14:
+
+ai ← κϕ(xi( ˆS), u i,t ); ˆsi ← fω (ˆ si, a i, ξ i) + 
+
+hω (ˆ si, a i, ξ i, Gi( ˆS)) for all i 
+
+> 15:
+
+ˆrt+1 ← r( ˆSt, ˆSt+1 ); update team survival ˆct+1  
+
+> 16:
+
+θ ← θ + α∇θ ˆJ by BPTT through the rollout (3)  
+
+> 17:
+
+fit Vψ to λ-returns of the imagined transitions  
+
+> 18:
+
+every minute: publish a snapshot of θ
+
+Whole-body controller and world model: The frozen controller κϕ is a velocity-tracking policy that we trained beforehand; it reads 72 planar rays to 4 m, each reporting proximity and the relative velocity of the body it hits, and a 10-frame proprioceptive history, and outputs 29 joint targets. The policy’s planar action becomes the controller’s body-frame velocity input, turning the agent toward its direction of travel; the gradient of (4) reaches each action through 
+
+κϕ, so the policy never acts on joints. The world model’s state is the maximal-coordinate pose and velocity of the G1’s 14 rigid bodies, with a context ξ of centre-of-mass offset, encoder offsets, and foot friction; an MLP with three hidden layers of 2048 units predicts per-step state deltas, trained alongside the controller on the controller’s own simulator data and then fit with the controller frozen on 32-step windows of 61.4 M further simulator steps, the only ones it adds. This pretraining is done once, before any task’s training, which does not count it: the controller and the world model serve FORMATION and C OUNTERFLOW , C OUNTERFLOW adds the contact branch of App. G, and F OOTBALL ’s models are fit on 11.4 M defender decisions (0.1 s each) of motion, tackle, and catch probes, shared by both team sizes. In F OOTBALL , κϕ
+
+is the defenders’ running skill, and the world model, with the same state, context, and architecture, has its own weights, fit from scratch on the running skill’s simulator data (App. H). An agent counts as fallen when its root is lower than 0.35 m or its tilt ϑ = 1 −cos( tilt angle ) exceeds 0.7 [29]; in imagination, this test becomes a fall probability of the predicted root height and tilt, and falls enter the reward in expectation. 
+
+Policy and optimizer: An MLP (512, 256, 128) with ELU activations and running observation normalization, output u =1.5 tanh( ·) m/s. Adam with β = (0 .9, 0.95) ; gradients clipped by global norm 1.0 and then element-wise at 0.1 [29]; the critic’s state-gradient carries credit beyond the horizon as in SHAC [66]. APPENDIX BBASELINES , BUDGETS , AND HARDWARE 
+
+Other baselines: We compare with MAPPO, a widely used, strong baseline for cooperative MARL [7, 38, 69]. With shared parameters and one team reward, IPPO [43] differs from MAPPO only in its critic’s input, the agent’s observation instead of the scene [33]; both weight every agent’s score by an advantage of the same team reward, so both carry the teammates’ exploration term of (7). App. C reports the other baselines we ran: IPPO and MADDPG in all three tasks, MAPPO with COMA’s counterfactual baseline in FORMATION , and SHAC++ in C OUNTERFLOW .
+
+Budgets and hardware: FORMATION gives each method 2 h of training on one GPU: an RTX 4090 for MA-BPTT and MAPPO, and an RTX 5090, a faster GPU, for the other baselines of App. C and MAPPO-WM. In C OUNTERFLOW ,MAPPO and MA-BPTT’s collector simulate in CPU MuJoCo, the simulator of the test worlds. With this much contact, CPU simulation is the faster choice: trained the same way on the RTX 5090 with MuJoCo Warp instead, with the CPU worlds’ Newton solver and Warp’s island solver, MAPPO collects 11.4 k agent-steps per second, against 14.3 k with five CPU cores (Fig. 8). Both methods get the same RTX 5090 and the same five physical CPU cores, one run after the other. Five cores per GPU is the budget of a GPU workstation and in the (a) Formation: a 10 m local view (b) Counterflow: rays and nearby agents (c) Football: the whole field Fig. 7. Agent observation in each task , in example scenes seen from above, to scale; purple marks what the agent (dark dot) observes. Each agent also observes its own velocity. (a) F ORMATION : the nearest target points and the nearest agents within 10 m, and where the text centre is. (b) C OUNTERFLOW :range rays and the nearest agents within 6 m, and where the opening is. (c) F OOTBALL : every player and the ball, on the whole field. 10k 100k 1M steps per second (world model: one GPU) 160k 1.23M 7.7 ×    
+
+> 11.4k 8.4 ×MAPPO, GPU sim 14.3k 6.7 ×MAPPO, CPU sim 96k
+> ORMATION
+
+F
+
+> OUNTERFLOW
+
+C  
+
+> world model simulator MAPPO training
+> ratios compare methods within a task
+
+Fig. 8. Imagined and simulated agent-steps per second. FORMATION : a world-model dynamics step against a simulator physics step, as in Fig. 3b. COUNTERFLOW : MA-BPTT’s imagined training update, backward pass in-cluded, against MAPPO’s training on the same GPU, simulating in CPU MuJoCo or in MuJoCo Warp on the GPU; F OOTBALL ’s rates are in App. H. 
+
+range that large cloud platforms rent with one GPU, 2 to 6 physical cores (4 vCPUs on AWS g6.xlarge and Google Cloud g2-standard-4; 96 vCPUs for 8 GPUs on AWS p4d.24xlarge). In F OOTBALL , every run has an RTX 5090 of its own, with no other training on it; MA-BPTT trains in 1.9 h against 6.8 h for MAPPO at 13 vs. 13, and in 1.9 h against 5.3 h at 7 vs. 7. APPENDIX CADDITIONAL BASELINES AND ABLATIONS 
+
+MADDPG: MADDPG [32] trains each actor along the action gradient of a learned centralized critic from replayed simulator data. Its actor is our policy network, with the same observations, team reward, and simulator as MAPPO. It gets MAPPO’s budget in each task, with one actor and one critic per defender in F OOTBALL : the same training time in F OR -
+
+MATION and F OOTBALL , and as many simulator samples in COUNTERFLOW (three seeds each; Table III). In F ORMATION ,its agents stay where they start. 
+
+IPPO: IPPO [43] uses MAPPO’s code, settings, and budget, with each agent’s critic reading the agent’s own obser-vation (App. B). It trains for MAPPO’s time in F ORMATION 
+
+and for MAPPO’s number of updates in C OUNTERFLOW and 
+
+TABLE III ADDITIONAL BASELINES , WITH MAPPO AS THE REFERENCE ; (n):
+
+> TRAINING SEEDS
+
+. F ORMATION : FINAL COVERAGE AFTER 2 H (A PP . F). COUNTERFLOW : TEST WORLDS WITH ALL 60 AGENTS THROUGH THE OPENING WITHIN 60 S AND 100 S AFTER 2, 4, AND 8 H OF TRAINING (%  
+
+> OF
+
+17 WORLDS PER SEED ). F OOTBALL : 13 VS . 13 IN FULL CONTACT , AS IN TABLE VI. FORMATION Coverage (%) MAPPO, team reward (3) 1IPPO (3) 3MADDPG (3) 0MAPPO, COMA baseline (3) 1COUNTERFLOW ≤ 60 s (%) ≤ 100 s (%) 2 h 4 h 8 h 2 h 4 h 8 h MAPPO (5) 0 9 58 18 38 73 IPPO (3) 0 0 0 0 10 27 MADDPG (3) 0 0 0 0 0 0SHAC++ (3) 0 0 0 0 4 31 FOOTBALL , 13 vs 13 Return ↑ Gain ↓ TD ↓ INT ↑ TKL ↑
+
+(m) (%) (%) (%) MAPPO (5) −1.80 ±0.09 8.19 15.7 9.9 24.7 IPPO (3) −1.76 ±0.13 8.00 17.5 11.7 25.0 MADDPG (3) −2.51 ±0.13 9.91 24.3 6.4 19.4 
+
+FOOTBALL (three seeds each); Table III gives its C OUNTER -
+
+FLOW results at MAPPO’s update counts. 
+
+MAPPO with COMA’s baseline: Under one team reward, credit-assignment methods give each agent an advantage of its own instead of the team’s. We test one representative of them, the counterfactual baseline of COMA [12], which estimates from samples each agent’s difference reward, whose infinitesimal version MA-BPTT computes (Sec. III-D). We run it in F ORMATION , where credit is hardest to assign: the team is the largest (2,000 agents), and MAPPO covers more of the text with the per-agent reward of Sec. IV-A than with the team reward. There, we train MAPPO with COMA’s baseline in place of its advantage. Its critic, MAPPO’s with Agent i’s own action as one more input, estimates Qi(s, u i), and the agent’s advantage is Qi(s, u i) minus the mean of Qi(s, u ′) over 16 actions u′ drawn from its policy, all other inputs unchanged. Like MAPPO’s critic, it does not read the actions of the 1,999 teammates, so its advantage is COMA’s averaged over them. The team reward and all other settings are MAPPO’s (App. F), with 2 h of training (three seeds). As a check of the implementation, one run of the same code with the per-agent reward of Sec. IV-A covers 13% of the text after 15 min in the snapshot test without contact of App. F, as MAPPO’s policies trained with that reward do after the same time (10–14%). 
+
+SHAC++: SHAC++ [6] trains first-order through learned networks in place of a differentiable simulator: a transformer predicts all agents’ future observations from their first ob-servation and the window’s actions, and reward and value networks score them. We reimplement it from the paper in C OUNTERFLOW , with our policy network and MAPPO’s budget (three seeds; Table III). It runs only in C OUNTERFLOW :in F ORMATION , its transformer would attend over 2,000 agents at each of a window’s 33 steps, 66,000 tokens. At the end of its budget, 85–99% of its agents pass the opening within 100 s, depending on the seed, and the worlds it completes take a median of 85 and 94 s in the two seeds that complete any. 
+
+MAPPO-WM: In FORMATION , MAPPO-WM (Sec. IV-D) uses MA-BPTT’s imagined episodes with staggered clocks and MAPPO’s configuration of App. F: two scenes of 2,000 agents, 32 policy steps per update, and MAPPO’s centralized critic. Each seed trains for 2 h alone on one RTX 5090 (MA-BPTT: one RTX 4090); both learners’ final policies are tested on one 150 s episode of the training text with 2,000 agents. Its actor learning rate is 10 −4; with MAPPO’s 5 · 10 −4, its coverage is at most 1%. In C OUNTERFLOW , MAPPO-WM trains like the critic ablation of App. G, for 2 h in the frozen initial world model, with MAPPO’s settings and initialization; its critic reads each agent’s observation plus statistics of the scene. 
+
+Cut of the gradients between agents: In C OUNTERFLOW 
+
+(Sec. IV-D), every input through which an agent reads another agent’s predicted state reads a detached copy: the contact geometry, the controller’s rays, the policy’s rays and observed neighbours, and the critic’s scene map. Each agent keeps the gradient through its own entry in that map, so the critic is evaluated once per agent, which costs about 9% of the updates per hour; at a matched 3,000 updates, the cut also completes no world within 45 s, against 28/51 for MA-BPTT. In F OOTBALL ,the offence follows hand-written rules (App. H) that react to the defenders’ predicted positions and velocities, so in the world model the defenders’ gradient also passes through the offence’s reactions. To test whether this matters, we train at 7 vs. 7 with the offence reading a detached copy of the defenders’ state: it still reacts to them but passes no gradient back (three seeds, otherwise as in App. H). The offence then gains 4.02 ± 0.37 m per play, close to the 3.78 ± 0.25 m of the same three seeds with the gradient ( 3.91 m over the five seeds of Table VI). 0.0 0.5 1.0 1.5 2.0 prediction horizon (s) 04812 pelvis error (cm)  Formation Counterflow Football 7 vs. 7 Football 13 vs. 13              
+
+> 0.0 0.5 1.0 imagined return  ̂ J
+> 0.0 0.5 1.0 simulator return  J Formation Counterflow
+> (a) Open-loop error (b) Imagined vs. simulator return
+> Fig. 9. World model against the simulator. (a) Open-loop error of the predicted pelvis position in the plane, median over agents, start states, and imagined rollouts; dots: the horizon Hof training; dashed line: the 32-step (0.64 s) window the model is fit on. (b) Imagined return ˆJagainst the simulator’s return Jfrom the same saved states, for five snapshots of one training run; each task’s returns are divided by its largest J.
+
+APPENDIX DWORLD -MODEL ACCURACY 
+
+Fig. 9 compares the world model with the simulator. From simulator states that the final policies visit in their tests, the model rolls every agent forward on the commands the simulator received, with the frozen controller inside it and no correction from the simulator. Over the 0.64 s window the model is fit on, the median error of the pelvis position stays below 2.4 cm in every task; at the training horizon H, it is 1.4 cm in F ORMATION , 3.6 cm in C OUNTERFLOW , and 2.6 and 6.8 cm in F OOTBALL at 7 and 13 agents a side (Fig. 9a). Contact is the main source of error: one second after a contact above 100 N in C OUNTERFLOW , the error is 6.3 cm. Fig. 9b tests what the policy update differentiates, the imagined return 
+
+ˆJ: from a saved simulator state, five snapshots of a run each act for H steps in the simulator and in the world model. In FORMATION and C OUNTERFLOW , ˆJ follows the simulator’s return J (Pearson r = 1 .00 and 0.99) and orders the snapshots as the simulator does in 100 % and 95 % of the pairs. In FOOTBALL , the imagined play carries catches and tackles as probabilities (App. H), while a simulated play either has them or not, so single plays are not compared. APPENDIX ETHE LIKELIHOOD -RATIO ESTIMATE OF (7) With b(S) = R(μ) + O(σ2), a first-order expansion gives 
+
+R − b = σ∑︁ i g⊤ 
+
+> i
+
+ϵi; multiplying by ϵj /σ gives (7), whose mean is gj since E[ϵj ϵ⊤ 
+
+> j
+
+] = I. In the last term of (7), ϵj
+
+is independent of ∑︁ i̸=j ϵ⊤ 
+
+> i
+
+gi ∼ N (︁ 0,∑︁ i̸=j ∥gi∥2)︁ , so the term has mean zero and covariance (︁∑︁ i̸=j ∥gi∥2)︁ I; with 
+
+N − 1 summands of O(1 /N 2) each, its size is O(√︁ m/N ),which is O(1 /√N ) for a fixed action dimension m. Without the expansion, the law of total variance gives Cov[ˆ gj ] ⪰
+
+σ−2 E[︁ ϵj ϵ⊤ 
+
+> j
+
+Var( R | S, ϵ j )]︁ : whatever the teammates add to the variance of R reaches Agent j’s estimate, and b(S)
+
+cannot change it [26, 59]. With shared parameters, ∇θ sums 
+
+∂θ μθ (oj )⊤ ˆgj over agents: the teammates’ noise does not average out, while the signal adds up only where the agents’ credits point the same way in parameter space, which is not the case when a team must divide its work. APPENDIX FFORMATION DETAILS 
+
+Rules: Targets: the 2,000 points of a two-line text on a 1.1 m grid over 80 m × 48 m. Start: 14 rows, seven above and seven below the text, 2 m apart with 1.1 m spacing in a row, the nearest row 6 m from the text; an agent starts on average 19.3 m and at most 48.7 m from its nearest target. Episodes last 150 s (1,500 policy steps); in training, fallen agents are reset in place; in the test, an agent that falls stays down where it fell until the episode ends. Collisions (centres closer than 0.5 m) are counted but end nothing. 
+
+Observation (85-D): Fig. 7a shows it: the agent’s own velocity, its offset to the text centre, the targets in its 10 m view with the free ones marked, and its nearest neighbours. A target is free for Agent i unless another agent in i’s view stands within 0.5 m of it. 
+
+Team reward: With C(P ) the Chamfer distance (mean agent-to-nearest-target distance plus twice the mean target-to-nearest-agent distance), the team reward of a policy step is 
+
+Rk = clip (︁ C(Pk) − C(Pk+1 ), ±1)︁ 
+
++ 4
+
+> N
+
+∑︁ i 1[di ≥ 1.5] clip(∆OT i, ±0.45) 
+
+− 2
+
+> N
+
+∑︁ i hi
+
+minus a small smoothness penalty ( 0.02 times the agents’ mean ∥∆ui/1.5∥2), where ∆OT i is Agent i’s progress to-ward the target that an exact Hungarian matching on squared distances assigns it, di its distance to the nearest target, and 
+
+hi its hazard: the larger of its fall probability (App. A) and a smooth indicator of a neighbour closer than 0.5 m, over the policy step’s five control steps. The optimal-transport distance is the least total distance over one-to-one pairings of agents and targets, so its term rewards the team for spreading over every target with the least walking overall, not only each agent for nearing some target. The matching is recomputed every second from the agents’ current positions and enters only the reward; no agent observes it. No agent is thus bound to one target: it is paid for heading toward whichever target the team’s current best pairing gives it, while it observes only which targets near it are free, so the term asks for a theatre-like filling, each agent taking a free target near it, rather than a walk to an assigned one. Near the text the pairing could switch an agent between neighbouring targets from one second to the next, so the term acts only on agents at least 1.5 m from any target, and the last 1.5 m is left to the Chamfer distance. 
+
+Without the optimal-transport term: To test what the term adds, we retrain MA-BPTT with its weight set to zero and all other settings unchanged (three seeds), and test the snapshots saved after as many updates as those of the main runs. Without the term, MA-BPTT still learns to form the text: its training curve passes 80% within 15 min, and its final coverage in the contact test is 83% (82–83% across seeds), against 93% with the term and at most 14% for MAPPO, whose rewards include                                    
+
+> TABLE IV FORMATION WITH FEWER AGENTS : MAPPO WITH THE TEAM REWARD AND MA-BPTT, CONTACT TEST . 10 AND 100 AGENTS :ONE RUN EACH ;2,000 AGENTS : S EC . IV-A ( THREE SEEDS ). Agents Method Training Coverage (%) 10 MAPPO 24 min 100 10 MAPPO 72 min 100 10 MA-BPTT 25 min 100 100 MAPPO 24 min 10 100 MAPPO 72 min 13 100 MA-BPTT 51 min 96 2,000 MAPPO 2 h 12,000 MA-BPTT 2 h 93
+
+it. With the term, the team covers 80% of the text within 35– 40 s of the episode, against 60–80 s without it. 
+
+MA-BPTT: Imagined episodes run on staggered clocks: the two scenes start half an episode apart and restart separately on the start rows, so every update holds early and late phases. 
+
+γ = 1 ; learning rate decayed linearly from 10 −4 to 4 · 10 −5
+
+over the 2 h of training. 
+
+MAPPO: Two scenes of 2,000 agents and 32 policy steps per update; learning rate 5 · 10 −4, γ = 0 .99 , λ = 0 .95 ; the centralized critic reads a 0.5 m grid of all agents and targets through a CNN, plus the agent’s own observation. Both reward variants use these settings. Splitting the reward removes the teammates’ noise only from the terms it can split, not from the Chamfer distance that settles agents on their targets, and each agent’s credit stays an estimate from its own sampled actions, whose noise does not shrink as the agent nears a target while the true gradient does; the gradient that MA-BPTT computes shrinks only with the true gradient, so its agents keep moving until they stand on a target. With fewer agents, the same code and team reward learn the task (Table IV). We train MAPPO and MA-BPTT with 10 and 100 agents on the same text, one target per agent, with as many agents per update as with 2,000 (one run each), and test them in contact. With 10 agents, both cover the whole text; with 100, MAPPO covers 10–13 % of the targets, against 96 % for MA-BPTT. 
+
+Evaluation: Every 5 min of wall clock, a snapshot is eval-uated deterministically on a full 150 s episode in the training simulator, without contact (Fig. 3a). Every other F ORMATION 
+
+test is deterministic and in contact: all agents are full-body G1s in one CPU MuJoCo world with contact between all bodies, simulated as in C OUNTERFLOW (Sec. IV-B), and an agent that falls stays down. Final values average the last three snapshots on two scenes. In Fig. 3c, the perturbed starts move the start rows by up to ±2 m, one row spacing (the text spans 80 m × 48 m), and the policies trained for 2 h on GO BEARS with 1,000 agents (three seeds) cover 94% of their own text. The benchmark of Fig. 3b times one forward pass of the world model’s dynamics network against one simulator physics step (four 5 ms MuJoCo Warp substeps with the environment’s bookkeeping), each over all agents in parallel, after warm-up and without perception, controller, reward, or learning update; median of three repeats. APPENDIX GCOUNTERFLOW DETAILS 
+
+Rules: Each group has 30 agents in six rows of five; the wall reaches 100 m from the 1.6 m opening. Each seed is tested on 17 worlds not seen in training. Training episodes last 90 s; test worlds allow 100 s (150 s at 50 vs. 50). 
+
+Observation (86-D): Fig. 7b shows it: the agent’s own velocity, its offset to the opening, its distance past the wall, and whether it has passed; its eight nearest neighbours within 6 m, with their relative positions and velocities, whether they are down, and which group they belong to; and 24 range sectors, pooled from 72 rays against agents and wall. 
+
+Team reward: Per policy step, 
+
+Rk = 1
+
+> N
+
+(︂ 0.2∑︁ i clip(∆ ℓi, ±0.3) + 2 (︁ 1 − tT)︁ npass  
+
+> k
+
+− 2 nfall 
+
+> k
+
+)︂ ,
+
+where the sum runs over the agents still walking, ∆ℓi is the decrease of Agent i’s walking distance to the exit through the opening, npass  
+
+> k
+
+and nfall  
+
+> k
+
+count the agents that pass and that fall in the step, t is the time, T the episode length, and 
+
+N = 60 ; a small smoothness penalty is subtracted (0.002 times the walking agents’ mean squared action change). 
+
+Contact branch: Where bodies touch, a learned branch corrects the base prediction of each agent, 
+
+ˆsi,k +1 = fω (ˆ si,k , a i,k , ξ i) + hω(︁ ˆsi,k , a i,k , ξ i, Gi,k )︁ , (8) where the contact geometry Gi,k is the point cloud, in Agent 
+
+i’s frame, of the 14 bodies of each of the 8 nearest agents and the 16 nearest wall points within 2 m (relative position and velocity, part type). A point MLP with max and mean pooling feeds a branch MLP, whose output, zero at initialization, is added to the base deltas. It is fit, with the base frozen, on 8-frame whole-scene windows rolled out autoregressively, so that every agent’s points come from its neighbours’ predicted 
+
+bodies. It is fit before the loop on episodes of the four hand-written rules, which stay in its refit data. 
+
+MA-BPTT: γ = 0 .995 , λ = 0 .95 , learning rate 10 −4.The critic reads a map of the scene through a small CNN, plus the agent’s own features, and passes the policy gradient through its map input. The collector simulates worlds with recent policy snapshots and exploration noise on their actions. A policy update imagines 43 scenes of 60 agents for 50 control steps in 1.34 s, 96 k imagined agent-steps per second, while the collector simulates 9.4 k for the model. 
+
+Critic ablation: This ablation is weaker than the runs of Sec. IV-B: MA-BPTT’s policy update alone trains for 2 h, with and without the critic, in the frozen initial world model, without simulator data or model refits (three seeds, 8 test worlds each). With the critic, it completes 18 of the 24 test worlds within 60 s and 17 within 45 s; without it, only 10 within 60 s and none within 45 s. 
+
+MAPPO: Our policy network is the actor, and MA-BPTT’s scene map feeds the critic; 24 scenes per update, learning rate 2 · 10 −4, γ = 0 .995 , λ = 0 .95 . It trains for 8 h, with a snapshot every 5 min. To check that 8 h is enough, three of its seeds continue training to 18 h with the same code and settings. Tested as below, from 8 to 18 h the share of worlds completed and the median completion time move up and down between snapshots (Table V). Within 45 s, MAPPO completes at most 2% of the worlds at any of these snapshots, against 78% for MA-BPTT after 2 h on the same seeds.                                         
+
+> TABLE V COUNTERFLOW : MAPPO TRAINED TO 18 H(THREE SEEDS , 17 TEST WORLDS EACH ), SNAPSHOTS BY HOURS OF TRAINING . W ORLDS WITH ALL 60 AGENTS THROUGH THE OPENING WITHIN 45 AND 60 S(% OF 51),
+> AND THE MEDIAN COMPLETION TIME OF THE WORLDS COMPLETED WITHIN 100 S.Snapshot ≤45 s (%) ≤60 s (%) Median (s) 8 h 078 54.6 10 h 069 54.1 12 h 286 54.7 14 h 057 58.5 16 h 047 58.9 18 h 049 59.1
+
+Hand-written rules: Rush : walk at full speed through the opening. Keep side : rush with a 0.4 m lateral offset. Lanes :keep-side with speed scaled by the free distance ahead (stop at 0.5 m, full speed at 1.0 m). Yield : spaced walking as in Lanes 
+
+but without the lateral offset, and one group stands until every agent of the other group has passed the wall. 
+
+Evaluation: Seventeen unseen test worlds per seed, de-terministic policies, real contact simulation. MA-BPTT’s 4 h results use its final policy, and its earlier ones the snapshots nearest 3,000 updates and 2 h of the loop’s clock; MAPPO’s use its snapshots nearest 2, 4, and 8 h. Fig. 4c and Sec. IV-B measure the strategy in separately recorded worlds with four statistics. Two-way : crossings met by an opposite crossing within 1 s. Throughput : agents through the opening per second between the 6th and the 54th crossing (10–90 % of all cross-ings, both directions). Queue rotation : the order parameter 
+
+|OR| of the velocities of the agents waiting within 6 m of the opening about the queue’s centre (0 undirected, 1 rigid vortex). 
+
+Crossing speed : an agent’s walked speed when it crosses the wall line, mean over all crossings. We hypothesize that circling helps by keeping the agents moving, so they reach the opening at speed rather than from a standstill: they cross at 1.48 m/s after 4 h of training, against 1.25 m/s for MAPPO after 8 h and at most 1.13 m/s for the rules without assigned roles. The queue rotation is 0.66 for MA-BPTT after 4 h of training and 0.19 for MAPPO after 8 h. At 50 vs. 50 the limit is 75 s, the 45 s limit scaled to 100 agents; after 2 h of training, MA-BPTT gets all 100 through within it in 68% of the worlds, and the two recorded worlds keep their lanes and rotating queues. TABLE VI FOOTBALL AFTER TRAINING , IN FULL PHYSICAL CONTACT (1,024 TEST PLAYS PER SEED , MEAN ± S.E. OVER SEEDS ). R ETURN : −1/5 PER METRE GAINED PLUS EVENT BONUSES (HIGHER IS BETTER ); G AIN : METRES GAINED BY THE OFFENCE PER PLAY ; TD, INT, TKL: PLAYS ENDING IN A TOUCHDOWN , AN INTERCEPTION , A TACKLE .Return ↑ Gain ↓ TD ↓ INT ↑ TKL ↑                               
+
+> (m) (%) (%) (%)
+> 7 vs 7
+> MA-BPTT (5 seeds) −0.24 ±0.04 3.91 2.1 19.6 53.4
+> MAPPO (5 seeds) −2.09 ±0.05 8.78 21.7 10.3 27.6
+> 13 vs 13
+> MA-BPTT (5 seeds) −0.16 ±0.10 2.68 3.7 15.9 55.8
+> MAPPO (5 seeds) −1.80 ±0.09 8.19 15.7 9.9 24.7
+
+APPENDIX HFOOTBALL DETAILS 
+
+Field and teams: The offence attacks along x, from the line of scrimmage at x = 0 to the goal line at x = 15 m, on a field 16 m wide at 7 vs. 7 and 20 m wide at 13 vs. 13. At 7 vs. 7, the offence has a quarterback (QB), a running back (RB), a centre, and four receivers; the defence has two corners (CB) and two nickelbacks (NB) across from the receivers, a linebacker (LB), and two safeties (S). At 13 vs. 13, the centre is one of five offensive linemen, who block, two tight ends join, and the defence adds four linemen (DL) and two linebackers. Players start at the usual spots of their positions, jittered by up to 0.5 m. 
+
+The offence: Our aim is to train the defence, which needs an offence with sound football strategy to play against. A decision tree of plays and reads, as in a playbook, gives one directly. The offence therefore follows hand-written rules; App. C tests the gradient that passes through their reactions in the world model. Each play is one of eight, two runs and six passes, each pass a fixed set of routes for the receivers, and is mirrored left or right at random. On a run, the QB hands the ball to the RB; on a pass, it throws to the first receiver it finds open, or to the most open one once a defender pressures it. The 
+
+carrier , the player with the ball, runs for the goal line, away from nearby defenders; at 13 vs. 13, the offensive linemen hold a pocket in front of the QB on passes and lead the way on runs. A play ends with a tackle of the carrier (a sack if it is the QB), an interception , a breakup (a defender deflects the pass), an incomplete pass, a touchdown , the carrier leaving the field, or after 8.9 s. The offence’s gain p is how far the carrier is past the line of scrimmage once a player other than the QB has the ball, or the QB’s loss on a sack. 
+
+Skills and triggers: Each defender is a G1 with three frozen skills learned in simulation (App. I): running follows a field-frame velocity and a facing, the jump-catch intercepts the ball or deflects it, and the dive-tackle wraps the carrier’s waist. Every 0.1 s, a defender’s policy outputs a velocity, a facing, and the catch and tackle triggers; a trigger takes effect only when the ball or the carrier is within the skill’s reach, and a triggered skill runs to completion. A defender that ends on the ground is out for the play. 
+
+Observation: Fig. 7c shows it. Each defender sees the whole field in the field frame, with the same layout for every position: itself, each offence player in a fixed role order, each teammate, and the ball. It does not observe the play called, the routes, the intended receiver, or where the ball will land. 
+
+Team reward: The reward of Sec. IV-C is paid every 0.1 s: 
+
+−∆p/ 5, plus each event bonus at the step that ends the play. In training only, it also subtracts a small penalty for running defenders that crowd offence players away from the ball. We tuned when the penalty starts for each team size. Reported returns exclude it. 
+
+Training game and full-contact test: Both learners train in a faster game without contact between players: the defend-ers run their skills in simulation, the offence players move kinematically through a response model fitted to simulated G1 players, and a dive-tackle that wraps the carrier brings it down with a probability fit on full-contact tackles between simulated G1s. At 13 vs. 13, blocking is approximated by slowing a defender that has an offensive lineman between itself and the carrier while the carrier is behind the line. In the full-contact test, every player is a G1 in one MuJoCo world with contact between all bodies; the offence players run the defenders’ running skill, the offensive linemen block with their bodies, and a tackle counts only when the carrier is down, whatever brought it down. 
+
+World model: The running skill takes the place of the controller κϕ, and the whole-body world model, with the state, context, and architecture of App. A, has its own weights, fit from scratch on the running skill’s simulator data and frozen during team training; a defender that falls in imagination stays down for the rest of the play. A catch or a tackle runs to completion once triggered, so its outcome depends mainly on the geometry at the trigger, from which outcome models predict whether a triggered catch intercepts or deflects the ball and whether a triggered tackle succeeds. Triggers are pressed with a probability given by the policy’s output, and events enter the imagined play in expectation. 
+
+MA-BPTT: Each defender has its own actor. Each update imagines plays for H = 10 policy steps at 7 vs. 7 and 20 at 13 vs. 13, and the critic’s value of the last imagined state completes the return. Learning rate 2·10 −4 at 7 vs. 7 and 10 −4
+
+at 13 vs. 13, γ = 0 .995 .
+
+MAPPO: Each defender has its own actor and its own critic, which reads the full field state, including the quarter-back’s intended receiver; 512 fields per update, learning rate 
+
+5 · 10 −4, γ = 0 .99 , λ = 0 .95 . Its policy after 2,800 updates is evaluated. 
+
+Time and rates: Each run has one RTX 5090 to itself, and times count from the start of its job, setup and compila-tion included. MA-BPTT’s imagined rate counts a defender-step only while its play is in progress, in expectation over the imagined tackles and interceptions, because an imagined play is unrolled to the end of its window even after it has ended, while MAPPO’s fields start a new play at once. This gives 255 k defender-steps per second at 7 vs. 7 and 206 k at 13 vs. 13, 12.2 × and 6.7 × MAPPO’s 20.9 k and 30.6 k, its simulated defender-steps over its whole training time. At 13 vs. 13, MAPPO spends 98% of its training time in simulator rollouts. 
+
+Evaluation: Each seed plays two sets of 512 full-contact test plays, with the same play calls and start placements for both methods. Per-position statistics (Fig. 5a) credit an interception to the defender who catches the ball and a tackle to every defender whose dive wraps the carrier before it goes down; movement is the change of a player’s mean position from the start of the play to 3 s later. 
+
+Further results: With 7 defenders, the offence gains 3.91 m per play against MA-BPTT and 8.78 m against MAPPO and scores on 2.1% of plays against 21.7%; the team return, the objective both learners optimize, is −0.24 against −2.09 
+
+(−0.16 against −1.80 at 13 vs. 13; Table VI). At 13 vs. 13, MA-BPTT’s nickelbacks make 1.3 interceptions per player per 100 plays against 0.5, and every position of MA-BPTT tackles, 2.5–6.1 times per player per 100 plays against MAPPO’s 0.2– 1.7. When a receiver carries the ball, a second defender follows the first on 76% of these carriers against 27%, most often a safety (30% of these carriers). Both of MA-BPTT’s safeties move 0.4–0.9 m up toward the line and 1.6–2.4 m out toward their sidelines in the first 3 s of the play; MAPPO’s move at most 0.8 m. MA-BPTT’s catch attempts intercept 33% of the time against 17%, and its plays end with a real tackle 55.8% of the time against 24.7%. APPENDIX IFOOTBALL SKILLS 
+
+The defenders’ three skills, running, the jump-catch, and the dive-tackle, are learned entirely in simulation, from human motion capture retargeted to the G1. Each is a closed-loop policy that sets the G1’s 29 joint targets at 50 Hz from its own state and, for the catch and the tackle, the ball or the carrier; none replays a recorded motion. Each is trained once, before and apart from the team training, and both methods use the same frozen skills. 
+
+Training: Each skill is trained in mjlab on MuJoCo Warp [18, 71], in the three stages of LATENT [76]: a motion tracker, trained with PPO to follow the skill’s clips; a con-ditional VAE distilled from the tracker, whose decoder turns a low-dimensional latent action and the G1’s state into joint targets; and a policy trained with PPO in this latent space on the skill’s own task reward, with the decoder frozen. This pol-icy reads a short history of proprioception and the skill’s own target. Running learns from about 10 min of running, jogging, walking, and turning; it follows a commanded velocity and heading at up to 2.9 m/s under randomized friction, payload, and body properties, and is then fine-tuned under pushes, trips, and bumps by another running G1 in full contact. The jump-catch learns from 60 clips of jumping catches and reaches; it is paid for catching, deflecting, or reaching balls that arrive from any direction, often while it runs. The dive-tackle learns from 8 clips (15.4 s) of side and forward dives and their mirror images; it is paid for wrapping the carrier’s waist from up to 2.2 m, and is then fine-tuned against a running G1 carrier in full contact, paid when the carrier goes down. 
+
+Results: The trackers follow their clips without falling, with a median body-position error of 3.7–11.4 cm. In tests, the running skill reaches 2.87 m/s of a commanded 2.9 m/s, and while running at 2 m/s it falls in 1.0 % of pushes of 1.5 m/s from every direction. The jump-catch catches 77 % of the balls aimed within 0.5 m of it. The dive-tackle brings the carrier down in 54 % of tackles triggered in earlier games and replayed in full contact against a running G1 carrier: in 66 % when the carrier runs at the diver and in 17 % when it runs more than 60 ◦ off.

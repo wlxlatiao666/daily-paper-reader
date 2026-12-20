@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-19</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-20</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 21 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-19 00:13:18 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-20 00:13:28 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日筛选21篇论文（精读8篇、速读13篇），聚焦智能体自我进化与推理强化学习。最值得看的是满分《Recurva：显式递归自改进的嵌套循环》和9分《MO3：推理强化学习中的奖励触发式专家监督》，分别指向递归自改进与推理RL训练信号设计两个方向。普通读者可先读这两篇精读，再浏览速读中的“从生产故障中自我进化的智能体架构蓝图”，留意智能体如何把失败转化为学习。</p>
+<p>今天完成21篇论文筛选：精读8篇、速读13篇，重点锁定智能体自我进化与多智能体强化学习扩展。</p>
+<p>最值得看的是两篇9.0精读：PinPatch探索“不从失败中自我诊断也能学习”的自进化智能体流程，MA-BPTT用可微世界模型扩展多智能体强化学习。</p>
+<p>普通读者建议先读这两篇9.0精读，再按兴趣速览Rules, Not Roles、DocRLVR和HintTrees。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Recurva: Explicit Recursive Self-Improvement via Nested Loops">Recurva: Explicit Recursive Self-Improvement via Nested Loops</span></li><li><span class="dpr-home-dashboard-paper-title" title="MO3: Reward-Triggered Expert Supervision during Reasoning Reinforcement Learning">MO3: Reward-Triggered Expert Supervision during Reasoning Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="GLaD: Global Latent Diffusion for Flexible Reasoning">GLaD: Global Latent Diffusion for Flexible Reasoning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PinPatch: Self-Evolving Agent Procedures that Learn from Failure without Self-Diagnosis">PinPatch: Self-Evolving Agent Procedures that Learn from Failure without Self-Diagnosis</span></li><li><span class="dpr-home-dashboard-paper-title" title="MA-BPTT: Scaling Multi-Agent Reinforcement Learning with Differentiable World Models">MA-BPTT: Scaling Multi-Agent Reinforcement Learning with Differentiable World Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="FRAME: Fact-Grounded Reasoning and Arbitration for Multiple Embodied Agents on Edge Devices">FRAME: Fact-Grounded Reasoning and Arbitration for Multiple Embodied Agents on Edge Devices</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Position: A Blueprint for the Reflect-Abstract-Integrate Architecture for Agent Self-Evolution from Production Failures">Position: A Blueprint for the Reflect-Abstract-Integrate Architecture for Agent Self-Evolution from Production Failures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence">Token-Efficient Agent Skill Evolution via Adaptive Experience Selection and Empirical Convergence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding">Learning Where to Learn: Scenario Evolution for Multi-Agent Pathfinding</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rules, Not Roles: Evolving Mechanisms for Collective Search in Multi-Agent MLE">Rules, Not Roles: Evolving Mechanisms for Collective Search in Multi-Agent MLE</span></li><li><span class="dpr-home-dashboard-paper-title" title="DocRLVR: Self-Supervised Reinforcement Learning with Verifiable Rewards for Long Document Understanding">DocRLVR: Self-Supervised Reinforcement Learning with Verifiable Rewards for Long Document Understanding</span></li><li><span class="dpr-home-dashboard-paper-title" title="HintTrees: Counterfactual Credit Assignment for Self-Guided Agent Reinforcement Learning">HintTrees: Counterfactual Credit Assignment for Self-Guided Agent Reinforcement Learning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">multi-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">implicit-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">implicit-rl <strong>5</strong></span><span class="dpr-home-dashboard-tag">multi-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">rsi-agents <strong>3</strong></span></div>
 </section>
 </div>
 
