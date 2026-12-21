@@ -1,0 +1,1568 @@
+Constrained Multi-Agent Reinforcement Learning
+for Airborne Separation Assurance in Free Flight
+Arsyi Aziz, Alex Zongo, Peng Wei
+The George Washington University
+Washington, DC, USA
+Jan Groot
+Delft University of Technology
+Delft, The Netherlands
+Abstract—Free flight can support more flexible and efficient
+aircraft trajectories, but requires aircraft to maintain safe
+separation in dense and dynamic airborne traffic. This paper
+investigates whether multi-agent reinforcement learning (MARL)
+can learn such behavior across diverse multi-aircraft encounters.
+To this end, we develop an end-to-end constrained MARL frame-
+work for three-dimensional decentralized autonomous flight. We
+formulate separation assurance as a constrained Markov decision
+process (CMDP) with soft constraints and train the policy using
+PPO-Lagrangian. A cross-attention network parameterizes the
+policy to generate heading, speed, and altitude advisories in
+a continuous action space. To promote generalization, training
+scenarios were randomized across traffic patterns, aircraft initial
+conditions, and conflict geometries. The learned policies were
+evaluated both within the training distribution and on a separate
+suite of 84 evaluation episodes. Across these environments, the
+conflict-constrained policies achieved high flight-completion rates
+and relatively low conflict rates. On the evaluation suite, these
+policies achieved lower conflict rates and lower or comparable
+loss-of-separation rates than the geometric Modified Voltage
+Potential (MVP) method. However, MVP maintained greater
+separation during loss-of-separation events, with shallower in-
+cursions. These results indicate that MARL can learn effective
+free-flight behavior, although further improvement in separation
+robustness is necessary before safety-critical deployment.
+Keywords—Constrained Multi-Agent Reinforcement Learning;
+Free Flight; Airborne Separation Assurance; Air Traffic Control
+I. INTRODUCTION
+Air traffic control has traditionally relied on predefined
+airways, sector boundaries, and altitude layers to organize
+traffic and maintain safe separation. Although this structure
+enhances predictability, its routing and altitude constraints can
+limit airspace efficiency as traffic demand increases [1], [2].
+These limitations have motivated more flexible approaches
+to airspace management. Trajectory-Based Operations (TBO)
+organizes traffic around planned trajectories [3], while Free
+Route Airspace (FRA) [4] and Free Flight [5] offer greater
+freedom in route selection and execution.
+Operating within this more flexible airspace requires re-
+solving conflicts while maintaining flight-plan adherence. In
+the autonomous setting considered here, aircraft follow direct,
+waypoint-based flight plans with prescribed speed and altitude
+targets. Multi-agent reinforcement learning (MARL) offers a
+way to learn conflict-resolution advisories that accommodate
+these objectives through interaction with simulated traffic [6].
+However, existing approaches often omit explicit flight-plan
+constraints [7], leaving open how aircraft can learn to maintain
+separation while adhering to their flight plans.
+Addressing this gap requires first distinguishing task perfor-
+mance from safety. For instance, an aircraft may be tasked with
+reaching its next waypoint while adhering to prescribed speed
+and altitude targets, whereas maintaining minimum separation
+from other aircraft may define the safety requirement. In
+RL, however, the aggregation of such factors into a single
+reward function may allow improvements in task performance
+to outweigh separation penalties [8]. Unsafe behavior may
+therefore yield higher returns, which is undesirable.
+An additional challenge to adoption is whether learned sepa-
+ration strategies remain effective beyond the training scenarios.
+This is particularly relevant in free flight, where aircraft may
+encounter traffic configurations that differ from those seen
+during training. Furthermore, Deep RL policies are known to
+overfit to their training environments so strong training metrics
+alone do not establish reliable performance.
+These considerations regarding safety and generalizability
+therefore motivate our research question:
+Can constrained MARL enable aircraft to au-
+tonomously maintain safe separation in unfamiliar
+free-flight encounters?
+To address this question, we formulate autonomous airborne
+separation assurance as a constrained Markov decision process
+(CMDP) and solve it with PPO-Lagrangian. We note at
+the outset that this formulation enforces separation only in
+expectation; the Lagrangian relaxation turns the constraints
+into adaptively weighted penalties rather than as a hard
+pernalty. We therefore study what constrained learning alone
+can achieve, as a policy layer that may be complemented
+by execution-time safety mechanisms in deployment. The
+contributions of this paper are:
+• A decentralized CMDP formulation of free-flight sepa-
+ration assurance in which flight-plan adherence (track,
+altitude, speed, smoothness) is the reward and safety is
+encoded as a set of constrained cost functions;
+• A three-dimensional continuous action space comprising
+waypoint-relative heading, speed, and altitude residuals,
+in which the zero action recovers nominal flight-plan
+guidance across heterogeneous OpenAP aircraft types;
+• A cross-attention transformer policy with von Mises and
+scaled Beta heads that respect the angular and bounded
+arXiv:2612.26895v1  [cs.RO]  16 Dec 2026
+
+
+2
+action domains;
+• An evaluation on a deterministic suite of 84 en-
+counter scenarios outside the training distribution, against
+MVP [5] as a baseline.
+Compared with our earlier work [9], which learned discrete
+speed advisories with safety encoded as reward penalties, this
+paper (i) separates safety from the reward through explicit
+CMDP constraints, (ii) extends the action space to continuous
+heading, speed and altitude adjustments relative to the flight
+plan, and (iii) evaluates out-of-distribution encounters against
+a geometric separation assurance baseline method.
+The remainder of the paper is organized as follows. Sec-
+tion II reviews related work on conflict resolution, multi-
+agent reinforcement learning, and constrained reinforcement
+learning. Section III presents the CMDP formulation, followed
+by the learning architecture and training methodology in
+Section IV. Section V presents the evaluation results, and
+Section VI discusses their implications. Finally, Section VII
+concludes the paper.
+II. RELATED WORK
+A. Geometric and Optimization-Based Conflict Resolution
+State-based and geometric conflict detection and resolution
+methods use relative aircraft states, encounter geometry, or
+velocity-space constraints to generate tactical separation ma-
+neuvers. Representative approaches include Modified Voltage
+Potential (MVP) [5] and velocity-obstacle formulations such
+as VO [10] and ORCA [11]. These methods are particularly
+attractive for decentralized conflict resolution because they
+can derive maneuvers directly from local traffic states and
+encounter geometry. State-based methods such as MVP have
+also demonstrated effective performance in high-density traffic
+under macroscopic safety, efficiency, and stability metrics [12].
+By design, these methods are tactical in nature, focusing
+on immediate conflict resolution rather than longer-term effi-
+ciency, with performance depending on hand-tuned parameters
+such as look-ahead time and separation buffers.
+Optimization-based methods provide a complementary ap-
+proach by formulating conflict resolution as a constrained
+trajectory-planning problem. Mixed-integer programming [13]
+and optimal-control methods [14] can explicitly incorporate
+separation constraints, aircraft dynamics, and trajectory ob-
+jectives. However, their computational cost grows with the
+number of interacting aircraft and planning horizon, which
+can hinder real-time operation in dense traffic [15].
+B. MARL in Air Traffic Management
+Multi-Agent Reinforcement Learning (MARL) provides a
+framework for learning conflict-resolution policies directly
+from complex interactions among multiple aircraft. Under
+the centralized training and decentralized execution (CTDE)
+paradigm, methods such as MADDPG and MAPPO learn
+coordinated policies during training while allowing individual
+agents to act independently based on local observations at ex-
+ecution time [16], [17]. This decentralized execution paradigm
+has been applied to separation assurance in dynamic airspace,
+leading to decentralized MARL (Dec-MARL) approaches for
+multi-aircraft conflict resolution [9], [18], [19].
+A key limitation of standard Dec-MARL formulations is
+that safety requirements are often incorporated into the reward
+function alongside competing task objectives. Although reward
+shaping can encourage safer behavior, it does not distin-
+guish the safety signal from the task-performance signal dur-
+ing optimization. This motivates constrained reinforcement-
+learning formulations, in which task performance is rep-
+resented through the reward while safety requirements are
+specified separately as constraints [8], [20].
+C. Constrained Reinforcement Learning and CMDPs
+The constrained Markov decision process (CMDP) for-
+mulation separates performance from safety by maximiz-
+ing expected return subject to expected cost constraints [8].
+Approaches such as Lagrangian primal-dual methods [21]
+and Constrained Policy Optimization [8] incorporate these
+constraints explicitly into the policy optimization process.
+However, these constraints are satisfied only in expectation,
+implying that violations may still occur.
+To provide hard guarantees, learned policies can be comple-
+mented by execution-time mechanisms, such as runtime safety
+filters and control barrier functions, which prevent unsafe
+actions before they are executed [22], [23]. While effective at
+enforcing safety, such filters may become restrictive or induce
+abrupt maneuvers in dense multi-aircraft encounters.
+Pang et al. [24] combine both approaches in the work clos-
+est to ours. They formulate multi-aircraft trajectory planning
+around thunderstorm cells as a constrained decentralized MDP,
+solved with independent DDPG and a Lagrangian objective,
+and add a pre-trained multi-head action-filter network that
+masks unsafe actions. Their setting is two-dimensional, with
+heading changes at a fixed flight level.
+Our formulation differs from these works in two respects.
+First, it relies on soft CMDP constraints alone, without an
+action filter or safety terms in the reward, which isolates the
+separation performance attainable through constrained learn-
+ing. Second, it targets free flight, in which aircraft resolve
+conflicts while following their flight plans; it therefore acts in
+three dimensions, with continuous heading, speed and altitude
+adjustments relative to the planned trajectory.
+III. PROBLEM FORMULATION
+We formulate separation assurance in free flight opera-
+tions as a constrained multi-agent Markov decision-making
+problem. Each aircraft seeks to satisfy the constraints as-
+sociated with its active route waypoint, including position,
+speed, and altitude targets, while maintaining safe separation
+from surrounding traffic. The active waypoint defines nominal
+altitude, track angle, and speed targets, from which the policy
+may temporarily deviate when necessary to resolve conflicts.
+Waypoint-following performance is encouraged through the
+reward function, while separation requirements are expressed
+through constrained cost functions. These constraints are in-
+corporated into the optimization via Lagrangian relaxation, as
+described later in Section IV-A.
+
+
+3
+All aircraft execute a shared decentralized policy πθ, under
+which each aircraft i selects an action at time t based on a
+local observation ot
+i:
+at
+i ∼πθ(· | ot
+i).
+The resulting policy optimization problem is formulated as a
+constrained Markov decision process (CMDP):
+max
+θ
+Eπθ
+[︄∞
+∑︂
+t=0
+γtrt
+i
+]︄
+s.t.
+Eπθ
+[︄∞
+∑︂
+t=0
+γtct
+i
+]︄
+≤d,
+where rt
+i denotes the route-following reward, ct
+i is the safety-
+cost vector, d specifies the corresponding constraint limits, and
+γ ∈[0, 1) is the discount factor. Because all aircraft execute
+the shared policy simultaneously, the expectation is taken over
+the joint trajectory distribution induced by πθ.
+A. Dynamics Model
+Aircraft dynamics are treated as unknown during policy
+optimization. We therefore use BlueSky Sandbox,1 our multi-
+agent interface to BlueSky [25], with OpenAP providing
+the underlying dynamics [26]. Training spans the fixed-wing
+aircraft types available in OpenAP, covering a range of
+commercial and business aircraft with different performance
+characteristics. The simulator uses a 0.05 s timestep, with
+safety incursions evaluated at the same temporal resolution.
+B. Observation Space
+Each agent observes its ownship state and a relative repre-
+sentation of nearby intruders (Table I). After temporal stacking
+and before encoding, these representations contain 33 ownship
+components and 34 components per intruder. In each represen-
+tation, five scalar quantities are stacked over four observations
+sampled at 5 s intervals.
+Ownship features describe aircraft state, waypoint and
+autopilot errors, and performance limits. Intruder features
+describe relative position and velocity in the ownship track
+frame, aircraft performance, and conflict geometry predicted
+under constant-velocity extrapolation. Conflict features include
+time to loss of separation (tLoS), time to closest point of
+approach (tCPA), relative position and horizontal and vertical
+separation at CPA, and signed vertical separation at conflict
+entry (see Fig. 1(b) and (c)). Ownship observations also
+include estimated time to the active waypoint and time to reach
+its target altitude.
+During centralized training, the critic additionally receives
+five privileged inputs per intruder describing route intent, to
+include waypoint track error, waypoint distance, and waypoint
+altitude and speed errors. These inputs are withheld from the
+actor during both training and execution, reflecting deployment
+settings in which intruder route intent may be unavailable be-
+cause of operational constraints or proprietary considerations.
+1https://github.com/ArsyiAziz/bluesky-sandbox
+(a)
+FL220
+240KT
+FL250
+240KT
+FL280
+240KT
+FL330
+M0.76
+FL230
+280KT
+FL250–FL290
+280KT–310KT
+Airspace
+see (b, c)
+Stream region
+Merge point
+Sampled target
+Nominal path
+Stream aircraft
+Free-spawn aircraft
+(b)
+vwp
+waypoint
+vown
+ut
+hdg,i,wp
+ut
+spd,i,wp
+RPZ
+vrel
+dt
+ij,CPA
+tt
+ij,LoS
+ownship i
+intruder j
+(c)
+t
+h
+waypoint
+ownship i
+dh < RPZ
+ut
+alt,i,wp
+HPZ
+tt
+ij,LoS
+tt
+ij,CPA
+Figure 1. Simulation environment and encounter encoding. (a) Airspace
+structure of the training environment. Each episode initializes up to
+three green spawn streams with randomized sizes and locations. Aircraft
+are assigned target waypoints with aircraft-specific speed and altitude
+requirements. (b, c) Horizontal and vertical views of the circled encounter,
+showing constant-velocity extrapolation, loss-of-separation time tt
+ij,LoS,
+closest-approach distance dt
+ij,CPA, and waypoint-relative actions. The
+protected zone has radius RPZ = 5 NM and half-height HPZ = 1,000 ft;
+dh < RPZ indicates horizontal entry. Superscript t denotes time; i and j
+denote ownship and intruder.
+C. Action Space
+Each agent performs actions every 5 s based on waypoint-
+relative adjustments to altitude, heading, and speed:
+ut
+i =
+[︁
+ut
+alt,i,wp, ut
+hdg,i,wp, ut
+spd,i,wp
+]︁⊤
+.
+The action components offset the nominal guidance of the
+active route waypoint. The altitude and speed adjustments span
+the feasible range defined by the aircraft’s performance limits,
+while the heading adjustment spans the full 360◦angular
+domain. For instance, a negative altitude adjustment com-
+mands flight below the nominal altitude, a negative heading
+adjustment commands a left turn relative to the nominal route
+direction, and a positive speed adjustment commands flight
+faster than the nominal speed (see Fig. 1(b) and (c)).
+Unlike the direct heading, speed, or altitude commands used
+in prior RL formulations [7], waypoint-relative residuals make
+zero action correspond to nominal waypoint guidance. This
+allows the policy to learn separation assurance adjustments
+relative to the planned trajectory. When those adjustments are
+no longer needed, the policy can restore nominal guidance by
+returning the residuals to zero.
+D. Reward Specification
+The reward function encourages waypoint completion, ad-
+herence to the nominal flight plan, and smooth aircraft motion.
+At each timestep, the reward is defined as
+rt
+i = bt
+i −w⊤ℓt
+i,
+
+
+4
+TABLE I. OBSERVATION SPACE
+Feature
+Encoding
+Count
+Frames
+Total
+Ownship: actor and critic
+Altitude
+Min-max
+1
+1
+1
+Waypoint track error
+(cos, sin)
+1
+4
+4
+Waypoint distance
+Min-max
+1
+1
+1
+Waypoint altitude error
+Symmetric
+1
+1
+1
+Calibrated airspeed
+Min-max
+1
+4
+4
+Waypoint speed error
+Symmetric
+1
+1
+1
+AP heading error
+(cos, sin)
+1
+1
+1
+AP altitude error
+Symmetric
+1
+1
+1
+AP airspeed error
+Symmetric
+1
+1
+1
+Vertical speed
+Symmetric
+1
+4
+4
+Performance envelope
+Min-max
+6
+1
+6
+Estimated time to waypoint
+Min-max
+1
+4
+4
+Time to waypoint altitude
+Min-max
+1
+4
+4
+Ownship total
+18
+–
+33
+Feature
+Encoding
+Count
+Frames
+Total
+Per intruder: actor and critic
+Relative position
+Symmetric
+2
+1
+2
+Relative altitude
+Symmetric
+1
+1
+1
+Relative velocity
+Symmetric
+2
+4
+8
+Relative vertical speed
+Symmetric
+1
+4
+4
+Time to separation loss†
+Min-max
+1
+4
+4
+Time to CPA
+Min-max
+1
+4
+4
+Relative position at CPA
+Symmetric
+2
+1
+2
+Horizontal CPA separation†
+Min-max
+1
+1
+1
+Vertical CPA separation†
+Min-max
+1
+1
+1
+Signed vertical entry separation†
+Symmetric
+1
+1
+1
+Performance envelope
+Min-max
+6
+1
+6
+Per-intruder total
+19
+–
+34
+Per intruder: critic only
+Waypoint track error
+(cos, sin)
+1
+1
+1
+Waypoint distance
+Min-max
+1
+1
+1
+Waypoint altitude error
+Symmetric
+1
+1
+1
+Waypoint speed error
+Symmetric
+1
+1
+1
+Critic-only total
+4
+–
+4
+Encoding: Min-max maps to [0, 1], symmetric maps to [−1, 1], clipped to feasible ranges. Angular features are mapped as cosine and sine pairs.
+Definitions: AP = autopilot; CPA = closest point of approach. AP errors are relative to the corresponding autopilot setpoints. Waypoint errors are relative to
+the active waypoint targets. Privileged waypoint features refer to each intruder’s own waypoint. Relative position and velocity contain along-track and
+cross-track components in the ownship track frame. The performance envelope contains minimum and maximum speed, maximum climb and descent rates,
+ceiling, and maximum takeoff weight.
+Ranges: Track and heading errors: ±180◦; waypoint distance: [0, 260] NM; relative position: [−60, 60] NM; relative altitude and signed vertical entry
+separation: [−2000, 2000] ft; relative velocity: [−600, 600] kt; relative position at CPA: [−15, 15] NM; horizontal CPA separation: [0, 8] NM; vertical CPA
+separation: [0, 2000] ft. Other fields use their default bounds.
+†Computed using an 8 NM / 2000 ft conflict-detection zone, compared with the 5 NM / 1000 ft protected zone used for the cost calculation.
+where bt
+i is the terminal bonus for waypoint completion and
+ℓt
+i = [ℓt
+i,trk, ℓt
+i,alt, ℓt
+i,spd, ℓt
+i,jit]⊤
+collects four normalized penalties. The track, altitude, and
+speed terms penalize deviations from the desired track angle
+and the waypoint’s target altitude and speed, respectively. The
+jitter term penalizes abrupt changes in realized track, vertical
+speed, and calibrated airspeed. All four penalties are weighted
+equally, with w = 14. Safety is handled separately through
+explicit cost constraints.
+E. Safety Specifications
+Two types of safety costs are considered in the problem
+formulation. The first is the loss-of-separation (LoS) cost,
+which captures violations of the prescribed minimum separa-
+tion requirements between aircraft. In this work, the minimum
+separation thresholds are set to the standard separation minima
+of 5 NM horizontally and 1,000 ft vertically. The total LoS
+cost is therefore defined as
+clos,i =
+∑︂
+i̸=j
+1{shor
+ij <5 NM ∧sver
+ij <1,000 ft},
+where shor
+ij
+and sver
+ij
+denote the horizontal and vertical separa-
+tion distances, respectively, between aircraft i and j. Thus, clos
+counts aircraft pairs that simultaneously violate the horizontal
+and vertical separation requirements.
+The second safety cost accounts for predicted conflicts.
+For each aircraft i, a conflict is defined as a predicted loss
+of separation occurring within the standard 300 s look-ahead
+horizon [5]. The conflict cost for aircraft i is defined as
+cconf,i =
+∑︂
+i̸=j
+1{τ conf
+ij
+≤300 s} pij,
+where τ conf
+ij
+denotes the predicted time at which aircraft i and
+j enter the protected-zone conflict region, and pij ∈[0, 1]
+denotes the normalized protected-zone penetration severity.
+The penetration severity is defined as the minimum of the
+normalized horizontal and vertical penetration depths for the
+aircraft pair. Consequently, the conflict cost accounts for the
+predicted breach of LoS within the look-ahead horizon.
+When both safety measures are enforced as hard constraints,
+the corresponding loss-of-separation and conflict thresholds
+can be set to zero, yielding dlos ≤0 and dconf ≤0. Because
+both cost terms are nonnegative, these conditions are equiva-
+lent to dlos = 0 and dconf = 0. The first condition prevents an
+actual loss of separation, whereas the second imposes a proac-
+tive safety requirement by excluding trajectories predicted to
+cause a loss of separation. The constraints therefore maintain
+separation while anticipating and preventing future conflicts
+before they materialize.
+
+
+5
+. . .
+down
+. . .
+. . .
+. . .
+nint
+dint
+fown
+fint
+lown
+M
+× p layers, h heads; attention skipped when nint = 0
+LN
+LN
+Q
+K
+V
+σmask
+(︃
+QK⊤
+√
+dh
+)︃
+×
+WO
++
+LN →FFN
++
+l(p)
+s
+LN
+fout
+lalt
+lhdg
+lspd
+Beta(−1,1)(αh, βh)
+−1
+1
+vM(µψ, κψ)
+−π
+0
+π
+Beta(−1,1)(αv, βv)
+−1
+1
+ualt
+uhdg
+uspd
+∼
+∼
+∼
+Figure 2. Policy network architecture. Ownship and intruder tokens are processed through cross-attention layers to parameterize the action distributions from
+which control actions are sampled.
+IV. METHODOLOGY
+A. PPO-Lagrangian
+To solve the CMDP defined in Section III, we employ PPO
+Lagrangian (PPO-Lag), which is an extension of PPO [27]
+that incorporates safety constraints through a Lagrangian re-
+laxation [28]. The corresponding Lagrangian is given by
+L(θ, λ) = JR(πθ) −λ⊤(JC(πθ) −d) ,
+where JR(πθ) is the expected discounted reward return,
+JC(πθ) is the vector of expected discounted cost returns, d is
+the vector of constraint thresholds, and λ ≥0 is the vector of
+Lagrange multipliers (dual variables).
+The Lagrange multipliers act as dynamic weights on the
+safety penalties. After each policy update, the multipliers are
+adjusted according to the observed constraint violation:
+λ ←[λ + ηλ (JC(πθ) −d)]+ ,
+where ηλ is the multiplier learning rate and [·]+ denotes
+projection onto the nonnegative orthant. In this work, the
+safety thresholds are set to zero, d = 0, corresponding
+to zero tolerance for safety cost, and the multipliers are
+bounded to a maximum value of 100. Since the LoS and
+conflict costs are nonnegative, any observed safety violation
+increases the corresponding multiplier, while zero cost leaves
+it unchanged. Therefore, the safety penalty weights are non-
+decreasing during training.
+For each policy update, PPO discourages large policy
+changes through a clipped surrogate objective. This objec-
+tive uses the Lagrangian-penalized advantage estimate AL
+t =
+AR
+t −λ⊤AC
+t , where AR
+t and AC
+t denote reward and safety-
+cost advantage estimates, respectively. Policy and multiplier
+updates follow an approximate primal–dual procedure for
+max
+θ
+min
+λ≥0
+L(θ, λ).
+Further optimization details are given in [27], [28], with the
+hyperparameters summarized in Table II.
+B. Model Architecture
+The policy used in the updates is parameterized by the
+cross-attention network visualized in Fig. 2. It combines the
+ownship observation with those of nearby intruders to generate
+separation-assurance advisories. Separate embedding layers
+preserve the distinct roles of ownship and surrounding traffic
+while projecting both into a common token space for attention.
+TABLE II. HYPERPARAMETERS EMPLOYED IN THIS STUDY
+Hyperparameter
+Value
+PPO
+Total environment steps
+5 × 106
+Parallel environments
+8
+Rollout length (per environment)
+1024
+Update epochs
+4
+Minibatches per epoch
+32
+Discount γ
+0.99
+GAE λ
+0.95
+Clip ratio ϵ
+0.2
+Entropy coefficient
+0
+Value loss coefficient
+0.5
+Max. gradient norm
+0.5
+Optimizer
+Adam
+Learning rate (actor / critic)
+3 × 10−4 / 1 × 10−3
+Advantage normalization
+reward and cost
+Value normalization
+PopArt [29] (β = 0.95)
+Lagrangian
+Cost limit d
+0
+Cost discount / GAE λ
+0.99 / 0.95
+Multiplier optimizer
+SGD
+Multiplier learning rate
+0.035
+Initial / max. multiplier
+0.1 / 100
+Constraints
+LoS (L), conflict (C), both (L+C)
+Architecture
+Intruder encoder
+cross-attention pooling
+Attention layers / heads
+2 / 4
+Embedding dim. (actor / critic)
+64 / 84
+MLP hidden layers
+(256, 256)
+Policy distribution
+Beta; von Mises (heading)
+Critic
+centralized, separate cost encoder
+Environment
+Decision interval / simulation step
+5 s / 0.05 s
+Episode time limit
+3600 s
+Reward weights†
+1 / 1 / 1 / 1
+Terminal reward
+1
+Waypoint capture‡
+3 NM / 1000 ft / 10 kt
+†Track / altitude / speed / jitter. ‡Radius / altitude / speed.
+The transformer consists of p = 2 layers. In each layer,
+the embedded ownship token is updated via cross-attention
+with h = 4 attention heads over the intruder tokens. This
+allows the policy to selectively incorporate information from
+traffic relevant to the current encounter. After p cross-attention
+layers, the resulting ownship embedding jointly encodes the
+route-following objective and the surrounding traffic context.
+This representation is then passed to separate output heads that
+parameterize the three action components.
+
+
+6
+C. Policy Distribution Parameterization
+The three output heads define a factorized conditional
+distribution over the waypoint-relative action components,
+πθ(ut
+i | ot
+i) =
+∏︂
+a∈{alt,hdg,spd}
+πa
+θ(ut
+a,i | ot
+i).
+The choice of distribution for each action component
+is guided by the geometry and physical constraints of
+the corresponding control variable. The heading adjustment
+is an angular quantity and is therefore modeled using a
+von Mises distribution,
+ut
+hdg,i,wp ∼VonMises(µψ, κψ).
+Its circular support respects angular periodicity without a
+wrap-around discontinuity. The parameters µψ and κψ specify
+the preferred track adjustment and concentration, respectively.
+Altitude and speed adjustments, by contrast, are non-
+periodic but constrained by finite operational limits. To encode
+these bounds in the policy, both are modeled using scaled Beta
+distributions over the normalized action interval,
+ut
+alt,i,wp ∼Beta(−1,1)(αh, βh), ut
+spd,i,wp ∼Beta(−1,1)(αv, βv).
+Here, Beta(−1,1) is a standard Beta distribution affinely trans-
+formed from (0, 1) to (−1, 1), ensuring bounded samples.
+Its shape is controlled by α and β. Sampled action log-
+probabilities are used in the PPO-Lagrangian update.
+D. Training Scenario
+To expose this policy to varied encounters, each training
+episode samples up to three converging streams of aircraft
+around a circular airspace, varying stream sizes, locations,
+aircraft positions, and spawn times. Additional aircraft may
+spawn anywhere in the sector. Training spans 5 million
+timesteps across eight parallel environments, with up to 48
+aircraft per episode.
+Spawns are accepted only when initially conflict-free, en-
+suring that conflicts arise from aircraft motion. Each aircraft
+receives speed and altitude targets and a waypoint selected as
+either a merge point or a random sector location.
+Waypoint targets are constrained by the feasible speed and
+altitude envelope of each OpenAP aircraft type. A minimum
+altitude of 1,000 ft is imposed, and each flight is limited to
+3,600 s (1 hour).
+V. EXPERIMENTAL RESULTS
+This section evaluates the proposed framework in terms of
+safety and navigation performance across a range of multi-
+aircraft traffic scenarios. We consider three learned policy
+variants: PPO-Lag (C), trained using the Conflict-Only cost
+channel; PPO-Lag (L), trained using the LoS cost channel;
+and PPO-Lag (L+C), trained using both LoS and Conflict cost
+channels. We first examined their performance on the training
+distribution and subsequently evaluate their generalization to
+a deterministic set of conflict scenarios. The learned policies
+were compared against the Modified Voltage Potential (MVP)
+conflict-resolution method [5] using horizontal resolution (H)
+and combined horizontal and vertical resolution (H+V). No-
+action and random-action policies were additionally included
+as simple reference baselines.
+A. Evaluation Scenarios and Metrics
+The learned policies were evaluated using deterministic
+action selection across 84 evaluation cases spanning a range
+of traffic geometries. These included pairwise encounters,
+crossing and merging traffic, multi-aircraft convergence, and
+scenarios without intruder aircraft. In contrast to the random-
+ized traffic configurations encountered during training, the
+deterministic evaluation set allows the behavior of the policies
+to be examined under specific and repeatable settings.
+Performance was evaluated using both safety and navigation
+metrics. Safety was characterized by LoS and conflict rates,
+together with the minimum and median separation distances
+observed during LoS events. Smaller separation distances
+indicate deeper incursions into the protected zone. Navigation
+performance was measured by episode-level success rate and
+reward return, using the waypoint-tracking and smoothness
+terms defined in Section III.
+Qualitative comparisons of the resulting trajectories are
+provided in the accompanying videos.2 3
+B. Training Performance
+Figure 3 shows the evolution of the reward returns, cost
+returns, and corresponding dual variables during training. The
+mean cost returns decreased most rapidly early in training and
+declined more gradually thereafter, indicating a progressive
+reduction in constraint violations. The corresponding dual
+variables increased throughout training and, as described in
+Sec. IV, are non-decreasing by construction.
+The episodic reward remained relatively stable for PPO-Lag
+(L), whereas the models incorporating the conflict constraint
+exhibited lower rewards and greater variability. This effect
+was most pronounced for PPO-Lag (C), while PPO-Lag (L+C)
+generally retained higher episodic reward toward the end of
+training. Overall, all three models reduced constraint violations
+while maintaining task completion.
+C. Evaluation Performance
+Table III compares the trained PPO-Lag policies with the
+MVP baselines in both the training and deterministic evalua-
+tion environments. On the training distribution, all PPO-Lag
+variants maintained near-complete task success while achiev-
+ing low constraint violation rates. PPO-Lag (C) and PPO-
+Lag (L+C), in particular, achieved conflict rates comparable
+to MVP while preserving higher success rates. MVP (H+V)
+provided stronger LoS separation, however, as indicated by
+the LoS and separation-distance metrics.
+Route deviations were generally larger in the training en-
+vironment, partly because the initial speeds, headings, and
+altitudes were randomized across the full operating envelope.
+Under these conditions, turn-radius constraints can force an
+2Training results: https://youtu.be/B9Awi2db4wk.
+3Evaluation results: https://youtu.be/4inO7M5aF9E.
+
+
+7
+1
+2
+3
+4
+5
+0
+4
+8
+12
+multiplier
+LoS dual
+λLoS
+1
+2
+3
+4
+5
+0
+10
+20
+multiplier
+Conflict dual
+λconflict
+Constraint cost
+return JC ↓
+1
+2
+3
+4
+5
+0.4
+0.6
+0.8
+return per agent
+Mean episodic
+return JR ↑
+0
+1
+2
+3
+4
+5
+0
+1
+2
+3
+10
+12
+14
+cost return
+Environment Steps (in Millions)
+LoS only
+Conflict only
+LoS + Conflict
+LoS cost
+Conflict cost
+Figure 3. Training curves for the PPO-Lag models. Thick lines indicate the mean across stochastic samples, while the shaded regions span the minimum
+and maximum values. Arrows above the cost bars show the change from the previous milestone (↓decrease, ↑increase, →unchanged).
+TABLE III. BENCHMARK OF THE LEARNED AND BASELINE POLICIES IN THE TRAINING AND EVALUATION ENVIRONMENTS.
+Algorithm
+LoS
+rate ↓
+Conflict
+time ↓
+Success
+rate ↑
+Return
+per
+aircraft ↑
+Min. sep.
+(NM) ↑
+Median sep.
+(NM) ↑
+Extra dist.
+(NM) ↓
+Extra time
+(s) →0
+Alt. dev.
+(ft) ↓
+Training environment (100 episodes)
+PPO-Lag (L)
+0.210
+0.176
+0.998
+0.880
+0.078
+3.850
+2.9
+−83
+321
+PPO-Lag (C)
+0.110
+0.035
+0.998
+0.794
+3.018
+4.355
+5.4
+16
+319
+PPO-Lag (L+C)
+0.180
+0.039
+0.998
+0.826
+0.453
+4.215
+5.2
+−22
+302
+MVP (H)
+0.170
+0.042
+0.989
+0.868
+2.155
+4.895
+2.6
+34
+0
+MVP (H+V)
+0.100
+0.035
+0.985
+0.852
+3.239
+4.998
+2.7
+39
+0
+Do nothing
+0.790
+0.249
+0.995
+0.923
+0.010
+1.172
+2.1
+21
+0
+Random
+0.700
+0.197
+0.018
+−3.079
+0.058
+1.684
+24.8
+329
+445
+Evaluation environments (84 episodes)
+PPO-Lag (L)
+0.476
+0.338
+0.985
+0.862
+0.076
+1.069
+0.5
+4
+230
+PPO-Lag (C)
+0.179
+0.060
+0.966
+0.647
+1.162
+3.826
+5.3
+36
+206
+PPO-Lag (L+C)
+0.238
+0.050
+0.965
+0.655
+0.136
+3.699
+4.8
+35
+270
+MVP (H)
+0.238
+0.084
+0.882
+0.210
+4.998
+4.999
+0.6
+138
+0
+MVP (H+V)
+0.321
+0.063
+0.889
+0.243
+3.424
+4.998
+0.8
+138
+0
+Do nothing
+0.798
+0.589
+1.000
+0.998
+0.001
+0.120
+0.0
+0
+0
+Random
+0.750
+0.105
+0.075
+−5.190
+0.025
+1.099
+1.6
+22
+376
+Learned-policy actions are selected using the mean of each policy distribution. Colors rank the learned policies and MVP variants within each column ( best ,
+intermediate , worst ); bold and underline additionally mark the best and second-best. Tied values share a rank, while trivial baselines are excluded.
+Note: PPO-Lag (L), PPO-Lag (C), and PPO-Lag (L+C) denote the LoS, conflict, and combined constraint channels, respectively. MVP (H) denotes horizontal
+resolution, and MVP (H+V) denotes combined horizontal and vertical resolution. Separations are taken over infringing episodes only. Extra distance, extra
+time, and altitude deviation are medians over aircraft that reached their goals, with the latter two restricted to goals carrying a speed or altitude constraint.
+aircraft to deviate from the direct path to a nearby waypoint,
+for example by initially turning away before approaching
+it. This effect is evident in the do-nothing baseline, which
+incurred an additional 2.1 NM of travel and 21 s of flight
+time during training, compared with no additional distance or
+time during evaluation.
+In deterministic evaluation, PPO-Lag (L), (C), and (L+C)
+achieved success rates of 98.5%, 96.6%, and 96.5%, with
+episodic LoS rates of 47.6%, 17.9%, and 23.8%, respectively.
+MVP (H) and (H+V) achieved 88.2% and 88.9% success, with
+LoS rates of 23.8% and 32.1%, respectively. Both conflict-
+constrained policies retained strong conflict-avoidance perfor-
+mance and higher reward returns than MVP, with PPO-Lag (C)
+achieving the lowest LoS rate and PPO-Lag (L+C) the lowest
+conflict rate. However, MVP maintained greater separation
+during LoS events, with separation distances remaining closer
+to the protected-zone boundary. The learned policies some-
+times produced substantially deeper incursions. These results
+indicate that improved conflict-avoidance performance alone
+does not fully capture the severity of separation violations.
+The efficiency metrics further show that the two approaches
+resolve conflicts differently. The learned conflict-constrained
+policies remained closer to schedule than MVP, with 35–36 s
+of extra time compared with 138 s, but flew longer routes,
+with 4.8–5.3 NM of extra distance compared with 0.6–0.8 NM.
+Their final altitudes also differed from the prescribed targets
+by 206–270 ft. MVP, in contrast, restored the target altitude
+exactly because the autopilot resumes the planned altitude
+once a conflict is resolved. In evaluation, PPO-Lag (L) showed
+the smallest deviations from the nominal route and schedule,
+
+
+8
+TABLE IV. LOS BREACH RATES FOR ALL EVALUATION SCENARIOS.
+L
+C
+L+C
+H
+H+V
+L
+C
+L+C
+H
+H+V
+Head-on (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Ring (7)
+0.86 (1.464)
+0.00
+0.00
+0.14 (4.999)
+0.29 (4.999)
+Crossing (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Superconflict (7)
+1.00 (2.329)
+0.43 (4.497)
+0.57 (3.518)
+0.86 (4.999)
+1.00 (4.998)
+Overtaking (1)
+0.00
+0.00
+0.00
+0.00
+1.00 (4.999)
+Goal convergence (7)
+1.00 (0.461)
+0.14 (3.826)
+0.86 (4.298)
+0.71 (4.998)
+1.00 (4.998)
+Speed conflict (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Merging (6)
+1.00 (0.532)
+0.67 (4.059)
+0.83 (3.700)
+0.67 (4.999)
+0.67 (4.998)
+Shallow crossing (3)
+0.00
+0.00
+0.00
+0.00
+0.00
+Diverging (6)
+1.00 (0.473)
+1.00 (4.046)
+0.50 (3.012)
+0.33 (4.999)
+0.17 (3.424)
+Climb through (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Asymmetric (6)
+0.67 (3.068)
+0.00
+0.00
+0.00
+0.00
+Descend through (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Multi-point (3)
+0.33 (2.731)
+0.00
+0.00
+0.00
+0.00
+Squeeze (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Mixed multi (3)
+0.33 (4.780)
+0.00
+0.00
+0.00
+0.33 (4.999)
+Parallel same (6)
+0.00
+0.00
+0.00
+0.00
+0.00
+Solo (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Parallel opposite (6)
+0.00
+0.00
+0.00
+0.00
+0.00
+Solo two-leg (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Streams (7)
+0.14 (4.817)
+0.00
+0.00
+0.29 (4.999)
+0.57 (4.998)
+Solo climb (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Staggered (6)
+0.17 (2.940)
+0.17 (2.928)
+0.33 (3.411)
+0.00
+0.00
+Blocked vertical (1)
+0.00
+0.00
+0.00
+0.00
+0.00
+Scenario
+PPO-Lag
+MVP
+Scenario
+PPO-Lag
+MVP
+Pairwise encounters
+Convergent and concurrent coordination
+Structured flows
+Conflict-free controls
+The number following each scenario name indicates the number of episodes. Parentheses within cells report the minimum separation (NM) among breaching
+episodes. Cell shading denotes LoS breach rate: < 0.35 , 0.35–0.69 , and ≥0.70 .
+Note: PPO-Lag (L), (C), and (L+C) denote the LoS, conflict, and combined constraint channels, respectively. MVP (H) denotes horizontal resolution and
+MVP (H+V) horizontal and vertical resolution.
+with 0.5 NM of extra distance and 4 s of extra time, consistent
+with its higher return but also its higher LoS rate.
+D. Scenario-Level Performance
+To identify which encounters drive these aggregate dif-
+ferences, Table IV separates LoS breach rates by geometry.
+The accompanying minimum separation values distinguish
+frequent marginal breaches from deeper incursions.
+The scenario-level results show that performance depends
+strongly on the geometry of the encounter. Simple crossing
+and parallel-opposite encounters are resolved without LoS
+violations by all three learned policies. More complex through-
+traffic configurations, such as ring and streams, are also suc-
+cessfully resolved by a couple of the constraint formulations,
+with both PPO-Lag (C) and PPO-Lag (L+C) producing no LoS
+violations in these cases. In contrast, scenarios requiring coor-
+dinated responses from several aircraft remain challenging for
+all three learned policies, particularly merging, superconflict,
+and diverging encounters. However, PPO-Lag (C) avoids LoS
+in most goal-convergence cases.
+VI. DISCUSSION
+The results in Table III demonstrate effective decentral-
+ized coordination across several encounter types. Conflict-
+constrained PPO-Lag policies achieved lower conflict rates
+than MVP while maintaining higher success rates. PPO-Lag
+(C) also achieved a lower episodic LoS rate than either MVP
+variant (H or H+V), and PPO-Lag (L+C) matched MVP (H),
+although these differences corresponded to only a few episodes
+out of 84.
+These aggregate rates, however, do not capture violation
+severity. Both learned policies produced deeper protected-zone
+incursions, whereas almost all MVP violations were marginal,
+with separation distances of 4.998–4.999 NM. This gap is
+consistent with a formulation that penalizes expected safety
+cost during optimization without filtering unsafe advisories
+at execution time. Because approximate optimization of these
+soft constraints does not provide hard separation guarantees in
+unseen encounters, execution-time safety mechanisms could
+complement the learned policies before deployment.
+The two approaches also differed in how they resolved
+conflicts. The learned policies largely preserved arrival times at
+the cost of longer routes and residual altitude offsets, whereas
+MVP preserved the route and altitude but incurred larger
+delays, consistent with its reliance on velocity adjustments.
+Because reward return favors minimal intervention, it does not
+by itself indicate better flight-plan adherence.
+Among the learned policies, separation performance also
+depended on the choice of cost signal. Conflict-constrained
+policies generally outperformed the LoS-only policy, plau-
+sibly because predicted conflicts provide denser and more
+anticipatory feedback before separation is lost. LoS events,
+in contrast, become less frequent as safety improves, leaving
+fewer informative samples for learning the cost value function.
+One might therefore expect that combining both signals
+would further improve safety, but the results show that this
+was not consistently the case. Relative to the LoS-only
+policy, the combined formulation reduced both conflict and
+LoS rates. Relative to the conflict-only policy, however, it
+achieved a slightly lower conflict rate and higher return,
+but resulted in more frequent LoS events and more severe
+worst-case violations. Adding the LoS constraint therefore did
+not provide a consistent improvement over the conflict-only
+formulation. Further hyperparameter tuning could potentially
+improve this trade-off, although this remains to be investi-
+gated. More broadly, these findings warrant exploring different
+PPO-Lag hyperparameter settings and conflict-prediction look-
+ahead times to identify configurations that further improve the
+balance between safety and return.
+Finally, performance depended on encounter geometry, with
+recurring LoS breaches in merging and diverging encounters
+across all three learned policies. This suggests that the sepa-
+ration strategies learned through randomized training did not
+generalize equally across encounter types. Deterministic evalu-
+ation therefore complements randomized testing by identifying
+encounter geometries in which separation remained unreliable
+
+
+9
+despite favorable aggregate performance.
+VII. CONCLUSION
+This work formulated aircraft separation assurance in free
+flight as a CMDP and trained a cross-attention policy to gen-
+erate decentralized separation advisories in continuous three-
+dimensional airspace. The policy was trained on randomized
+traffic with the objective of reaching the next waypoint while
+adhering to prescribed speed and altitude targets. It was then
+evaluated in deterministic encounters against horizontal-only
+and combined horizontal-vertical MVP baselines.
+The evaluations demonstrated the potential of constrained
+MARL to support separation assurance while maintaining
+high task-completion rates and arrival times close to schedule.
+Although the conflict-constrained policies compared favorably
+with MVP across several metrics, they flew longer routes
+and arrived with residual altitude offsets, and residual LoS
+events sometimes involved deeper protected-zone incursions.
+These violations highlight the distinction between constraining
+expected safety cost and enforcing minimum separation at
+every time step. Reliable separation during coordinated multi-
+aircraft encounters therefore remains a challenge, motivating
+the enforcement of hard separation constraints before safety-
+critical deployment.
+To strengthen separation robustness, future work could ex-
+pand training exposure to rare safety-critical events and to the
+encounter geometries that remained challenging, such as merg-
+ing and diverging traffic, while improving coordination among
+aircraft. Balancing multiple safety constraints, for example
+through per-constraint multiplier tuning, could also allow the
+LoS and conflict costs to be combined more effectively.
+Alongside these training improvements, execution-time safety
+mechanisms such as runtime safety filters could complement
+the CMDP’s expected-cost constraints by modifying unsafe
+advisories before they are executed, enforcing hard separation
+constraints under specified operating assumptions.
+ACKNOWLEDGMENT
+Arsyi Aziz and Peng Wei gratefully acknowledge support
+from the National Science Foundation (NSF) under Grant
+No. 2312092.
+REFERENCES
+[1] T. G. Reynolds, “Air traffic management performance assessment using
+flight inefficiency metrics,” Transp. Policy, vol. 34, pp. 63–74, 2014.
+[2] Y. Liu, M. Hansen, M. O. Ball, and D. J. Lovell, “Causal analysis of
+flight en route inefficiency,” Transp. Res. Part B: Methodol., vol. 151,
+pp. 91–115, 2021.
+[3] Federal Aviation Administration, Facility Operation and Administration,
+U.S. Department of Transportation, Federal Aviation Administration,
+Washington, D.C., USA, 2026, chapter 18, Section 6: Trajectory-Based
+Operations (TBO); effective 9 July 2026.
+[4] European Commission, “Commission implementing regulation (EU)
+2021/116 on the establishment of the Common Project One,” Off. J.
+Eur. Union, L 36, pp. 10–38, 2021.
+[5] J. M. Hoekstra, R. N. H. W. van Gent, and R. C. J. Ruigrok, “Designing
+for safety: The Free Flight air traffic management concept,” Rel. Eng.
+Syst. Saf., vol. 75, no. 2, pp. 215–232, 2002.
+[6] D. J. Groot, G. Leto, A. Vlaskin, A. A. G. Mo¨ec, and J. Ellerbroek,
+“BlueSky-Gym: Reinforcement learning environments for air traffic
+applications,” in Proc. 14th SESAR Innov. Days, Rome, Italy, 2024.
+[7] P. Razzaghi, A. Tabrizian, W. Guo, S. Chen, A. Taye, E. Thompson,
+A. Bregeon, A. Baheri, and P. Wei, “A survey on reinforcement learning
+in aviation applications,” Eng. Appl. Artif. Intell., vol. 136, p. 108911,
+2024.
+[8] J. Achiam, D. Held, A. Tamar, and P. Abbeel, “Constrained policy
+optimization,” in Proc. 34th Int. Conf. Mach. Learn., ser. Proc. Mach.
+Learn. Res., vol. 70, 2017, pp. 22–31.
+[9] A. Aziz and P. Wei, “Transformer-based multi-agent reinforcement
+learning for separation assurance in structured and unstructured
+airspaces,” in Proc. 15th SESAR Innov. Days, Bled, Slovenia, 2025.
+[10] P. Fiorini and Z. Shiller, “Motion planning in dynamic environments
+using velocity obstacles,” Int. J. Robot. Res., vol. 17, no. 7, pp. 760–
+772, 1998.
+[11] J. van den Berg, S. J. Guy, M. C. Lin, and D. Manocha, “Reciprocal n-
+body collision avoidance,” in Robotics Research: 14th Int. Symp. ISRR,
+ser. Springer Tracts Adv. Robot., vol. 70.
+Springer, 2011, pp. 3–19.
+[12] J. M. Hoekstra and J. Ellerbroek, “Aerial robotics: State-based conflict
+detection and resolution (Detect and Avoid) in high traffic densities and
+complexities,” Curr. Robot. Rep., vol. 2, no. 3, pp. 297–307, 2021.
+[13] L. Pallottino, E. M. Feron, and A. Bicchi, “Conflict resolution problems
+for air traffic management systems solved with mixed integer program-
+ming,” IEEE Trans. Intell. Transp. Syst., vol. 3, no. 1, pp. 3–11, 2002.
+[14] A. U. Raghunathan, V. Gopal, D. Subramanian, L. T. Biegler, and
+T. Samad, “Dynamic optimization strategies for three-dimensional con-
+flict resolution of multiple aircraft,” J. Guid. Control Dyn., vol. 27, no. 4,
+pp. 586–594, 2004.
+[15] M. Pelegr´ın and C. D’Ambrosio, “Aircraft deconfliction via mathemati-
+cal programming: Review and insights,” Transp. Sci., vol. 56, no. 1, pp.
+118–140, 2022.
+[16] R. Lowe, Y. Wu, A. Tamar, J. Harb, P. Abbeel, and I. Mordatch, “Multi-
+agent actor-critic for mixed cooperative-competitive environments,” in
+Adv. Neural Inf. Process. Syst., vol. 30, 2017.
+[17] C. Yu, A. Velu, E. Vinitsky, J. Gao, Y. Wang, A. Bayen, and Y. Wu,
+“The surprising effectiveness of PPO in cooperative multi-agent games,”
+in Adv. Neural Inf. Process. Syst., vol. 35, 2022, pp. 24 611–24 624.
+[18] D. J. Groot, J. Ellerbroek, and J. M. Hoekstra, “Using relative state
+transformer models for multi-agent reinforcement learning in air traffic
+control,” in Proc. 13th SESAR Innov. Days, Seville, Spain, 2023.
+[19] R. Dalmau and E. Allard, “Air traffic control using message passing
+neural networks and multi-agent reinforcement learning,” Proc. 10th
+SESAR Innov. Days, pp. 7–10, 2020.
+[20] B. Pang, M. Zhang, X. Hu, T. Pham, S. Alam, and G. Lulli,
+“Constrained multi-agent reinforcement learning with maf-net for safe
+trajectory planning,” in Proc. 25th Int. Conf. Auton. Agents Multiagent
+Syst., ser. AAMAS ’26.
+Richland, SC: International Foundation for
+Autonomous Agents and Multiagent Systems, 2026, p. 1928–1937.
+[Online]. Available: https://doi.org/10.65109/MQDV9851
+[21] Y. Liu, A. Halev, and X. Liu, “Policy learning with constraints in model-
+free reinforcement learning: A survey,” in Proc. 30th Int. Joint Conf.
+Artif. Intell., 2021, pp. 4508–4515.
+[22] A. D. Ames, X. Xu, J. W. Grizzle, and P. Tabuada, “Control barrier
+function based quadratic programs for safety critical systems,” IEEE
+Trans. Autom. Control, vol. 62, no. 8, pp. 3861–3876, 2017.
+[23] A. Zongo and P. Wei, “Runtime safety filtering for learned small UAS
+separation policies under GNSS degradation,” in Proc. AIAA/IEEE 45th
+Digit. Avionics Syst. Conf., Orlando, FL, USA, Sep. 2026.
+[24] B. Pang, M. Zhang, X. Hu, S. Alam, and G. Lulli, “Maf-dac: Constrained
+multi-agent reinforcement learning with multi-head action filtering for
+safe aircraft trajectory planning,” IEEE Trans. Intell. Transp. Syst., 2026.
+[25] J. M. Hoekstra and J. Ellerbroek, “BlueSky ATC simulator project: An
+open data and open source approach,” in Proc. 7th Int. Conf. Res. Air
+Transp., Philadelphia, PA, USA, 2016.
+[26] J. Sun, J. M. Hoekstra, and J. Ellerbroek, “OpenAP: An open-source air-
+craft performance model for air transportation studies and simulations,”
+Aerospace, vol. 7, no. 8, p. 104, 2020.
+[27] J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, “Prox-
+imal policy optimization algorithms,” arXiv preprint arXiv:1707.06347,
+2017.
+[28] A. Ray, J. Achiam, and D. Amodei, “Benchmarking safe exploration in
+deep reinforcement learning,” 2019.
+[29] M. Hessel, H. Soyer, L. Espeholt, W. Czarnecki, S. Schmitt, and
+H. Van Hasselt, “Multi-task deep reinforcement learning with PopArt,”
+in Proc. AAAI Conf. Artif. Intell., vol. 33, no. 01, 2019, pp. 3796–3803.

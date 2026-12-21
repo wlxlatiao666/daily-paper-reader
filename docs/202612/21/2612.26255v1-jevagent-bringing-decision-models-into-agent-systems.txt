@@ -1,0 +1,3737 @@
+JevAgent: Bringing Decision Models into Agent Systems
+Tao Zhang1,2
+Ziqi Zhang1
+Zongyang Ma1
+Kang Rong3
+Yuxin Yang1,2
+Nian Liu2
+Bing Li1
+Chunfeng Yuan1
+Dongnuan Cai4
+Yifan Sun3
+Fengyun Rao3
+Jing Lyu3
+Weiming Hu1
+1Institute of Automation, Chinese Academy of Sciences
+2University of the Chinese Academy of Sciences
+3Tencent
+4Renmin University of China
+GitHub
+Hugging Face
+Abstract
+Existing agent systems typically make decisions in a Sys-
+tem 2-like manner, relying on Large Language Models to
+generate a chain of thought before predicting the next ac-
+tion, and the latency of sequential token generation restricts
+their applicability to tasks that demand rapid responses.
+To investigate whether agents can respond quickly while
+performing long-horizon tasks effectively, we propose Je-
+vAgent, which for the first time introduces Jev to select the
+next action in an interactive environment through a single
+forward pass, emulating System 1 decision-making. We first
+build Jev by replacing the vocabulary prediction head of
+a pretrained Vision–Language Model with a linear deci-
+sion head.
+Then the Jev model is fine-tuned on general
+vision-language understanding tasks to develop preliminary
+decision-making capabilities, and further trained on single
+step decisions from expert trajectories to adapt interactive
+tasks. Finally, reinforcement learning is applied using task-
+level rewards to improve long-horizon sequential action se-
+lection, with importance sampling over decision steps to re-
+duce the computational cost of policy updates. Extensive
+experiments show that JevAgent ranks first in four of the six
+BALROG games, and also outperforms leading mobile GUI
+agents in step accuracy on AndroidControl and task success
+rate on AndroidWorld. These results highlight the potential
+of Jev-based agent systems for interactive tasks.
+1. Introduction
+Agent systems have advanced rapidly recently and been
+widely applied to tasks requiring sustained interaction with
+environments, including interactive games [101], GUI oper-
+ation [77, 114], and web navigation [121]. The key step to
+these tasks is deciding the next action based on the current
+observations and historic context. Current systems typically
+Agent systems
+System 2-like reasoning
+Generative agent decodes token by token
+System 1-like selection
+JevAgent scores choices in one forward pass
+JEV
+Update history
+<think>
+</think>
+<answer>
+</answer>
+Execute action
+Multimodal input
+Goal
+Collect your first stone.
+Interaction history
+Saw stone one tile to the west.
+Moved east four times.
+Crafted a wooden pickaxe.
+Current observation
+Wood pickaxe ×1
+Stone ×0
+Candidate actions (excerpt)
+Move West Move East
+Do
+I walked east from the stone.
+I have the pickaxe now.
+To reach the stone, I need to head west.
+Move West
+Move West Move East
+Do
+Interactive environment
+The harness sends a new decision request to the model at each step.
+Model request t
+Move West
+4 tiles from stone
+Model request t + 1
+Move West
+3 tiles from stone
+Model request t + n-1
+Move West
+Facing the stone
+Model request t + n
+Do (mine)
+Stone inventory  0 → 1
+Figure 1. Two decision paradigms in agent systems. A Sys-
+tem 2-like agent generates reasoning autoregressively before each
+action, whereas JevAgent directly selects among candidate actions
+in a single forward pass (System 1-like). The harness executes
+the selected action and incorporates environment feedback into the
+next decision request.
+use Large Language Models to make this decision through
+a System 2-like deliberative process [21] in Figure 1, i.e.,
+generating detailed Chains of Thoughts (CoTs) before is-
+suing commands [108, 122]. Although this approach can
+provide reliable decision interpretation, the autoregressive
+decoding of long CoTs incurs substantial latency, limiting
+its applicability in scenes that require rapid responses [4].
+This challenge raises the question of whether agents can be
+1
+arXiv:2612.26255v1  [cs.CV]  16 Dec 2026
+
+
+built in a System 1-like, intuitive paradigm in Figure 1 that
+enables quick decisions without explicit intermediate rea-
+soning.
+The recently introduced Jev model [6, 25] directly se-
+lects an answer from the given options in a single forward
+pass, and it can be readily integrated into agent systems as a
+standalone decision plug-in, making it possible to construct
+System 1 agents.
+Despite this potential, Jev’s decision-
+making capabilities must be further strengthened to support
+long-horizon interaction tasks, both in selecting the appro-
+priate action at each step and making successive choices
+that serve the final goal. Specifically, accurate single-step
+decisions rely on the ability to interpret textual and visual
+evidence in the current observation, while successful task
+execution also requires accounting for how each action af-
+fects subsequent interactions and the final outcome.
+To this end, we introduce JevAgent, the first agent sys-
+tem that takes Jev as the core decision model. We begin
+by replacing a pretrained Vision Language Model’s vocab-
+ulary prediction head with a linear decision head that scores
+candidate actions, then train the resulting Jev model in two
+progressive stages. The first stage uses two rounds of su-
+pervised fine-tuning for single-step agent adaptation. The
+initial round uses general-purpose text and visual reasoning
+tasks reformulated as candidate-selection problems to de-
+velop Jev-Base, a foundation model with strong multimodal
+understanding. The second round adapts Jev-Base to spe-
+cific interactive tasks through single-step examples drawn
+from expert trajectories, teaching it to choose the next ac-
+tion given the current observation and interaction history.
+Subsequently, training proceeds to reinforcement learning
+for task-level decision-making, with episode-level rewards
+from the fine-tuned model’s interactions with the environ-
+ment serving as the training signal. Gradients are computed
+only on sampled important steps, avoiding the cost of full-
+trajectory backpropagation and making long-horizon policy
+optimization feasible with limited computational resources.
+The obtained model is integrated with a harness to form the
+complete JevAgent system.
+We build JevAgent by modifying the architecture of
+Qwen3.8-27B and perform the designed training process.
+To evaluate our approach comprehensively, we assess Je-
+vAgent’s single-step decision accuracy and long-horizon
+task performance on multiple game and mobile GUI oper-
+ation benchmarks, as well as Jev-Base’s general decision-
+making ability on Decision Index v0.3.
+On the gam-
+ing benchmark BALROG, JevAgent achieves the highest
+score in four of the six games, outperforming the lead-
+ing task-adapted agents AutoMem and TAME by 35.00 on
+MiniHack and 23.64 on Crafter, while remaining compet-
+itive with agents built on more capable models such as
+GPT-6-Astra-Max. On mobile GUI benchmarks, JevAgent
+achieves gains of 0.25 in step accuracy over MobileRL-SFT
+on AndroidControl and 2.56 in task success rate over Mobil-
+eRL on AndroidWorld. As a foundation model obtained at
+an intermediate stage of training, Jev-Base achieves higher
+overall text and vision scores on Decision Index v0.3 than
+Qwen3.8-27B-SFT under the same data conditions, and
+also surpasses the reference model PPLX-v1.1. These re-
+sults demonstrate the effectiveness of our approach and sug-
+gest that intuitive decision-making can be competitive on
+long-horizon agent tasks. Our contributions are threefold.
+• We introduce JevAgent, a complete agent system built
+around a decision model for action selection and a har-
+ness for sustained environment interaction.
+• We design a complete training pipeline spanning general
+decision learning, supervised adaptation using expert tra-
+jectories, and episode-level RL, with importance-sampled
+updates that reduce policy update costs without introduc-
+ing additional gradient bias.
+• Extensive experiments show that JevAgent achieves state-
+of-the-art performance on multiple game and mobile GUI
+tasks, demonstrating the applicability of agents built on
+decision models across diverse interactive settings.
+2. Related Work
+LLM-based Agents.
+Early LLM-based agents, such as
+ReAct [122], Reflexion [90], and Voyager [101], estab-
+lish interactive workflows through tool use, feedback, and
+memory. Subsequent research advances agent capabilities
+through system design and policy training. For system de-
+sign, AutoGen [109] and MetaGPT [30] organize multi-
+agent collaboration through communication and structured
+workflows, while SWE-agent [118] develops specialized
+agent-computer interfaces. More recently, ADAS [34] and
+AFlow [130] explore automated agent and workflow op-
+timization. For policy training, FireAct [16] and Agent-
+Tuning [128] improve agent capabilities through trajectory-
+based fine-tuning, while AgentOhana [129] and Agent-
+Gym [112] support learning across diverse interactive tasks.
+In multimodal environments, ShowUI [52], UI-TARS [75],
+and Aguvis [116] further develop vision–language agents
+for GUI interaction. Building on these advances in agent
+systems and policy learning, JevAgent focuses on training a
+direct decision policy for candidate action selection within
+an agent framework.
+Decision Models and Action Selection.
+Jev [6] intro-
+duces a decision modeling paradigm that directly predicts
+probability distributions over predefined options without
+autoregressive generation. Building on this formulation, re-
+cent research explores different approaches to obtaining de-
+cision capabilities from pretrained models. LLM2Jev [51]
+and InnerJev [25] investigate extracting candidate probabil-
+ities from language models and improving decision perfor-
+2
+
+
+Decision model construction
+Stage 1 Agent adaptation
+Stage 2 Reinforcement learning over decisions
+BabyAI example
+Pick up the red key, then go to the blue box.
+Vocabulary head
+Linear decision head
+the  ···
+A
+A Forward
+B
+B
+Pick up
+C
+C
+Left
+···
+Qwen language backbone
+Full attention
+Bidirectional
+Vision encoder
+Text + candidates
+Yes/No  ·  Multiple choice  ·  Discrete score
+Outcome
+Advantage
+Pick up
+Fwd
+Fwd
+Left
+Success
+A > 0
+Pick up
+Left
+Fwd
+Fwd × n
+Time limit A < 0
+× n = blocked until timeout
+Round 2  ·  Expert trajectories
+BabyAI decision request
+Red key ahead
+B
+Pick up
+expert choice
+Rollouts from one initial state
+Decision sequence
+Decisions retained for the update
+Candidate
+Expert target
+A  Forward
+0
+B  Pick up
+1
+C  Left
+0
+Round 1  ·  General decision data
+Which shape has three sides?
+Keep with probability p
+Weight retained loss by 1/p
+Initialize from option-token rows
+JevAgent
+Agent harness
+Build decision request
+Task, observation, and history
+A  Forward
+B  Pick up
+C  Left
+JEV
+Scores candidates
+and selects an option
+Option B
+Execute action
+B maps to Pick up
+Update history
+Trained policy
+Interactive environments
+Games
+Mobile GUI tasks
+Crafter
+BabyAI
+NetHack
+Calendar
+Files
+Browser
+…
+…
+Move
+Pick up
+Turn
+Tap
+Type
+Scroll
+@
+Actions can span decisions
+Open text via auxiliary VLM
+General decision SFT
+Jev-Base
+Expert action SFT
+JevAgent-SFT
+RL
+JevAgent-RL
+Action
+Pick up
+Holding key
+Observation
+A   Circle
+B   Triangle
+C   Square
+Figure 2. Overview of JevAgent. A pretrained vision–language model is converted into a candidate-selection policy and trained through
+general decision SFT, expert action SFT, and episode-level RL with importance-sampled updates (top). The harness constructs decision
+requests, maps model selections to executable actions, and updates the interaction history in game and mobile GUI environments (bottom).
+mance through fine-tuning, while PPLX Decider [71] and
+Intern-Decision [137] explore specialized decision readouts
+and structured prediction mechanisms. These studies pri-
+marily focus on decision modeling and learning under given
+inputs.
+Meanwhile, candidate-based action selection has
+been extended to interactive agents, with Jev-Mobile [131]
+integrating Jev for GUI action execution and V-Droid [19]
+training a verifier to evaluate candidate actions. JevAgent
+focuses on learning a general decision policy for sustained
+agent interactions, incorporating task-specific adaptation
+and optimization from episode-level feedback.
+Reinforcement Learning for Agents.
+Training LLM
+agents over long interaction horizons presents challenges
+in learning from delayed feedback, maintaining optimiza-
+tion stability, and controlling computational costs [106,
+107, 113, 136]. Representative approaches include hierar-
+chical multi-turn reinforcement learning in ArCHer [136],
+environment-based policy training in DigiRL [9] and
+WebRL [74], and long-horizon agent optimization in
+AgentGym-RL [113]. To improve training effectiveness,
+WebRL and MobileRL [117] employ curriculum learn-
+ing and adaptive sampling, while RAGEN and RAGEN-
+2 investigate training instability and improve optimization
+through trajectory filtering [106, 107]. DAPO [126] simi-
+larly filters rollout groups with uniform rewards to maintain
+effective learning signals. To reduce policy update costs,
+Beyond the 80/20 Rule [102] focuses updates on high-
+entropy tokens, while NAT [85] studies unbiased token sub-
+sampling, building on principles related to importance sam-
+pling in stochastic optimization [41, 132]. JevAgent instead
+studies efficient policy optimization directly over candidate
+decisions in long-horizon agent interactions.
+3. Method
+As shown in Figure 2, JevAgent consists of a decision
+model built from a pretrained vision–language model and a
+harness for environment interaction. The harness constructs
+decision requests, maps model selections to executable ac-
+tions, and incorporates new observations into subsequent re-
+quests. Training comprises two rounds of supervised fine-
+tuning followed by reinforcement learning. The first de-
+velops general decision-making ability on text and vision
+tasks, yielding Jev-Base. The second adapts Jev-Base to
+action selection using interaction demonstrations, yielding
+JevAgent-SFT. Reinforcement learning optimizes this pol-
+icy using episode-level rewards from its own interactions.
+To reduce update cost, we subsample environment actions
+and correct for unequal inclusion probabilities.
+3.1. Decision Modeling
+Each decision request consists of the available context s, a
+question q, and an ordered candidate list A = (a1, . . . , aK).
+We format these components into a single model input x.
+We construct the decision model from a pretrained vision–
+language model by replacing its vocabulary prediction head
+3
+
+
+with a bias-free linear decision head [71]. Each row of the
+decision head corresponds to a position in the candidate list.
+We initialize each row from the vocabulary-head row asso-
+ciated with the label token that identifies the corresponding
+candidate position in the formatted input. In the backbone,
+we remove causal masking from the full-attention layers
+while retaining padding masks, and leave the computation
+of the linear-attention layers unchanged. Let h denote the
+hidden state at the last non-padding position, and let w⊤
+k
+denote the k-th row of the decision head. The score for can-
+didate ak is zk = w⊤
+k h. For a request with K candidates,
+only the first K outputs are used as candidate scores. A
+softmax over these scores defines the decision policy
+πθ(ak | x) =
+exp(zk)
+∑︁K
+j=1 exp(zj)
+,
+(1)
+where θ denotes the parameters of the backbone and the
+decision head. For a labeled decision request x, let y =
+(y1, . . . , yK) denote the target distribution over its candi-
+dates, as determined by the annotation. When there is a
+single correct choice, y assigns probability one to that can-
+didate and zero to the others. We train the model by min-
+imizing the cross-entropy between this target distribution
+and the predicted candidate distribution,
+LSFT(θ; x, y) = −
+K
+∑︂
+k=1
+yk log πθ(ak | x).
+(2)
+3.2. Agent Interaction and Adaptation
+Agent interaction.
+When the agent needs to choose its
+next action, the harness combines the task instruction, cur-
+rent observation, and interaction history to form the state in
+the decision request. It then formulates a question about the
+next action and provides a corresponding list of candidates
+based on the environment’s action interface. Given this re-
+quest, the decision model scores all candidates in a single
+forward pass and selects an option according to the policy in
+Eq. (1). The selected option may specify a complete action
+or one of its components. For example, once a command
+has been selected, the harness can use that command to con-
+struct a follow-up request asking which object it should act
+on. Once the action is fully specified, the harness executes
+it and records both the action and the resulting observation
+in the interaction history for subsequent decisions.
+Supervised adaptation.
+To develop general decision-
+making ability, we train the model on decision requests
+constructed from text and multimodal tasks. Binary judg-
+ments use the two truth values as candidates, multiple-
+choice questions use the provided answer options, and dis-
+crete scoring tasks use the possible score values. Each ex-
+ample’s annotation determines the target distribution y over
+its candidates. Minimizing the loss in Eq. (2) on these ex-
+amples yields Jev-Base. For agent tasks, we adapt Jev-Base
+to select actions based on the current observation and inter-
+action history. Training data comprise human demonstra-
+tions and trajectories collected with programmatic experts
+or external teacher models. The data sources and selection
+criteria for each environment are described in the experi-
+mental setup. We convert these demonstrations into labeled
+decision requests using the same interface as during inter-
+action. Each request x is reconstructed from the informa-
+tion available at the corresponding decision. The demon-
+stration annotation is mapped to the candidate list to obtain
+the target distribution y. For each agent setting, Jev-Base is
+fine-tuned on the resulting (x, y) pairs using Eq. (2). The
+resulting JevAgent-SFT policy serves as the initialization
+for reinforcement learning.
+3.3. Reinforcement Learning over Decisions
+Starting from JevAgent-SFT, we train the policy using the
+outcomes of its own interactions. The agent collects com-
+plete episodes through the harness and receives a reward
+at the end of each episode. We use these rewards to opti-
+mize the policy over candidate choices and reduce the cost
+of each update by sampling which decisions to include.
+Decision-level policy optimization.
+An autoregressive
+policy generates an action by sampling one token at a time
+from the vocabulary, conditioned on the input and the to-
+kens generated so far. In GRPO [88], each generated token
+contributes a separate policy ratio. Given a decision request
+x, JevAgent scores all candidates in A in a single forward
+pass. During rollout, we sample a candidate a ∼πold(· | x)
+from the candidate distribution predicted by the behavior
+policy (Eq. (1)). At update time, we compute the policy
+ratio for this choice as
+r(θ) = πθ(a | x)
+πold(a | x).
+(3)
+When an environment action requires several choices, the
+harness constructs a separate request for each choice and
+includes the preceding selections in its context.
+For ex-
+ample, after the policy selects a command type, the next
+request specifies that type and asks which object the com-
+mand should act on. Each choice therefore contributes one
+ratio computed from its own request.
+Using this sampling rule, we collect G episodes from
+each initial state.
+Following GRPO, we standardize the
+episode rewards within each group to obtain an advantage
+Ai shared by all choices in episode i.
+For each choice,
+we use the ratio in Eq. (3) to compute the clipped policy
+loss [86],
+ℓ(θ) = −min
+(︁
+r(θ)Ai, clip
+(︁
+r(θ), 1 −ϵ, 1 + ϵ
+)︁
+Ai
+)︁
+,
+(4)
+4
+
+
+where ϵ is the clipping range. Let ℓi,t(θ) denote the mean
+loss of the choices that form the t-th environment action in
+episode i. We average over the Ti actions in each episode
+and give all G episodes equal weight in the group objective,
+L(θ) = 1
+G
+G
+∑︂
+i=1
+1
+Ti
+Ti
+∑︂
+t=1
+ℓi,t(θ).
+(5)
+Importance-sampled updates.
+To reduce policy update
+cost on long trajectories, we subsample environment actions
+using importance scores computed from rollout statistics.
+Let q = πold(a | x) denote the behavior-policy probability
+of a selected candidate. For a softmax decision head, the
+derivative of the candidate’s log probability with respect to
+its own logit is 1 −q. We use |Ai|(1 −q) as a proxy for
+update importance. Averaging this proxy over the choices
+within each action and incorporating the weight 1/Ti from
+Eq. (5) gives
+si,t = |Ai|
+Ti
+(︁
+1 −¯qi,t
+)︁
+,
+(6)
+where ¯qi,t is the mean behavior-policy probability of the
+choices that form action t in trajectory i. Computing this
+score requires no additional model evaluations.
+We exclude trajectories with zero advantage and assign
+the remaining actions inclusion probabilities pi,t based on
+their importance scores. Actions with higher scores receive
+greater sampling priority, and the probabilities are scaled to
+target an expected retention ratio ρ across the rollout batch.
+We sample actions independently and retain all choices be-
+longing to each selected action. To correct for unequal in-
+clusion probabilities, we weight each retained action’s loss
+by 1/pi,t [31]. The resulting estimator of the objective in
+Eq. (5) is
+ˆ︁LIS(θ) = 1
+G
+G
+∑︂
+i=1
+1
+Ti
+∑︂
+t: (i,t) retained
+ℓi,t(θ)
+pi,t
+.
+(7)
+Here, G and Ti retain their values before sampling. For the
+collected trajectories, inverse-probability weighting yields
+an unbiased estimate of the gradient of Eq. (5), provided
+that inclusion probabilities are held fixed and are positive
+for all nonzero loss terms.
+4. Experiments
+4.1. Experimental Setup
+Benchmarks and Metrics.
+We evaluate general decision
+capabilities on the public Text and Vision suites of Decision
+Index v0.3 [7], reporting accuracy on 11 vision benchmarks,
+chance-corrected scores for five text capability areas, and a
+weighted overall score for each modality. For generative
+baselines, we apply softmax to the logits of tokens corre-
+sponding to the option labels to obtain option probabilities,
+and select the most probable option as the predicted answer.
+We further evaluate JevAgent on interactive games and mo-
+bile GUI control. For games, we report mean normalized
+progress (%) over 440 episodes across the six BALROG
+environments [66]. For mobile GUI control, we evaluate
+offline action prediction under AndroidControl’s high-level
+instruction setting [50], reporting overall step accuracy on
+8,444 unique test steps pooled across four splits, alongside
+the OOD score. On AndroidWorld [77], we assess online
+task completion through sequential interaction and report
+the task success rate across 116 task types.
+Agent Harness.
+JevAgent’s harness constructs context
+and candidate actions tailored to each interactive environ-
+ment. In games, each decision request includes the game
+and subtask names, task description, current observation,
+recent interaction history, and candidate actions. The ob-
+servation window spans up to 16 steps, with only textual
+information and executed actions retained in the history.
+TextWorld uses text-only input, while the other environ-
+ments additionally include a single image of the current
+game screen. For mobile GUI control, the model uses a
+shared input format comprising the task instruction, cur-
+rent screenshot, structured information about visible UI el-
+ements, and action history. The harness constructs candi-
+date operations from the current screen, specifying target
+elements for clicks and long presses. A generative model
+used without additional fine-tuning supplies open-ended ar-
+guments such as input text and app names. AndroidCon-
+trol uses recorded demonstration actions as history, whereas
+AndroidWorld records actions executed during online inter-
+action along with their arguments.
+Supervision Sources.
+To build a general decision model,
+we collect examples from public text and vision datasets
+and convert them into a unified decision format, using class
+labels, answers, or rating levels as candidate options and
+deriving supervision from the original annotations.
+Text
+tasks cover natural language inference, reading comprehen-
+sion, and classification. Vision tasks include object recog-
+nition and counting, spatial relation judgments and cross-
+image correspondence, chart and document understanding,
+diagram reasoning, and web element selection. We also
+incorporate the decision data released with PPLX Decider
+v1.1 [71]. The resulting general decision training set con-
+tains 1.64M text examples and 192K vision examples.
+To support agent adaptation, we further collect demon-
+strations for interactive games and mobile GUI control. In
+BALROG [66], we collect complete interaction trajectories
+using programmatic experts based on rules or search, or the
+LLM GPT-6.1-Sol [65]. We retain successful trajectories
+for tasks that can be solved to completion. For long-horizon
+exploration or open-ended tasks, we prioritize demonstra-
+5
+
+
+Table 1. Results on BALROG [66]. We report mean normalized progress (%, ↑). General-purpose baseline results are from the BALROG
+paper [66] and its leaderboard [11]. JevAgent uses image–text observations except in TextWorld, which is text-only. Each column high-
+lights the best and second-best scores.
+Method
+Backbone
+BabyAI
+Baba Is AI
+MiniHack
+TextWorld
+Crafter
+NetHack
+General-purpose LLM agents (text only)
+CoT prompting
+DeepSeek-R1-Distill-Qwen-32B
+48.00
+40.00
+2.50
+10.59
+15.00
+0.74
+DeepSeek-R1
+74.00
+50.83
+25.00
+21.76
+36.36
+1.40
+BALROG prompting
+GPT-4o
+77.60
+33.66
+10.00
+39.31
+33.10
+0.37
+Gemini-2.5-Pro-Exp
+80.00
+56.67
+17.50
+49.22
+55.00
+1.70
+Gemini-3-Pro
+96.00
+88.33
+40.00
+60.20
+57.27
+6.77
+Gemini-3.1-Pro-Thinking
+98.00
+83.33
+27.50
+75.69
+55.00
+2.60
+GPT-5.6-Sol-Max
+98.00
+96.67
+42.50
+63.53
+55.91
+3.22
+Claude-Opus-5-Max
+100.00
+95.83
+37.50
+71.57
+68.18
+7.30
+GPT-6-Astra-Max
+100.00
+100.00
+65.00
+54.51
+76.82
+13.24
+General-purpose VLM agents (image + text)
+BALROG prompting
+GPT-4o
+62.00
+18.62
+5.00
+–
+26.81
+0.37
+Gemini-2.5-Pro-Exp
+74.00
+53.33
+12.50
+–
+37.30
+1.60
+Claude-3.5-Sonnet
+82.00
+34.50
+22.50
+–
+37.30
+1.20
+Qwen2-VL-72B-Instruct
+34.00
+5.90
+2.50
+–
+18.60
+0.00
+Task-adapted agents
+TAME [69]
+Gemini-2.5-Pro
+92.00
+67.50
+18.33
+52.73
+55.00
+1.70
+HSI [135]
+DeepSeek-V4-Flash
+81.30
+–
+15.80
+65.00
+44.60
+0.20
+AutoMem [110]
+Qwen2.5-32B-Instruct
+–
+–
+30.00
+–
+51.36
+1.85
+Decision-model agents (ours)
+Jev-Base
+Qwen3.8-27B
+64.80
+42.00
+17.50
+46.08
+34.09
+0.00
+JevAgent-SFT
+Qwen3.8-27B
+100.00
+97.50
+62.50
+79.41
+59.55
+1.32
+JevAgent-RL
+Qwen3.8-27B
+–
+99.00
+65.00
+84.41
+78.64
+1.69
+tions that advance further, as measured by milestone attain-
+ment, achievement counts, and game progress. We then
+sample for coverage across subtasks and remove duplicate
+inputs, yielding 480K decision examples. For mobile GUI
+control, we sample 74K examples with only high-level in-
+structions and 27K with step-level instructions from the hu-
+man demonstrations in AndroidControl [50]. We also use
+GPT-6.1-Sol to collect teacher demonstrations in Android-
+World [77], yielding 12K decision examples. The combined
+GUI dataset contains 114K examples.
+Training Details.
+The decision model uses the pretrained
+Qwen3.8-27B model as its backbone. Its linear decision
+head supports 255 candidates and is initialized from the
+rows of the vocabulary prediction head corresponding to the
+option tokens. The visual encoder remains frozen through-
+out supervised fine-tuning. Training on general decision
+data for one epoch yields Jev-Base, which is then fine-tuned
+separately on demonstrations for games and mobile GUI
+control. Both runs use a learning rate of 2 × 10−6 and a
+global batch size of 512 for one epoch.
+RL collects interaction trajectories and uses importance
+sampling for policy updates, with a target retention ratio of
+ρ = 0.25. Training and test sets use disjoint maps, task
+instances, or initialization seeds, depending on the environ-
+ment. For games, Baba Is AI assigns binary rewards based
+on task completion, while MiniHack and TextWorld use ter-
+minal normalized progress scores. Crafter uses the fraction
+of all achievements unlocked per episode, and NetHack re-
+wards are based on native game scores. Game training uses
+a group size of 8, with a batch size of 8 for Crafter and 16
+for the other games. Results are reported after 50 policy up-
+dates. For mobile GUI control, each batch contains 16 task
+instances, with a group size of 16. Rewards use the envi-
+ronment’s terminal scores. Following MobileRL [117], we
+replay trajectories in which the model achieves full scores
+on difficult tasks during policy updates. Training and la-
+tency tests use NVIDIA A800 (80GB) GPUs.
+4.2. Main Results
+General Decision Tasks.
+As shown in Table 3, Jev-Base
+achieves the highest overall scores on Text (68.08) and Vi-
+sion (77.42) among the four 27B models, ranking first in
+all five text capability areas and on eight of the eleven vi-
+6
+
+
+Table 2. Results on AndroidControl and AndroidWorld [50,
+77]. AC-High reports step accuracy (%) under high-level instruc-
+tions. OOD is the unweighted mean over the unseen-app, unseen-
+task, unseen-category splits. AW reports task success rates (%).
+Method
+Backbone
+AC-High
+AW
+Overall OOD Score
+Prompted agents
+M3A (tree) [77]
+GPT-4 Turbo
+–
+–
+30.60
+M3A [77]
+GPT-4o
+–
+60.17 36.60
+T3A [77]
+GPT-4o
+–
+55.50 41.90
+GUI-trained generative agents
+AppVLM-base [67]
+PaliGemma-3B-896
+–
+65.47 11.40
+AppVLM [67]
+PaliGemma-3B-896
+–
+62.27 37.80
+ASL [97]
+Qwen2.5-7B-Instruct
+–
+61.77 46.30
+UI-TARS [75]
+Qwen2-VL-72B
+74.70
+–
+46.60
+GUI-Owl [123]
+Qwen2.5-VL-7B-Instruct
+72.80
+–
+66.40
+UI-Venus-Navi [27]
+Qwen2.5-VL-72B
+77.20
+–
+65.90
+MAI-UI [134]
+Qwen3-VL-32B
+75.50
+–
+73.30
+MobileRL (SFT) [117] GLM-4.1V-9B-Base
+77.50
+–
+66.20
+MobileRL (+RL) [117] GLM-4.1V-9B-Base
+73.90
+–
+80.20
+Candidate-action agents
+V-Droid [19]
+Llama-3.1-8B-Instruct
+–
+–
+59.50
+Jev-Mobile [131]
+Qwen3.8-Max + Jev
+–
+–
+79.00
+JevAgent (ours)
+Jev-Base
+Qwen3.8-27B
+69.53
+68.37 62.07
+JevAgent-SFT
+Qwen3.8-27B
+77.75
+76.94 69.83
+JevAgent-RL
+Qwen3.8-27B
+77.58
+76.63 82.76
+sion benchmarks. Its gains on Text and Vision are 19.06
+and 9.03 points over the pretrained Qwen3.8 backbone, and
+5.75 and 3.88 points over the decision model PPLX-v1.1.
+To examine the effect of the modeling approach, we com-
+pare Jev-Base with Qwen3.8-SFT using the same backbone
+and training data. During training, Jev-Base directly fits the
+target distribution over candidate options, while Qwen3.8-
+SFT minimizes cross-entropy over the full vocabulary using
+the answer token for the correct option as its target. Jev-
+Base outperforms this generative counterpart by 2.06 points
+on Text and 2.68 points on Vision. It improves on Tools
+& Automation (+1.15 points) and image–text matching
+(Winoground, +1.75 points), with particularly pronounced
+gains in Knowledge & Reasoning (+4.43 points) and web
+action selection (Mind2Web, +3.60 points).
+Interactive Games.
+As shown in Table 1, supervised
+adaptation on expert trajectories improves Jev-Base across
+all six games, with the largest gains on Baba Is AI (+55.50)
+and MiniHack (+45.00). Tasks in both environments take
+on the order of a hundred turns to complete, and expert tra-
+jectories provide step-by-step supervision for actions such
+as changing rules in Baba Is AI and using items in Mini-
+Hack [66].
+On BabyAI, JevAgent-SFT already achieves
+the maximum score of 100.00, so we report no separate
+Table 3. Results on Decision Index Public [7]. All four mod-
+els have 27B parameters. We report accuracy (%) for each vision
+benchmark and chance-corrected scores for each text capability
+area. Overall denotes the weighted index for each modality.
+Benchmark
+Generative models
+Decision models
+Qwen3.8 Qwen3.8-SFT PPLX-v1.1 Jev-Base
+Vision Public
+CV-Bench
+84.45
+88.62
+85.03
+88.42
+BLINK
+74.30
+84.08
+73.57
+85.64
+RealWorldQA
+78.95
+81.15
+82.68
+82.85
+CharXiv
+79.14
+79.70
+85.15
+83.27
+InfographicVQA
+95.49
+98.77
+99.18
+98.36
+Mind2Web
+83.76
+87.15
+87.98
+90.75
+Winoground
+90.88
+92.00
+93.25
+93.75
+KIE: CORD + FUNSD
+94.65
+95.82
+95.50
+95.94
+Hateful Memes
+66.12
+73.62
+71.39
+76.09
+R-Bench-M
+30.23
+39.10
+41.35
+43.61
+MMMU-Pro vision
+43.58
+51.04
+51.91
+54.28
+Overall
+68.39
+74.74
+73.54
+77.42
+Text Public
+Knowledge & Reasoning
+32.44
+53.45
+52.11
+57.88
+Language Understanding
+47.40
+70.86
+67.57
+71.63
+Retrieval & Classification
+57.83
+68.74
+61.23
+69.62
+Tools & Automation
+72.80
+83.33
+78.86
+84.48
+Arts & Human Taste
+34.91
+48.92
+47.18
+52.16
+Overall
+49.02
+66.02
+62.33
+68.08
+RL result. Decision-level RL further raises the TextWorld
+score to 84.41 (+5.00). On MiniHack, JevAgent-RL ties
+GPT-6-Astra-Max for first place at 65.00, ahead of Au-
+toMem (30.00), the strongest task-adapted baseline in this
+environment. RL yields its largest gain on Crafter, where
+progress is measured by the number of achievements un-
+locked. JevAgent-RL reaches 78.64 (+19.09), surpassing
+the strongest external baseline, GPT-6-Astra-Max (76.82).
+On NetHack, JevAgent-RL scores 1.69, above Gemini-2.5-
+Pro-Exp (1.60) and Claude-3.5-Sonnet (1.20) with image–
+text observations, though overall progress remains limited.
+Completing NetHack typically requires 104–105 turns, and
+the progress score depends on the dungeon depth or expe-
+rience level reached [66]. Reaching a new milestone can
+therefore require sustained exploration, and episode-level
+feedback alone makes it difficult to identify which earlier
+decisions contributed to that progress.
+Mobile GUI Control.
+As shown in Table 2, JevAgent-
+SFT achieves overall and OOD accuracies of 77.75% and
+76.94% on AndroidControl, improving over Jev-Base by
+8.22 and 8.57 percentage points, respectively.
+On An-
+droidWorld, supervised adaptation increases task success
+from 62.07% to 69.83%, and decision-level RL further
+raises it to 82.76% (+12.93 percentage points) while largely
+preserving AndroidControl accuracy. These results show
+7
+
+
+Table 4. Decision efficiency and task performance. Both agents
+use the Qwen3.8-27B backbone.
+Progress is mean normalized
+game progress; Dec./ep. is the mean number of decisions per
+episode. Output length and latency are averaged per decision. The
+generative agent’s output length includes all reasoning and answer
+tokens; JevAgent selects one option, counted as 1.
+Agent
+Progress (%) ↑Dec./ep. Output length ↓Latency (s) ↓
+Crafter
+Generative agent
+55.00
+339.30
+35.68
+3.12
+JevAgent
+78.64
+294.30
+1.00
+0.69
+TextWorld
+Generative agent
+80.20
+84.80
+27.78
+2.19
+JevAgent
+84.41
+91.03
+1.00
+0.55
+that supervised adaptation improves single-step action se-
+lection, while decision-level RL strengthens sequential
+decision-making toward overall task goals. JevAgent-RL
+also achieves a higher task success rate than MobileRL
+(80.20%), an RL-trained generative GUI agent, and Jev-
+Mobile (79.00%), which uses a VLM to plan local goals
+and Jev for action execution. These comparisons demon-
+strate the competitiveness of direct decision policies opti-
+mized for episode-level objectives in mobile GUI tasks.
+4.3. Decision Efficiency and Task Performance
+To compare task performance and decision efficiency, we
+fine-tune both agents from the same Qwen3.8-27B back-
+bone, first on the same general decision data and then on
+the same expert trajectories.
+Both agents use the same
+interface for observations, interaction history, and candi-
+date actions: JevAgent learns to predict candidate proba-
+bilities, while the generative agent learns to generate option
+text. Both agents then undergo RL separately on Crafter
+and TextWorld. JevAgent uses decision-level GRPO with
+importance-sampled updates at ρ = 0.25, while the gener-
+ative agent uses standard GRPO. After warm-up, latency is
+measured on the same NVIDIA A800 (80GB) GPU with a
+batch size of 1, from model-ready input to action selection.
+As shown in Table 4, JevAgent achieves higher progress
+and lower per-decision latency in both environments. On
+Crafter, mean progress increases from 55.00% to 78.64%,
+while decision latency decreases from 3.12 s to 0.69 s, yield-
+ing a 4.52× speedup. On TextWorld, mean progress im-
+proves by 4.21 percentage points, and decision latency de-
+creases from 2.19 s to 0.55 s, yielding a 3.98× speedup. The
+generative agent produces reasoning and answer text at each
+decision, whereas JevAgent predicts candidate action prob-
+abilities in a single forward pass, avoiding token-by-token
+generation overhead. These results show that candidate-
+selection policies trained through supervised adaptation and
+RL can make faster decisions while effectively supporting
+sustained interaction toward overall task goals.
+Table 5. Effect of action sampling on RL. ρ denotes the target ac-
+tion retention ratio, expressed as a percentage. Costs are cumula-
+tive A800 GPU-hours; Total includes rollouts and policy updates.
+Strategy
+ρ (%) Progress (%) ↑Cost (GPU-hours) ↓
+Update
+Total
+Crafter
+Full update
+100
+75.45
+495.13
+655.07
+Importance sampling
+50
+74.55
+241.89
+402.31
+Importance sampling
+25
+74.09
+117.09
+267.25
+Importance sampling
+12.5
+70.00
+64.77
+216.74
+Random sampling
+25
+69.09
+120.85
+277.84
+TextWorld
+Full update
+100
+81.67
+106.03
+131.66
+Importance sampling
+50
+80.59
+49.25
+74.65
+Importance sampling
+25
+81.08
+23.48
+48.52
+Importance sampling
+12.5
+77.65
+12.69
+38.23
+Random sampling
+25
+64.80
+24.49
+50.70
+4.4. Ablation Studies
+To limit cost, we run ablations on Crafter and TextWorld
+with a reduced batch size of 4, training each variant for 50
+policy updates on 16 A800 GPUs. Table 5 reports mean
+normalized progress and cumulative GPU-hours for updates
+alone and rollouts plus updates.
+Effect of sampling strategy.
+At ρ = 25%, importance
+sampling achieves higher progress than random sampling
+by 5.00 percentage points on Crafter and 16.28 points on
+TextWorld, with comparable update costs. Relative to full
+updates, it reduces update costs by 76.4% and 77.9%, while
+progress decreases by only 1.36 and 0.59 points, respec-
+tively. Including rollout costs, total costs decrease by 59.2%
+and 63.1%. These results show that importance sampling
+substantially reduces RL cost while maintaining progress
+close to full updates.
+Effect of retention ratio.
+Reducing ρ from 50% to 25%
+halves the update cost in both environments, while progress
+changes only slightly: it decreases by 0.46 on Crafter and
+increases by 0.49 on TextWorld.
+Further reducing ρ to
+12.5% saves additional computation but lowers progress by
+4.09 and 3.43 points, respectively, relative to ρ = 25%.
+Across the tested ratios, ρ = 25% offers a favorable trade-
+off between performance and efficiency, substantially re-
+ducing computational cost while maintaining progress close
+to that of full updates.
+5. Conclusion
+We present JevAgent, a complete agent system for sustained
+interaction, built around a decision model for action selec-
+8
+
+
+tion and a harness for execution, feedback processing, and
+context updates. Its training spans general decision learn-
+ing, task-specific adaptation, and decision-level RL, pro-
+gressively improving single-step action selection and se-
+quential decision-making toward task goals. Experiments
+show state-of-the-art performance on multiple game and
+mobile GUI tasks, with single-pass candidate probability
+prediction reducing decision latency and importance sam-
+pling lowering update costs. However, JevAgent still relies
+on environment-specific candidates and faces challenges
+in very long-horizon exploration. Future work could ex-
+plore decision learning in open-ended action spaces, jointly
+optimize action selection and free-form argument genera-
+tion, and improve long-horizon credit assignment to support
+complex coding and office automation tasks.
+References
+[1] Almas Abdibayev, Allen Riddell, and Daniel Rockmore.
+BPoMP: The Benchmark of Poetic Minimal Pairs – Limer-
+icks, Rhyme, and Narrative Coherence. In Proceedings of
+the International Conference on Recent Advances in Nat-
+ural Language Processing (RANLP 2021), pages 1–9. IN-
+COMA Ltd., 2021. 17, 20
+[2] Ibrahim Abu Farha, Silviu Vlad Oprea, Steven Wilson, and
+Walid Magdy. SemEval-2022 Task 6: iSarcasmEval, In-
+tended Sarcasm Detection in English and Arabic. In Pro-
+ceedings of the 16th International Workshop on Semantic
+Evaluation (SemEval-2022), pages 802–814. Association
+for Computational Linguistics, 2022. 17, 20
+[3] Manoj Acharya, Kushal Kafle, and Christopher Kanan. Tal-
+lyQA: Answering Complex Counting Questions. In Pro-
+ceedings of the AAAI Conference on Artificial Intelligence,
+pages 8076–8084, 2019. 17
+[4] Pranjal Aggarwal, Seungone Kim, Jack Lanchantin, Sean
+Welleck, Jason E Weston, Ilia Kulikov, and Swarnadeep
+Saha. Optimalthinkingbench: Evaluating over and under-
+thinking in llms. In International Conference on Learning
+Representations, pages 8886–8918, 2026. 1
+[5] Emily Allaway and Kathleen McKeown. Zero-Shot Stance
+Detection: A Dataset and Model using Generalized Topic
+Representations. In Proceedings of the 2020 Conference
+on Empirical Methods in Natural Language Processing
+(EMNLP), pages 8913–8931. Association for Computa-
+tional Linguistics, 2020. 17, 20
+[6] Diogo Almeida.
+Introducing system one models & Jev.
+TypeSafe AI Blog, 2026. Published September 15, 2026.
+Accessed November 14, 2026. 2
+[7] Apolinário.
+Decision Index.
+https://github.
+com / apolinario / decision - index / tree /
+f8552a13b643d39f61185f5951bb5fed16bedf51,
+2026. Public evaluation suite, version 0.3. 5, 7, 17, 19, 20
+[8] avbiswas. BEV Decision Mix. Dataset repository, 2026.
+Accessed 24 November 2026. 17
+[9] Hao Bai, Yifei Zhou, Mert Cemri, Jiayi Pan, Alane Suhr,
+Sergey Levine, and Aviral Kumar. Digirl: Training in-the-
+wild device-control agents with autonomous reinforcement
+learning. Advances in Neural Information Processing Sys-
+tems, 37:12461–12495, 2024. 3
+[10] Vassileios Balntas, Karel Lenc, Andrea Vedaldi, and Krys-
+tian Mikolajczyk. HPatches: A Benchmark and Evaluation
+of Handcrafted and Learned Local Descriptors. In Proceed-
+ings of the IEEE Conference on Computer Vision and Pat-
+tern Recognition, pages 5173–5182, 2017. 17
+[11] BALROG Team.
+BALROG leaderboard.
+https://
+balrogai.com/, 2026. Accessed October 25, 2026. 6
+[12] Garrick Brazil, Abhinav Kumar, Julian Straub, Nikhila
+Ravi, Justin Johnson, and Georgia Gkioxari. Omni3D: A
+Large Benchmark and Model for 3D Object Detection in
+the Wild. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+13154–13164, 2023. 17
+[13] Hongjie Cai, Rui Xia, and Jianfei Yu. Aspect-Category-
+Opinion-Sentiment Quadruple Extraction with Implicit As-
+pects and Opinions.
+In Proceedings of the 59th Annual
+Meeting of the Association for Computational Linguistics
+and the 11th International Joint Conference on Natural
+Language Processing (Volume 1: Long Papers), pages 340–
+350. Association for Computational Linguistics, 2021. 17,
+20
+[14] Iñigo Casanueva, Tadas Temˇcinas, Daniela Gerz, Matthew
+Henderson, and Ivan Vuli´c. Efficient Intent Detection with
+Dual Sentence Encoders. In Proceedings of the 2nd Work-
+shop on Natural Language Processing for Conversational
+AI, pages 38–45. Association for Computational Linguis-
+tics, 2020. 17, 20
+[15] Center for AI Safety, Scale AI, and HLE Contributors Con-
+sortium. A benchmark of expert-level academic questions
+to assess AI capabilities. Nature, 649(8099):1139–1146,
+2026. 17, 20
+[16] Baian Chen, Chang Shu, Ehsan Shareghi, Nigel Collier,
+Karthik Narasimhan, and Shunyu Yao. Fireact: Toward lan-
+guage agent fine-tuning. arXiv preprint arXiv:2310.05915,
+2023. 2
+[17] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot,
+Ashish Sabharwal, Carissa Schoenick, and Oyvind Tafjord.
+Think you have Solved Question Answering?
+Try
+ARC, the AI2 Reasoning Challenge.
+arXiv preprint
+arXiv:1803.05457, 2018. 20
+[18] Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark
+Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert,
+Jerry Tworek, Jacob Hilton, Reiichiro Nakano, Christopher
+Hesse, and John Schulman.
+Training Verifiers to Solve
+Math Word Problems. arXiv preprint arXiv:2110.14168,
+2021. 17, 20
+[19] Gaole Dai, Shiqi Jiang, Ting Cao, Yuanchun Li, Yuqing
+Yang, Rui Tan, Mo Li, and Lili Qiu. V-Droid: Advanc-
+ing mobile GUI agent through generative verifiers. In Pro-
+ceedings of the 32nd Annual International Conference on
+Mobile Computing and Networking (MobiCom), 2026. 3, 7
+[20] Xiang Deng, Yu Gu, Boyuan Zheng, Shijie Chen, Sam
+Stevens, Boshi Wang, Huan Sun, and Yu Su. Mind2Web:
+Towards a Generalist Agent for the Web.
+In Advances
+in Neural Information Processing Systems, pages 28091–
+28114. Curran Associates, Inc., 2023. 17
+9
+
+
+[21] Jonathan St BT Evans and Keith E Stanovich. Dual-process
+theories of higher cognition: Advancing the debate. Per-
+spectives on psychological science, 8(3):223–241, 2013. 1
+[22] Xingyu Fu, Yushi Hu, Bangzheng Li, Yu Feng, Haoyu
+Wang, Xudong Lin, Dan Roth, Noah A. Smith, Wei-Chiu
+Ma, and Ranjay Krishna. BLINK: Multimodal Large Lan-
+guage Models Can See but Not Perceive.
+In Computer
+Vision – ECCV 2024, pages 148–166. Springer Nature
+Switzerland, 2025. 17
+[23] Yang Fu and Xiaolong Wang. Category-Level 6D Object
+Pose Estimation in the Wild: A Semi-Supervised Learning
+Approach and A New Dataset. In Advances in Neural In-
+formation Processing Systems, pages 27469–27483. Curran
+Associates, Inc., 2022. 17
+[24] Jiahui Gao, Renjie Pi, Jipeng Zhang, Jiacheng Ye, Wanjun
+Zhong, Yufei Wang, Lanqing Hong, Jianhua Han, Hang Xu,
+Zhenguo Li, and Lingpeng Kong. G-LLaVA: Solving Geo-
+metric Problem with Multi-Modal Large Language Model.
+In International Conference on Learning Representations,
+pages 3490–3511, 2025. 17
+[25] Jonathan Geuter, Andrew Cheng, and David Alvarez-Melis.
+Releasing the inner jev: A simple recipe for open decision
+models. arXiv preprint arXiv:2610.17205, 2026. 2
+[26] Alex Gu, Baptiste Roziere, Hugh James Leather, Armando
+Solar-Lezama, Gabriel Synnaeve, and Sida Wang. CRUXE-
+val: A Benchmark for Code Reasoning, Understanding and
+Execution. In Proceedings of the 41st International Con-
+ference on Machine Learning, pages 16568–16621. PMLR,
+2024. 17, 20
+[27] Zhangxuan Gu, Zhengwen Zeng, Zhenyu Xu, Xingran
+Zhou, Shuheng Shen, Yunfei Liu, Beitong Zhou, Changhua
+Meng, Tianyu Xia, Weizhi Chen, et al. Ui-venus technical
+report: Building high-performance ui agents with rft. arXiv
+preprint arXiv:2508.10833, 2025. 7
+[28] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou,
+Mantas Mazeika, Dawn Song, and Jacob Steinhardt. Mea-
+suring Massive Multitask Language Understanding. In In-
+ternational Conference on Learning Representations, 2021.
+20
+[29] Jack Hessel, Ana Marasovic, Jena D. Hwang, Lillian Lee,
+Jeff Da, Rowan Zellers, Robert Mankoff, and Yejin Choi.
+Do Androids Laugh at Electric Sheep?
+Humor “Under-
+standing” Benchmarks from The New Yorker Caption Con-
+test. In Proceedings of the 61st Annual Meeting of the Asso-
+ciation for Computational Linguistics (Volume 1: Long Pa-
+pers), pages 688–714. Association for Computational Lin-
+guistics, 2023. 17, 20
+[30] Sirui Hong, Mingchen Zhuge, Jonathan Chen, Xiawu
+Zheng, Yuheng Cheng, Jinlin Wang, Ceyao Zhang, Steven
+Yau, Zijuan Lin, Liyang Zhou, et al. Metagpt: Meta pro-
+gramming for a multi-agent collaborative framework. In In-
+ternational Conference on Learning Representations, pages
+23247–23275, 2024. 2
+[31] Daniel G Horvitz and Donovan J Thompson. A general-
+ization of sampling without replacement from a finite uni-
+verse. Journal of the American statistical Association, 47
+(260):663–685, 1952. 5, 18
+[32] Nabil Hossain, John Krumm, Michael Gamon, and Henry
+Kautz. SemEval-2020 Task 7: Assessing Humor in Edited
+News Headlines. In Proceedings of the Fourteenth Work-
+shop on Semantic Evaluation, pages 746–758. International
+Committee for Computational Linguistics, 2020. 20
+[33] Qitian Jason Hu, Jacob Bieker, Xiuyu Li, Nan Jiang,
+Benjamin Keigwin, Gaurav Ranganath, Kurt Keutzer, and
+Shriyash Kaustubh Upadhyay.
+RouterBench: A Bench-
+mark for Multi-LLM Routing System.
+arXiv preprint
+arXiv:2403.12031, 2024. 20
+[34] Shengran Hu, Cong Lu, and Jeff Clune. Automated design
+of agentic systems. In International Conference on Learn-
+ing Representations, pages 21344–21377, 2025. 2
+[35] Drew A. Hudson and Christopher D. Manning. GQA: A
+New Dataset for Real-World Visual Reasoning and Com-
+positional Question Answering.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 6700–6709, 2019. 17
+[36] Guillaume Jaume, Hazim Kemal Ekenel, and Jean-Philippe
+Thiran.
+FUNSD: A Dataset for Form Understanding in
+Noisy Scanned Documents.
+In International Conference
+on Document Analysis and Recognition Workshops (IC-
+DARW), pages 1–6, 2019. 17
+[37] Yichen Jiang, Shikha Bordia, Zheng Zhong, Charles
+Dognin, Maneesh Singh, and Mohit Bansal.
+HoVer: A
+Dataset for Many-Hop Fact Extraction And Claim Verifi-
+cation. In Findings of the Association for Computational
+Linguistics: EMNLP 2020, pages 3441–3460. Association
+for Computational Linguistics, 2020. 17, 20
+[38] Zhijing Jin, Yuen Chen, Felix Leeb, Luigi Gresele,
+Ojasv Kamal, Zhiheng Lyu, Kevin Blin, Fernando Gonza-
+lez Adauto, Max Kleiman-Weiner, Mrinmaya Sachan, and
+Bernhard Schölkopf. CLadder: Assessing Causal Reason-
+ing in Language Models. In Advances in Neural Informa-
+tion Processing Systems, pages 31038–31065. Curran As-
+sociates, Inc., 2023. 17, 20
+[39] Mael Jullien,
+Marco Valentino,
+Hannah Frost,
+Paul
+O’Regan, Dónal Landers, and Andre Freitas.
+NLI4CT:
+Multi-Evidence Natural Language Inference for Clinical
+Trial Reports. In Proceedings of the 2023 Conference on
+Empirical Methods in Natural Language Processing, pages
+16745–16764. Association for Computational Linguistics,
+2023. 17, 20
+[40] Samira Ebrahimi Kahou, Vincent Michalski, Adam Atkin-
+son, Akos Kadar, Adam Trischler, and Yoshua Bengio. Fig-
+ureQA: An Annotated Figure Dataset for Visual Reasoning.
+In International Conference on Learning Representations
+(Workshop Track), 2018. 17
+[41] Angelos Katharopoulos and François Fleuret. Not all sam-
+ples are created equal: Deep learning with importance sam-
+pling.
+In International conference on machine learning,
+pages 2525–2534. PMLR, 2018. 3
+[42] Aniruddha Kembhavi, Mike Salvato, Eric Kolve, Minjoon
+Seo, Hannaneh Hajishirzi, and Ali Farhadi. A Diagram is
+Worth a Dozen Images. In Computer Vision – ECCV 2016,
+pages 235–251. Springer International Publishing, 2016. 17
+[43] Aniruddha Kembhavi, Minjoon Seo, Dustin Schwenk,
+Jonghyun Choi, Ali Farhadi, and Hannaneh Hajishirzi. Are
+10
+
+
+You Smarter Than a Sixth Grader? Textbook Question An-
+swering for Multimodal Machine Comprehension. In Pro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), 2017. 17
+[44] Douwe Kiela, Hamed Firooz, Aravind Mohan, Vedanuj
+Goswami, Amanpreet Singh, Pratik Ringshia, and Davide
+Testuggine. The Hateful Memes Challenge: Detecting Hate
+Speech in Multimodal Memes. In Advances in Neural In-
+formation Processing Systems, pages 2611–2624. Curran
+Associates, Inc., 2020. 17
+[45] Yuta Koreeda and Christopher Manning. ContractNLI: A
+Dataset for Document-level Natural Language Inference for
+Contracts.
+In Findings of the Association for Computa-
+tional Linguistics: EMNLP 2021, pages 1907–1919. As-
+sociation for Computational Linguistics, 2021. 17, 20
+[46] Zihang Lai, Senthil Purushwalkam, and Abhinav Gupta.
+The Functional Correspondence Problem. In Proceedings
+of the IEEE/CVF International Conference on Computer
+Vision (ICCV), pages 15772–15781, 2021. 17
+[47] Stefan Larson, Anish Mahendran, Joseph J. Peper, Christo-
+pher Clarke, Andrew Lee, Parker Hill, Jonathan K. Kum-
+merfeld, Kevin Leach, Michael A. Laurenzano, Lingjia
+Tang, and Jason Mars. An Evaluation Dataset for Intent
+Classification and Out-of-Scope Prediction.
+In Proceed-
+ings of the 2019 Conference on Empirical Methods in Nat-
+ural Language Processing and the 9th International Joint
+Conference on Natural Language Processing (EMNLP-
+IJCNLP), pages 1311–1316. Association for Computa-
+tional Linguistics, 2019. 17, 20
+[48] Harrison Lee, Raghav Gupta, Abhinav Rastogi, Yuan Cao,
+Bin Zhang, and Yonghui Wu. SGD-X: A Benchmark for
+Robust Generalization in Schema-Guided Dialogue Sys-
+tems. In Proceedings of the AAAI Conference on Artificial
+Intelligence, pages 10938–10946, 2022. 20
+[49] Minghao Li, Yingxiu Zhao, Bowen Yu, Feifan Song,
+Hangyu Li, Haiyang Yu, Zhoujun Li, Fei Huang, and Yong-
+bin Li. API-Bank: A Comprehensive Benchmark for Tool-
+Augmented LLMs.
+In Proceedings of the 2023 Confer-
+ence on Empirical Methods in Natural Language Process-
+ing, pages 3102–3116. Association for Computational Lin-
+guistics, 2023. 17, 20
+[50] Wei Li, William Bishop, Alice Li, Chris Rawles, Folawiyo
+Campbell-Ajala, Divya Tyamagundlu, and Oriana Riva. On
+the effects of data scale on ui control agents. Advances in
+Neural Information Processing Systems, 37:92130–92154,
+2024. 5, 6, 7, 16
+[51] Yinheng Li and Justin Wagle. Llm2jev: Llms are already
+jev-style decision models–when and how to fine-tune them.
+arXiv preprint arXiv:2610.02076, 2026. 2
+[52] Kevin Qinghong Lin, Linjie Li, Difei Gao, Zhengyuan
+Yang, Shiwei Wu, Zechen Bai, Stan Weixian Lei, Li-
+juan Wang, and Mike Zheng Shou. Showui: One vision-
+language-action model for gui visual agent.
+In 2025
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 19498–19508. IEEE, 2025. 2
+[53] Tsung-Yi Lin, Michael Maire, Serge Belongie, James
+Hays, Pietro Perona, Deva Ramanan, Piotr Dollár, and
+C. Lawrence Zitnick. Microsoft COCO: Common Objects
+in Context. In Computer Vision – ECCV 2014, pages 740–
+755. Springer International Publishing, 2014. 17
+[54] Fangyu Liu, Guy Emerson, and Nigel Collier. Visual Spa-
+tial Reasoning. Transactions of the Association for Compu-
+tational Linguistics, 11:635–651, 2023. 17
+[55] Pan Lu, Ran Gong, Shibiao Jiang, Liang Qiu, Siyuan
+Huang, Xiaodan Liang, and Song-Chun Zhu. Inter-GPS:
+Interpretable Geometry Problem Solving with Formal Lan-
+guage and Symbolic Reasoning.
+In Proceedings of the
+59th Annual Meeting of the Association for Computational
+Linguistics and the 11th International Joint Conference on
+Natural Language Processing (Volume 1: Long Papers),
+pages 6774–6786. Association for Computational Linguis-
+tics, 2021. 17
+[56] Pan Lu, Swaroop Mishra, Tanglin Xia, Liang Qiu, Kai-Wei
+Chang, Song-Chun Zhu, Oyvind Tafjord, Peter Clark, and
+Ashwin Kalyan. Learn to Explain: Multimodal Reasoning
+via Thought Chains for Science Question Answering. In
+Advances in Neural Information Processing Systems, pages
+2507–2521. Curran Associates, Inc., 2022. 17
+[57] Junhua Mao, Jonathan Huang, Alexander Toshev, Oana
+Camburu, Alan L. Yuille, and Kevin Murphy. Generation
+and Comprehension of Unambiguous Object Descriptions.
+In Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition, pages 11–20, 2016. 17
+[58] Ahmed Masry, Do Xuan Long, Jia Qing Tan, Shafiq Joty,
+and Enamul Hoque.
+ChartQA: A Benchmark for Ques-
+tion Answering about Charts with Visual and Logical Rea-
+soning. In Findings of the Association for Computational
+Linguistics: ACL 2022, pages 2263–2279. Association for
+Computational Linguistics, 2022. 17
+[59] Minesh Mathew, Viraj Bagal, Rubèn Tito, Dimosthenis
+Karatzas, Ernest Valveny, and C.V. Jawahar.
+Infograph-
+icVQA. In Proceedings of the IEEE/CVF Winter Confer-
+ence on Applications of Computer Vision (WACV), pages
+1697–1706, 2022. 17
+[60] Nitesh Methani, Pritha Ganguly, Mitesh M. Khapra, and
+Pratyush Kumar. PlotQA: Reasoning over Scientific Plots.
+In Proceedings of the IEEE/CVF Winter Conference on Ap-
+plications of Computer Vision, pages 1527–1536, 2020. 17
+[61] Juhong Min, Jongmin Lee, Jean Ponce, and Minsu Cho.
+SPair-71k: A Large-scale Benchmark for Semantic Corre-
+spondence. arXiv preprint arXiv:1908.10543, 2019. 17
+[62] Yixin Nie, Adina Williams, Emily Dinan, Mohit Bansal,
+Jason Weston, and Douwe Kiela. Adversarial NLI: A New
+Benchmark for Natural Language Understanding. In Pro-
+ceedings of the 58th Annual Meeting of the Association for
+Computational Linguistics, pages 4885–4901. Association
+for Computational Linguistics, 2020. 16, 17, 20
+[63] Cheng Niu, Yuanhao Wu, Juno Zhu, Siliang Xu, KaShun
+Shum, Randy Zhong, Juntong Song, and Tong Zhang.
+RAGTruth: A Hallucination Corpus for Developing Trust-
+worthy Retrieval-Augmented Language Models.
+In Pro-
+ceedings of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pages
+10862–10878. Association for Computational Linguistics,
+2024. 17, 20
+11
+
+
+[64] Peter O’Donovan, Aseem Agarwala, and Aaron Hertz-
+mann. Collaborative Filtering of Color Aesthetics. In Proc.
+Computational Aesthetics (CAe), 2014. 17, 20
+[65] OpenAI. Introducing GPT-6.1 Sol, 2026. Accessed: 2026-
+11-17. 5, 16
+[66] Davide Paglieri,
+Bartłomiej Cupiał,
+Samuel Coward,
+Ulyana Piterbarg, Maciej Wołczyk, Akbir Khan, Eduardo
+Pignatelli, Łukasz Kuci´nski, Lerrel Pinto, Rob Fergus, et al.
+Balrog: Benchmarking agentic llm and vlm reasoning on
+games. In International Conference on Learning Represen-
+tations, pages 96666–96702, 2025. 5, 6, 7, 16
+[67] Georgios Papoudakis, Thomas Coste, Zhihao Wu, Jianye
+Hao, Jun Wang, and Kun Shao. Appvlm: A lightweight vi-
+sion language model for online app control. arXiv preprint
+arXiv:2502.06395, 2025. 7
+[68] Seunghyun Park, Seung Shin, Bado Lee, Junyeop Lee, Jae-
+heung Surh, Minjoon Seo, and Hwalsuk Lee. CORD: A
+Consolidated Receipt Dataset for Post-OCR Parsing.
+In
+Document Intelligence Workshop at NeurIPS, 2019. 17
+[69] Ola Aleksandra Pasieka, Dominika Woszczyk, Antoine
+Cully, and Borja G León.
+TAME the BALROG: Task-
+adaptive modular evolution framework for game agents. In
+2nd Workshop on Compositional Learning: Safety, Inter-
+pretability, and Agents, 2026. 6
+[70] Shishir G. Patil, Huanzhi Mao, Fanjia Yan, Charlie Cheng-
+Jie Ji, Vishnu Suresh, Ion Stoica, and Joseph E. Gonzalez.
+The Berkeley Function Calling Leaderboard (BFCL): From
+Tool Use to Agentic Evaluation of Large Language Mod-
+els. In Forty-second International Conference on Machine
+Learning, 2025. 17, 20
+[71] Perplexity AI. pplx-decider-v1.1-27b. Hugging Face Model
+Card, 2026. 3, 4, 5, 16, 17
+[72] PhishNChips. PhishNChips: A Benchmark for Evaluating
+LLM Email-Agent Security Under Deployment Configura-
+tion Variation. Public benchmark release, 2026. 17, 20
+[73] Shraman Pramanick, Shivam Sharma, Dimitar Dimitrov,
+Md. Shad Akhtar, Preslav Nakov, and Tanmoy Chakraborty.
+MOMENTA: A Multimodal Framework for Detecting
+Harmful Memes and Their Targets.
+In Findings of the
+Association for Computational Linguistics: EMNLP 2021,
+pages 4439–4455. Association for Computational Linguis-
+tics, 2021. 17
+[74] Zehan Qi, Xiao Liu, Iat Long Iong, Hanyu Lai, Xueqiao
+Sun, Jiadai Sun, Xinyue Yang, Yu Yang, Shuntian Yao,
+Wei Xu, et al. Webrl: Training llm web agents via self-
+evolving online curriculum reinforcement learning. In In-
+ternational Conference on Learning Representations, pages
+79791–79821, 2025. 3
+[75] Yujia Qin, Yining Ye, Junjie Fang, Haoming Wang, Shi-
+hao Liang, Shizuo Tian, Junda Zhang, Jiahao Li, Yunxin
+Li, Shijue Huang, et al.
+Ui-tars:
+Pioneering auto-
+mated gui interaction with native agents.
+arXiv preprint
+arXiv:2501.12326, 2025. 2, 7
+[76] Abhinav Rastogi, Xiaoxue Zang, Srinivas Sunkara, Raghav
+Gupta, and Pranav Khaitan.
+Towards scalable multi-
+domain conversational agents:
+The schema-guided dia-
+logue dataset. In Proceedings of the AAAI Conference on
+Artificial Intelligence, pages 8689–8696, 2020. 20
+[77] Chris Rawles, Sarah Clinckemaillie, Yifan Chang, Jonathan
+Waltz, Gabrielle Lau, Marybeth Fair, Alice Li, William
+Bishop, Wei Li, Folawiyo Campbell-Ajala, et al.
+An-
+droidworld: A dynamic benchmarking environment for au-
+tonomous agents. In International Conference on Learning
+Representations, pages 406–441, 2025. 1, 5, 6, 7, 16
+[78] Arijit Ray, Jiafei Duan, Ellis Brown, Reuben Tan, Dina
+Bashkirova, Rose Hendrix, Kiana Ehsani, Aniruddha Kem-
+bhavi, Bryan Plummer, Ranjay Krishna, Kuo-Hao Zeng,
+and Kate Saenko. SAT: Dynamic Spatial Aptitude Training
+for Multimodal Language Models. In Second Conference
+on Language Modeling, 2025. 17
+[79] Chandan K. Reddy, Lluís Màrquez, Fran Valero, Nikhil
+Rao, Hugo Zaragoza, Sambaran Bandyopadhyay, Arnab
+Biswas, Anlu Xing, and Karthik Subbian.
+Shopping
+Queries Dataset: A Large-Scale ESCI Benchmark for Im-
+proving Product Search. arXiv preprint arXiv:2206.06588,
+2022. 17, 20
+[80] David Rein, Betty Li Hou, Asa Cooper Stickland, Jack-
+son Petty, Richard Yuanzhe Pang, Julien Dirani, Julian
+Michael, and Samuel R. Bowman.
+GPQA: A Graduate-
+Level Google-Proof Q&A Benchmark. In First Conference
+on Language Modeling, 2024. 16, 17, 20
+[81] Hayley Ross, Ameya Sunil Mahabaleshwarkar, and Yoshi
+Suhara. When2Call: When (not) to Call Tools. In Proceed-
+ings of the 2025 Conference of the Nations of the Americas
+Chapter of the Association for Computational Linguistics:
+Human Language Technologies (Volume 1: Long Papers),
+pages 3391–3409. Association for Computational Linguis-
+tics, 2025. 17, 20
+[82] Anian Ruoss, Grégoire Delétang, Sourabh Medapati, Jordi
+Grau-Moya, Li Kevin Wenliang, Elliot Catt, John Reid,
+Cannada A. Lewis, Joel Veness, and Tim Genewein. Amor-
+tized Planning with Large-Scale Transformers: A Case
+Study on Chess. In Advances in Neural Information Pro-
+cessing Systems, pages 65765–65790. Curran Associates,
+Inc., 2024. 17, 20
+[83] Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavat-
+ula, and Yejin Choi. WinoGrande: An Adversarial Wino-
+grad Schema Challenge at Scale.
+In Proceedings of the
+AAAI Conference on Artificial Intelligence, pages 8732–
+8740, 2020. 17, 20
+[84] samatv256. Jev Decisions v1. Dataset repository, 2026.
+Accessed 24 November 2026. 17
+[85] Hejian Sang, Yuanda Xu, Zhengze Zhou, Ran He, and
+Zhipeng Wang.
+Not all tokens are needed (nat):
+to-
+ken efficient reinforcement learning.
+arXiv preprint
+arXiv:2603.06619, 2026. 3
+[86] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-
+ford, and Oleg Klimov. Proximal policy optimization algo-
+rithms. arXiv preprint arXiv:1707.06347, 2017. 4, 18
+[87] Siddhant Bikram Shah,
+Shuvam Shiwakoti,
+Maheep
+Chaudhary, and Haohan Wang.
+MemeCLIP: Leveraging
+CLIP Representations for Multimodal Meme Classifica-
+tion. In Proceedings of the 2024 Conference on Empirical
+Methods in Natural Language Processing, pages 17320–
+17332. Association for Computational Linguistics, 2024.
+17
+12
+
+
+[88] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junx-
+iao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK
+Li, Yang Wu, et al. Deepseekmath: Pushing the limits of
+mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 4, 18
+[89] Zhengliang Shi, Yuhan Wang, Lingyong Yan, Pengjie Ren,
+Shuaiqiang Wang, Dawei Yin, and Zhaochun Ren.
+Re-
+trieval Models Aren’t Tool-Savvy: Benchmarking Tool Re-
+trieval for Large Language Models. In Findings of the As-
+sociation for Computational Linguistics: ACL 2025, pages
+24497–24524. Association for Computational Linguistics,
+2025. 17, 20
+[90] Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik
+Narasimhan, and Shunyu Yao. Reflexion: Language agents
+with verbal reinforcement learning. Advances in neural in-
+formation processing systems, 36:8634–8652, 2023. 2
+[91] SimpleBench. SimpleBench. Dataset repository, 2024. Ac-
+cessed 24 November 2026. 20
+[92] Shuran Song, Samuel P. Lichtenberg, and Jianxiong Xiao.
+SUN RGB-D: A RGB-D Scene Understanding Benchmark
+Suite. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2015. 17
+[93] Zayne Sprague, Xi Ye, Kaj Bostrom, Swarat Chaudhuri,
+and Greg Durrett. MuSR: Testing the Limits of Chain-of-
+thought with Multistep Soft Reasoning. In International
+Conference on Learning Representations, pages 14670–
+14728, 2024. 17, 20
+[94] Hongjin Su, Howard Yen, Mengzhou Xia, Weijia Shi,
+Niklas Muennighoff, Han-yu Wang, Haisu Liu, Quan Shi,
+Zachary Siegel, Michael Tang, Ruoxi Sun, Jinsung Yoon,
+Sercan Arik, Danqi Chen, and Tao Yu. BRIGHT: A Real-
+istic and Challenging Benchmark for Reasoning-Intensive
+Retrieval. In International Conference on Learning Repre-
+sentations, pages 48941–48991, 2025. 17, 20
+[95] Alane Suhr, Stephanie Zhou, Ally Zhang, Iris Zhang, Hua-
+jun Bai, and Yoav Artzi. A Corpus for Reasoning about
+Natural Language Grounded in Photographs. In Proceed-
+ings of the 57th Annual Meeting of the Association for Com-
+putational Linguistics, pages 6418–6428. Association for
+Computational Linguistics, 2019. 17
+[96] Mirac Suzgun, Nathan Scales, Nathanael Schärli, Sebastian
+Gehrmann, Yi Tay, Hyung Won Chung, Aakanksha Chowd-
+hery, Quoc Le, Ed Chi, Denny Zhou, and Jason Wei. Chal-
+lenging BIG-Bench Tasks and Whether Chain-of-Thought
+Can Solve Them. In Findings of the Association for Com-
+putational Linguistics: ACL 2023, pages 13003–13051. As-
+sociation for Computational Linguistics, 2023. 17, 20
+[97] Bohan Tang, Dezhao Luo, Jianheng Liu, Jingxuan Chen,
+Shaogang Gong, Jianye Hao, Jun Wang, and Kun Shao. Be-
+yond syntax: Action semantics learning for app agents. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 9444–9454, 2026. 7
+[98] Yixuan Tang, Yi Yang, Allen Huang, Andy Tam, and Justin
+Tang. FinEntity: Entity-level Sentiment Classification for
+Financial Texts. In Proceedings of the 2023 Conference on
+Empirical Methods in Natural Language Processing, pages
+15465–15471. Association for Computational Linguistics,
+2023. 17, 20
+[99] M. H. Tessler, M. A. Bakker, D. Jarrett, H. Sheahan, M. J.
+Chadwick, R. Koster, G. Evans, L. Campbell-Gillingham,
+T. Collins, D. C. Parkes, M. Botvinick, and C. Summerfield.
+AI can help humans find common ground in democratic de-
+liberation. Science, 386(6719):eadq2852, 2024. 17, 20
+[100] Shengbang Tong, Ellis Brown, Penghao Wu, Sanghyun
+Woo, Manoj Middepogu, Sai Charitha Akula, Jihan Yang,
+Shusheng Yang, Adithya Iyer, Xichen Pan, Austin Wang,
+Rob Fergus, Yann LeCun, and Saining Xie. Cambrian-1:
+A Fully Open, Vision-Centric Exploration of Multimodal
+LLMs. In Advances in Neural Information Processing Sys-
+tems, pages 87310–87356. Curran Associates, Inc., 2024.
+17
+[101] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Mandlekar,
+Chaowei Xiao, Yuke Zhu, Linxi Fan, and Anima Anandku-
+mar. Voyager: An open-ended embodied agent with large
+language models. arXiv preprint arXiv:2305.16291, 2023.
+1, 2
+[102] Shenzhi Wang, Le Yu, Chang Gao, Chujie Zheng, Shix-
+uan Liu, Rui Lu, Kai Dang, Xiong-Hui Chen, Jianxin Yang,
+Zhenru Zhang, et al. Beyond the 80/20 rule: High-entropy
+minority tokens drive effective reinforcement learning for
+llm reasoning. Advances in Neural Information Processing
+Systems, 38:115452–115486, 2026. 3
+[103] Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni,
+Abhranil Chandra, Shiguang Guo, Weiming Ren, Aaran
+Arulraj, Xuan He, Ziyan Jiang, Tianle Li, Max Ku, Kai
+Wang, Alex Zhuang, Rongqi Fan, Xiang Yue, and Wenhu
+Chen. MMLU-Pro: A More Robust and Challenging Multi-
+Task Language Understanding Benchmark.
+In Advances
+in Neural Information Processing Systems, pages 95266–
+95290. Curran Associates, Inc., 2024. 16, 17, 20
+[104] Ziyu Wang, Ke Chen, Junyan Jiang, Yiyi Zhang, Maoran
+Xu, Shuqi Dai, Xianbin Gu, and Gus Xia.
+POP909: A
+Pop-song Dataset for Music Arrangement Generation. In
+Proceedings of the 21st International Society for Music In-
+formation Retrieval Conference, 2020. 17, 20
+[105] Zirui Wang, Mengzhou Xia, Luxi He, Howard Chen, Yi-
+tao Liu, Richard Zhu, Kaiqu Liang, Xindi Wu, Haotian
+Liu, Sadhika Malladi, Alexis Chevalier, Sanjeev Arora,
+and Danqi Chen.
+CharXiv: Charting Gaps in Realistic
+Chart Understanding in Multimodal LLMs. In Advances
+in Neural Information Processing Systems, pages 113569–
+113697. Curran Associates, Inc., 2024. 17
+[106] Zihan Wang, Kangrui Wang, Qineng Wang, Pingyue
+Zhang, Linjie Li, Zhengyuan Yang, Xing Jin, Kefan Yu,
+Minh Nhat Nguyen, Licheng Liu, et al. Ragen: Understand-
+ing self-evolution in llm agents via multi-turn reinforce-
+ment learning. arXiv preprint arXiv:2504.20073, 2025. 3
+[107] Zihan Wang, Chi Gui, Xing Jin, Qineng Wang, Licheng
+Liu, Kangrui Wang, Shiqi Chen, Linjie Li, Zhengyuan
+Yang, Pingyue Zhang, et al. Ragen-2: Reasoning collapse
+in agentic rl. arXiv preprint arXiv:2604.06268, 2026. 3
+[108] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny Zhou, et al.
+Chain-of-thought prompting elicits reasoning in large lan-
+guage models. Advances in neural information processing
+systems, 35:24824–24837, 2022. 1
+13
+
+
+[109] Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu,
+Beibin Li, Erkang Zhu, Li Jiang, Xiaoyun Zhang, Shaokun
+Zhang, Jiale Liu, et al. Autogen: Enabling next-gen llm
+applications via multi-agent conversation. arXiv preprint
+arXiv:2308.08155, 2023. 2
+[110] Shengguang Wu, Hao Zhu, Yuhui Zhang, Xiaohan Wang,
+and Serena Yeung-Levy.
+Automem: Automated learn-
+ing of memory as a cognitive skill.
+arXiv preprint
+arXiv:2607.01224, 2026. 6
+[111] xAI. RealWorldQA. Dataset card, 2024. 17
+[112] Zhiheng Xi, Yiwen Ding, Wenxiang Chen, Boyang Hong,
+Honglin Guo, Junzhe Wang, Xin Guo, Dingwen Yang,
+Chenyang Liao, Wei He, et al. Agentgym: Evaluating and
+training large language model-based agents across diverse
+environments. In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Volume
+1: Long Papers), pages 27914–27961, 2025. 2
+[113] Zhiheng Xi, Jixuan Huang, Chenyang Liao, Baodai Huang,
+Honglin Guo, Jiaqi Liu, Rui Zheng, Junjie Ye, Jiazheng
+Zhang, Wenxiang Chen, et al. Agentgym-rl: Training llm
+agents for long-horizon decision making through multi-turn
+reinforcement learning. arXiv preprint arXiv:2509.08755,
+2025. 3
+[114] Tianbao Xie, Danyang Zhang, Jixuan Chen, Xiaochuan Li,
+Siheng Zhao, Ruisheng Cao, Toh J Hua, Zhoujun Cheng,
+Dongchan Shin, Fangyu Lei, et al. Osworld: Benchmarking
+multimodal agents for open-ended tasks in real computer
+environments. Advances in Neural Information Processing
+Systems, 37:52040–52094, 2024. 1
+[115] Weijie Xu, Shixian Cui, Xi Fang, Chi Xue, Stephanie Eck-
+man, and Chandan K Reddy. SATA-Bench: Select All That
+Apply Benchmark for Multiple Choice Questions. In Pro-
+ceedings of the 32nd ACM SIGKDD Conference on Knowl-
+edge Discovery and Data Mining V.2, pages 10104–10113,
+2026. 17, 20
+[116] Yiheng Xu, Zekun Wang, Junli Wang, Dunjie Lu, Tian-
+bao Xie, Amrita Saha, Doyen Sahoo, Tao Yu, and Caiming
+Xiong. Aguvis: Unified pure vision agents for autonomous
+gui interaction. arXiv preprint arXiv:2412.04454, 2024. 2
+[117] Yifan Xu, Xiao Liu, Xinghan Liu, Jiaqi Fu, Jiayu Huang,
+Hanchen Zhang, Bohao Jing, Shudan Zhang, Yuting Wang,
+Yuxiao Dong, et al. Mobilerl: Online agentic reinforcement
+learning for mobile gui agents. In International Conference
+on Learning Representations, pages 35282–35315, 2026. 3,
+6, 7, 19
+[118] John Yang, Carlos Jimenez, Alexander Wettig, Kilian
+Lieret, Shunyu Yao, Karthik Narasimhan, and Ofir Press.
+Swe-agent: Agent-computer interfaces enable automated
+software engineering. Advances in Neural Information Pro-
+cessing Systems, 37:50528–50652, 2024. 2
+[119] Kaiyu Yang, Olga Russakovsky, and Jia Deng.
+Spa-
+tialSense:
+An Adversarially Crowdsourced Benchmark
+for Spatial Relation Recognition.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 2051–2060, 2019. 17
+[120] Mingyang Yao, Ke Chen, Shlomo Dubnov, and Taylor
+Berg-Kirkpatrick.
+BACHI: Boundary-Aware Symbolic
+Chord Recognition Through Masked Iterative Decoding on
+Pop and Classical Music. In Proceedings of the IEEE Inter-
+national Conference on Acoustics, Speech and Signal Pro-
+cessing (ICASSP), 2026. 17, 20
+[121] Shunyu Yao, Howard Chen, John Yang, and Karthik
+Narasimhan. Webshop: Towards scalable real-world web
+interaction with grounded language agents.
+Advances in
+Neural Information Processing Systems, 35:20744–20757,
+2022. 1
+[122] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak
+Shafran, Karthik Narasimhan, and Yuan Cao. React: Syn-
+ergizing reasoning and acting in language models. arXiv
+preprint arXiv:2210.03629, 2022. 1, 2
+[123] Jiabo Ye, Xi Zhang, Haiyang Xu, Haowei Liu, Junyang
+Wang, Zhaoqing Zhu, Ziwei Zheng, Feiyu Gao, Junjie Cao,
+Zhengxi Lu, et al. Mobile-agent-v3: Fundamental agents
+for gui automation.
+arXiv preprint arXiv:2508.15144,
+2025. 7
+[124] Fisher Yu, Haofeng Chen, Xin Wang, Wenqi Xian, Yingy-
+ing Chen, Fangchen Liu, Vashisht Madhavan, and Trevor
+Darrell. BDD100K: A Diverse Driving Dataset for Het-
+erogeneous Multitask Learning.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 2636–2645, 2020. 17
+[125] Licheng Yu, Patrick Poirson, Shan Yang, Alexander C.
+Berg, and Tamara L. Berg.
+Modeling Context in Refer-
+ring Expressions. In Computer Vision – ECCV 2016, pages
+69–85. Springer International Publishing, 2016. 17
+[126] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xi-
+aochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Lingjun Liu, et al. Dapo: An open-source llm rein-
+forcement learning system at scale. Advances in Neural In-
+formation Processing Systems, 38:113222–113244, 2026.
+3
+[127] Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi,
+and Yejin Choi. HellaSwag: Can a Machine Really Fin-
+ish Your Sentence?
+In Proceedings of the 57th Annual
+Meeting of the Association for Computational Linguistics,
+pages 4791–4800. Association for Computational Linguis-
+tics, 2019. 17, 20
+[128] Aohan Zeng, Mingdao Liu, Rui Lu, Bowen Wang, Xiao
+Liu, Yuxiao Dong, and Jie Tang. Agenttuning: Enabling
+generalized agent abilities for llms. In Findings of the As-
+sociation for Computational Linguistics: ACL 2024, pages
+3053–3077, 2024. 2
+[129] Jianguo Zhang, Tian Lan, Rithesh Murthy, Zhiwei Liu,
+Weiran Yao, Ming Zhu, Juntao Tan, Thai Hoang, Zuxin Liu,
+Liangwei Yang, et al. Agentohana: Design unified data and
+training pipeline for effective agent learning. arXiv preprint
+arXiv:2402.15506, 2024. 2
+[130] Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng,
+Xionghui Chen, Jiaqi Chen, Mingchen Zhuge, Xin Cheng,
+Sirui Hong, Jinlin Wang, et al. Aflow: Automating agen-
+tic workflow generation. In International Conference on
+Learning Representations, pages 34040–34077, 2025. 2
+[131] Linghua Zhang. Jev-mobile: Jev as an executor for mobile
+gui agents. arXiv preprint arXiv:2609.30186, 2026. 3, 7
+14
+
+
+[132] Peilin Zhao and Tong Zhang. Stochastic optimization with
+importance sampling for regularized loss minimization. In
+international conference on machine learning, pages 1–9.
+PMLR, 2015. 3
+[133] Bolei Zhou, Hang Zhao, Xavier Puig, Tete Xiao, Sanja Fi-
+dler, Adela Barriuso, and Antonio Torralba. Semantic Un-
+derstanding of Scenes Through the ADE20K Dataset. In-
+ternational Journal of Computer Vision, 127(3):302–321,
+2019. 17
+[134] Hanzhang Zhou, Xu Zhang, Panrong Tong, Jianan Zhang,
+Liangyu Chen, Quyu Kong, Chenglin Cai, Chen Liu,
+Yue Wang, Jingren Zhou, et al. Mai-ui technical report:
+Real-world centric foundation gui agents. arXiv preprint
+arXiv:2512.22047, 2025. 7
+[135] Tailin Zhou. Hierarchical self-improvement: A framework
+for task-specific evolvable agent harnesses. arXiv preprint
+arXiv:2608.08466, 2026. 6
+[136] Yifei Zhou, Andrea Zanette, Jiayi Pan, Sergey Levine,
+and Aviral Kumar.
+Archer:
+Training language model
+agents via hierarchical multi-turn rl.
+arXiv preprint
+arXiv:2402.19446, 2024. 3
+[137] Tong Zhu, Zhe Xu, Zefeng He, Yunkai Chai, Xuyang
+Hu, Dehong Zheng, Yun Luo, Yafu Li, Qi Zhang, and
+Yu Cheng.
+Intern-decision: Efficient multimodal deci-
+sion making with autoregressive masked language model-
+ing. arXiv preprint arXiv:2610.22131, 2026. 3
+15
+
+
+A. Agent Harness Details
+For games other than TextWorld, the harness enumerates
+the named actions exposed by the environment wrapper and
+maps the selected candidate to its native action identifier
+or key command. In TextWorld, Coin Collector uses com-
+plete commands as candidates, while Treasure Hunter and
+The Cooking Game construct commands through succes-
+sive choices of a command form and its required direction
+or objects. A command requiring two objects involves three
+decisions, with each subsequent choice conditioned on the
+preceding selections. Object candidates come from a vocab-
+ulary of up to 124 names extracted from observed text. The
+harness assembles the selected components into a complete
+command and submits it as a single environment action.
+For mobile GUI control, click and long-press candidates
+specify the operation, target name, and pixel bounds. In
+AndroidControl [50], candidate construction prioritizes ex-
+plicitly actionable UI elements, supplemented by eligible
+descendant elements and other visible targets. The menu
+contains at most 246 click and long-press candidates and
+nine general operations covering scrolling in four direc-
+tions, home navigation, back navigation, waiting, open-
+ing an app, and entering text.
+AndroidWorld [77] uses
+an environment-specific action menu that may also include
+Answer and Finish. For coordinate-based operations,
+candidates with the same operation type and execution point
+are deduplicated. Clicks and long presses execute at the
+center of the selected target’s bounds.
+B. Training Data Construction
+B.1. General Decision Data
+We combine PPLX v1.1 [71] data with additional text and
+visual examples, yielding 1,830,443 samples covering bi-
+nary verification, multiple-choice selection, and discrete
+scoring. Table 6 summarizes the counts by modality and
+decision type, while Table 7 provides the breakdown by
+source.
+Text data.
+We construct additional text data through pub-
+lic data conversion, programmatic synthesis, and language
+model generation. For ANLI [62], the premise and hypoth-
+esis form the context, and the original label supervises se-
+lection among entailment, contradiction, and neutrality. Di-
+rectly converted GPQA [80] and MMLU-Pro [103] exam-
+ples retain their original questions, options, and answers.
+Programmatic examples derive labels from executable rules
+or exact computations. Language models generate task vari-
+ants, including pairs in which changing a key fact alters the
+correct choice. Selected generated subsets undergo inde-
+pendent verification with the intended labels hidden, check-
+ing label consistency, ambiguity, and answer leakage.
+Table 6. General decision training samples by modality and type.
+Modality
+Binary
+Choice
+Score
+Total
+Text
+213,932 1,372,195 51,909 1,638,036
+Visual
+97,690
+84,716 10,001
+192,407
+Total
+311,622 1,456,911 61,910 1,830,443
+Records containing multiple questions are split into in-
+dividual samples sharing the same context. Binary judg-
+ments use the ordered candidates false and true, while
+discrete-scoring tasks retain their original score levels. Hard
+labels become one-hot targets, and existing soft targets are
+retained when no hard label is supplied. Candidate shuf-
+fling applies the same permutation to the target distribution.
+We exclude samples without usable supervision and those
+exceeding 8,192 input tokens after formatting and tokeniza-
+tion with the training pipeline.
+Visual data.
+We construct visual decision samples from
+the original task formats and annotations. Native binary
+judgments, multiple-choice questions, and discrete ratings
+retain their supervision, as in NLVR2, ScienceQA, and
+Harm-C/Harm-P. Some academic questions are rendered as
+full-page images, with one input format retained per source
+question. For structured annotations, highlighted regions
+in CORD and FUNSD are paired with semantic-category
+candidates, while RefCOCO and RefCOCOg pair referring
+expressions with candidate bounding boxes.
+Mind2Web
+uses operation goals and annotated positive and negative
+elements to construct target selection questions.
+Counts
+from ADE20K instance masks and selected SAT questions
+define integer candidates, with nearby values as distrac-
+tors. HPatches, SPair-71k, and FunKPoint supply geomet-
+ric, semantic-part, and functional-point correspondences
+for cross-image matching, respectively.
+For open-ended
+questions in CharXiv, InfographicVQA, and RealWorldQA,
+original answers provide positive examples and GPT-6.1-
+Sol [65] generates negatives. A separate model call verifies
+both using the image, question, and proposed answer, with
+the intended label hidden. We exclude ambiguous ques-
+tions, unsupported answers, and negatives equivalent to cor-
+rect answers, then convert each retained question–answer
+pair into a binary verification sample. Finally, we remove
+SAT counting examples whose source questions appear in
+other visual components and exclude identified overlaps
+with Decision Index v0.3 from RealWorldQA and Hateful-
+Memes.
+B.2. Game Demonstrations
+We construct 480,434 candidate-selection samples from ex-
+pert trajectories across the six BALROG [66] environments,
+covering 58 subtasks.
+Table 8 summarizes the dataset
+16
+
+
+Table 7. Training samples by source and modality. Counts include converted and synthetic examples associated with the listed sources or
+task families.
+Text data
+Visual data
+Source
+Samples Source
+Samples Source
+Samples Source
+Samples
+PPLX v1.1 [71]
+625,547 Habermas Machine [99]
+167 PPLX v1.1 [71]
+1,000 InfographicVQA [59]
+7,925
+ACOS [13]
+179,121 HellaSwag [127]
+18,281 ADE20K [133]
+3,884 Mind2Web [20]
+7,350
+Amazon ESCI [79]
+76,294 HLE [15]
+2 AI2D [42]
+3,194 NLVR2 [95]
+7,342
+ANLI [62]
+16,686 Home Appliance [7]
+8,530 BDD100K [124]
+1,207 Omni3D-SUNRGBD [12, 92]
+1,060
+API-Bank [49]
+15,543 HoVer [37]
+33,416 BLINK [22]
+940 PlotQA [60]
+9,016
+BANKING77 [14]
+15,991 iSarcasmEval [2]
+21,038 ChartQA [58]
+594 PrideMM [87]
+3,258
+BBH [96]
+40,194 Jev-Decisions [84]
+19,958 CharXiv [105]
+2,427 RealWorldQA [111]
+276
+BEV [8]
+70,426 MMLU-Pro [103]
+38,380 COCO [53]
+7,108 RefCOCO [125]
+5,540
+BFCL [70]
+18,307 MuSR [93]
+15,365 CORD [68]
+2,545 RefCOCOg [57]
+5,662
+BPoMP [1]
+1,440 New Yorker [29]
+22,212 CV-Bench [100]
+600 SAT [78]
+30,501
+BRIGHT [94]
+2,621 NLI4CT [39]
+18,823 FigureQA [40]
+6,692 ScienceQA [56]
+1,236
+cfcolor [64]
+1 PhishNChips [72]
+26,138 FunKPoint [46]
+489 SPair-71k [61]
+6,179
+ChessBench [82]
+61,854 POP909-CL [104, 120]
+21 FUNSD [36]
+6,285 SpatialSense [119]
+5,575
+CLadder [38]
+40,442 RAGTruth [63]
+35,213 Geo170K [24]
+6,000 TallyQA [3]
+7,694
+CLINC150+OOS [47]
+21,721 SATA-Bench [115]
+23,620 Geometry3K [55]
+1,721 TQA [43]
+1,266
+ContractNLI [45]
+17,033 ToolRet [89]
+12,898 GQA [35]
+32,850 VSR [54]
+1,343
+CRUXEval [26]
+1,833 VAST [5]
+30,214 Harm-C [73]
+1,263 Wild6D [23]
+884
+FinEntity [98]
+17,866 When2Call [81]
+15,726 Harm-P [73]
+1,991
+GPQA Diamond [80]
+53,109 WinoGrande [83]
+18,218 HatefulMemes [44]
+8,495
+GSM8K [18]
+3,787
+HPatches [10]
+1,015
+Total text samples
+1,638,036 Total visual samples
+192,407
+Table 8. BALROG demonstration data. Each sample corre-
+sponds to one supervised candidate selection.
+Environment
+Subtasks
+Samples
+BabyAI
+5
+40,000
+Baba Is AI
+40
+120,041
+MiniHack
+8
+123,058
+TextWorld
+3
+70,971
+Crafter
+1
+29,799
+NetHack
+1
+96,565
+Total
+58
+480,434
+composition.
+BabyAI, TextWorld, and Crafter use pro-
+grammatic experts, while Baba Is AI and NetHack use
+search-based experts. MiniHack primarily uses program-
+matic experts, with GPT-6.1-Sol providing demonstrations
+for CorridorBattle-Dark.
+We record pre-action observa-
+tions, executed actions, and environment feedback, then se-
+lect trajectories based on task completion or game progress.
+For Crafter, trajectories are selected by milestone attain-
+ment and progress, with samples drawn across action sit-
+uations and task stages. For NetHack, we retain 100 tra-
+jectories spanning 13 character roles, each with normal-
+ized progress of at least 20% and fewer than 2,000 origi-
+nal actions. The selected NetHack trajectories are verified
+through replay.
+We convert the selected demonstrations using the same
+Table 9. Mobile GUI demonstration data. Repeats denotes the
+number of times each sample is used per epoch. AC and AW de-
+note AndroidControl and AndroidWorld.
+Source
+Samples
+Repeats
+AC high-level
+74,576
+1
+AC step-level
+27,078
+1
+AW teachers
+12,446
+2
+decision interface as during agent interaction, mapping each
+demonstrated choice to the corresponding candidate to form
+a one-hot target. Conditional choices within a TextWorld
+command are counted as separate training samples. The
+NetHack expert can access the full map, and the Treasure
+Hunter expert in TextWorld can use the target object’s iden-
+tity.
+Student requests contain only the task description,
+agent-visible observations, and interaction history. Finally,
+we deduplicate samples by input and check label consis-
+tency. All training inputs fit within 16,384 tokens.
+B.3. Mobile GUI Demonstrations
+The mobile GUI training data combine AndroidControl hu-
+man demonstrations and successful AndroidWorld teacher
+trajectories. Table 9 reports the sample counts by source
+and their repetition factors. AndroidControl samples are
+constructed from its training split. High-level samples pro-
+vide the overall task goal, while step-level samples addition-
+ally include the instruction for the current step. For each
+17
+
+
+demonstration step, we construct candidates from the ob-
+served screen and UI, then map the reference action to a
+candidate. When several candidates validly match the ref-
+erence action, we choose the first in a fixed order. Sam-
+ples without a reliable action mapping, valid instructions,
+or valid screenshot and UI data are excluded. We use GPT-
+6.1-Sol to collect AndroidWorld demonstrations, excluding
+instances that match an evaluation instance in both task type
+and initialization seed. We retain 1,011 trajectories with full
+native reward, covering 102 of the 116 task types. We ver-
+ify each trajectory’s terminal reward, decision-time obser-
+vations, and correspondence between recorded candidates
+and executed actions. Only steps with verified action map-
+pings become supervised samples; other executed actions
+remain in the history used by subsequent steps.
+Both sources use the same decision-input representation
+as during agent interaction. A one-hot target supervises the
+selected operation and its target element when applicable.
+Inputs are fitted to a 32,768-token budget by removing the
+oldest complete history entries when necessary. If the re-
+quest still exceeds the budget after removing all history, we
+compress repeated UI fields using a reversible dictionary
+encoding and refit the input starting from the full history.
+C. Training Details
+C.1. Supervised Fine-Tuning
+During supervised fine-tuning, the language backbone and
+decision head are trainable, while the visual encoder
+and multimodal merger remain frozen.
+We minimize
+cross-entropy over candidate distributions, averaging losses
+equally across examples within each global batch. All runs
+use AdamW with moment coefficients (0.9, 0.999), weight
+decay 0.01, and gradient-norm clipping at 1.0. Training
+uses BF16 computation, FP32 gradient reductions, and gra-
+dient checkpointing. The learning rate increases linearly
+over the first 15% of updates, then follows cosine decay to
+10% of its peak value. Table 10 summarizes the settings.
+General decision training uses separate text and image
+batches, beginning with text-only updates and then alternat-
+ing the two modalities, with each example used once. Game
+and GUI adaptation start independently from Jev-Base and
+each train for one epoch on their respective demonstration
+mixtures. For GUI adaptation, an epoch includes the sam-
+ple repetitions specified in Table 9. In both adaptation runs,
+examples are grouped by input length within windows of
+8,192 samples, and the resulting global batches are shuffled.
+Adaptive microbatching and gradient accumulation main-
+tain the specified global batch size, with the final partial
+batch retained.
+Table 10. Supervised fine-tuning settings for general decision
+training and agent adaptation.
+Setting
+General
+Games
+GUI
+Initialization
+Qwen3.8-27B
+Jev-Base
+Jev-Base
+Global batch
+256
+512
+512
+Max. microbatch
+8
+8
+8
+Max. input (tokens)
+8,192
+16,384
+32,768
+Peak LR
+2 × 10−6
+2 × 10−6
+2 × 10−6
+Warm-up steps
+1,072
+140
+74
+Updates
+7,151
+939
+248
+Epochs
+1
+1
+1
+Max. image pixels
+1,638,400
+1,638,400 1,638,400
+C.2. Reinforcement Learning
+Reinforcement
+learning
+starts
+from
+the
+respective
+JevAgent-SFT
+policies
+for
+games
+and
+mobile
+GUI
+control. Each rollout batch contains B initial states, with
+G trajectories sampled independently from each state.
+Candidates are sampled from the policy distribution at
+temperature 1. Terminal rewards are standardized within
+each group to obtain episode advantages [88]. Each condi-
+tional choice contributes a clipped policy loss based on the
+ratio of its current-policy probability to its behavior-policy
+probability [86].
+The full-trajectory objective averages
+conditional-choice losses within each environment action,
+averages action losses within each episode, and gives
+episodes equal weight within each group.
+For online policy updates, we subsample environment
+actions from nonzero-advantage trajectories using the im-
+portance scores si,t defined in the main paper. We multiply
+these scores by a common scaling factor to obtain inclu-
+sion probabilities pi,t, constrained to [pmin, 1] for eligible
+actions. The lower bound pmin limits inverse-probability
+weights to 1/pmin. The scaling factor is determined by bi-
+section to target an expected retention ratio of ρ over all
+environment actions in the original rollout batch, when fea-
+sible under the probability bounds and the number of el-
+igible actions. Actions are sampled independently using
+Bernoulli draws, retaining all conditional choices and their
+complete inputs for each selected action. The mean loss of
+these choices is weighted by 1/pi,t [31], using the final in-
+clusion probability, which remains fixed during the policy
+update. Normalization retains the original action counts Ti
+and group size G, including the zero-advantage trajectories
+in the group count.
+Parameter freezing, numerical precision, and gradient
+clipping follow the SFT settings. We use AdamW with a
+constant learning rate of 10−6 and zero weight decay, per-
+forming one pass over the sampled online decisions per up-
+date. Table 11 summarizes the settings.
+18
+
+
+Table 11. Reinforcement learning settings for the main experi-
+ments. The batch size is 8 for Crafter and 16 otherwise.
+Setting
+Games
+GUI
+Learning rate
+10−6
+10−6
+Batch size B
+16
+16
+Group size G
+8
+16
+Ratio clipping ϵ
+0.2
+0.2
+Max. microbatch
+2
+1
+Max. input (tokens)
+16,384
+32,768
+Retention ratio ρ
+0.25
+0.25
+Min. probability pmin
+0.05
+0.05
+D. Additional Experimental Results
+D.1. Evaluation Details
+For BALROG, normalized progress is first averaged over
+episodes within each subtask, then equally across subtasks
+within each environment. For AndroidControl, we follow
+the action-matching criteria of MobileRL [117] to evalu-
+ate complete actions under high-level task instructions. The
+predicted operation type must match the reference.
+For
+clicks and long presses, the reference point must lie within
+the selected target’s pixel bounds, including the bound-
+ary.
+Scroll directions and application names require ex-
+act matches. Input text is evaluated using case-insensitive
+word-set F1 after whitespace tokenization and is considered
+correct when F1 > 0.5. Technical failures remain in the
+evaluation denominator. AndroidWorld uses a fixed evalua-
+tion suite with seed 30 and one instance for each of the 116
+task types. We report task success rate, counting only fully
+completed tasks as successes. All 116 instances remain in
+the denominator, including episodes that fail because of sys-
+tem errors.
+D.2. Decision Index Text Results
+Table 12 reports the results of four 27B models on all
+43 benchmarks in the public Text suite of Decision In-
+dex v0.3 [7]. The table presents each benchmark’s native
+metric multiplied by 100. Among these benchmarks, 37
+contribute to the five capability-area scores and the over-
+all index through chance correction and weighted aggrega-
+tion; the remaining six are auxiliary benchmarks excluded
+from aggregation.
+Compared with Qwen3.8-SFT, which
+uses the same backbone and general training data, Jev-Base
+improves on 32 of the 37 contributing benchmarks.
+Its
+gains include 7.58 points on MuSR, 5.15 on GSM8K, 4.78
+on BBH, and 2.60 on When2Call, demonstrating improve-
+ments across reasoning and tool-use tasks. These gains are
+not uniform across benchmarks: Qwen3.8-SFT performs
+better on iSarcasmEval and HellaSwag, while PPLX-v1.1
+leads on GPQA Diamond and CRUXEval.
+D.3. Qualitative Results
+Figure 3 (top) presents eight selected decisions from a 389-
+action Crafter episode that unlocks 20 of 22 achievements.
+The sequence covers resource collection, workbench place-
+ment, and the crafting of wooden, stone, and iron equip-
+ment. The observations and inventory show the prerequi-
+sites for later actions: a wooden pickaxe is available be-
+fore stone collection, and iron equipment is crafted with
+the required materials and nearby facilities. These selected
+decisions illustrate how direct candidate selection supports
+resource accumulation and tool progression during long-
+horizon interaction.
+Figure 3 (bottom) presents six selected decisions from
+an 18-action successful episode in Baba Is AI. The agent
+breaks WALL IS STOP, crosses the wall, and moves the
+BALL word tile to form BALL IS WIN, before reaching
+the ball to complete the task. Although the candidate set
+remains fixed at five actions, the active rules and object po-
+sitions change throughout the episode. This example illus-
+trates how successive candidate choices coordinate rule ma-
+nipulation and navigation to establish the conditions for task
+completion.
+Figure 4 presents 11 decisions from an AndroidWorld
+file-deletion task, including the final Finish decision.
+Candidate sets vary with the interface, ranging from 20 to
+113 options in the displayed states. The agent navigates to
+the Notifications folder, switches to list view, and scrolls
+to locate the requested file. At step 8, the displayed candi-
+dates distinguish both the operation and its target: clicking
+the requested file, long-pressing it, and long-pressing a sim-
+ilarly named file. The agent selects the long press on the
+requested file, then deletes it, confirms the operation, and
+selects Finish after the interface updates. This sequence
+illustrates goal-directed multistep execution through candi-
+date selection, coordinating navigation, target selection, and
+task termination.
+19
+
+
+Table 12. Detailed results on the public Text suite of Decision Index v0.3. All models have 27B parameters. Scores use the listed native
+metrics and are multiplied by 100.
+Benchmark
+N
+Metric
+Qwen3.8
+Qwen3.8-SFT
+PPLX-v1.1
+Jev-Base
+Knowledge & Reasoning
+GPQA Diamond [80]
+196
+Acc.
+46.43
+52.04
+57.14
+54.08
+GSM8K [18]
+2,638
+Acc.
+37.60
+70.17
+76.42
+75.32
+ChessBench [82]
+5,000
+Acc.
+16.66
+32.90
+17.70
+33.62
+MuSR [93]
+752
+Acc.
+61.70
+67.29
+70.35
+74.87
+SATA-Bench [115]
+1,650
+Case acc.
+23.39
+37.45
+28.24
+39.82
+CRUXEval [26]
+570
+Acc.
+56.84
+73.86
+85.79
+82.28
+CLadder [38]
+5,000
+Acc.
+61.88
+96.44
+79.56
+96.98
+HLE [15]
+501
+Acc.
+11.60
+15.40
+16.40
+16.00
+MMLU-Pro [103]
+12,032
+Acc.
+59.25
+68.36
+70.99
+70.70
+BBH [96]
+5,507
+Acc.
+69.93
+84.60
+84.00
+89.38
+WinoGrande [83]
+1,267
+Acc.
+79.72
+91.87
+92.50
+92.90
+Language Understanding
+ContractNLI [45]
+123
+Macro F1
+75.36
+77.58
+78.42
+80.30
+ANLI [62]
+3,200
+Macro F1
+66.92
+72.79
+74.41
+74.16
+HellaSwag [127]
+10,042
+Acc.
+93.11
+94.83
+93.29
+94.11
+ACOS [13]
+1,565
+Review F1
+20.66
+57.89
+28.43
+59.22
+FinEntity [98]
+979
+Macro F1
+79.35
+94.23
+95.27
+94.31
+iSarcasmEval [2]
+4,600
+Sarcasm F1
+45.83
+64.98
+71.04
+62.06
+VAST [5]
+3,006
+Macro F1
+51.74
+81.89
+76.71
+80.90
+NLI4CT [39]
+5,500
+Macro F1
+78.23
+84.11
+84.93
+86.50
+RAGTruth [63]
+2,700
+Hallucination F1
+55.81
+85.92
+83.34
+86.42
+Retrieval & Classification
+BANKING77 [14]
+3,080
+Macro F1
+76.87
+82.67
+80.49
+81.88
+CLINC150+OOS [47]
+5,500
+Macro F1
+85.79
+94.94
+91.49
+95.21
+BRIGHT [94]
+220
+nDCG@10
+50.28
+47.97
+50.86
+48.88
+Amazon ESCI [79]
+5,000
+Macro F1
+53.02
+61.88
+60.48
+62.43
+PhishNChips [72]
+2,000
+Acc.
+73.45
+79.90
+73.10
+81.70
+HoVer [37]
+4,000
+Acc.
+73.25
+89.75
+74.08
+90.22
+Tools & Automation
+BFCL [70]
+1,694
+Case acc.
+97.46
+97.23
+97.23
+97.52
+ToolRet [89]
+685
+nDCG@10
+66.59
+68.52
+67.79
+68.66
+API-Bank [49]
+508
+Acc.
+83.00
+87.15
+85.77
+87.94
+Home appliances [7]
+88
+Case acc.
+48.86
+96.59
+80.68
+97.73
+When2Call [81]
+3,652
+Acc.
+76.29
+77.96
+73.69
+80.56
+Arts & Human Taste
+BPoMP [1]
+5,000
+Acc.
+90.60
+94.48
+95.22
+96.26
+Humicroedit [32]
+2,628
+Acc.
+60.35
+60.73
+61.26
+62.56
+POP909-CL [104, 120]
+2,000
+Acc.
+7.54
+66.28
+57.01
+72.35
+cfcolor [64]
+5,000
+Acc.
+61.46
+65.28
+64.70
+65.48
+Habermas Machine [99]
+1,676
+Acc.
+42.36
+42.60
+42.30
+46.12
+New Yorker [29]
+528
+Acc.
+69.32
+78.22
+75.00
+77.84
+Auxiliary Benchmarks
+RouterBench [33]
+10,000
+Quality
+79.92
+79.88
+79.83
+79.75
+SGD/SGD-X [48, 76]
+2,500
+Macro F1
+53.91
+50.06
+33.42
+55.56
+MMLU [28]
+14,033
+Acc.
+81.93
+85.65
+87.74
+87.29
+ARC-Easy [17]
+2,376
+Acc.
+98.70
+99.07
+99.33
+99.07
+ARC-Challenge [17]
+1,172
+Acc.
+96.33
+96.59
+97.01
+96.84
+SimpleBench [91]
+10
+Acc.
+20.00
+30.00
+50.00
+60.00
+20
+
+
+Step 6
+Collect wood
+Input excerpt
+Observation
+You face tree at your 
+front.
+cow 2 steps to your 
+north-west
+...
+Inventory / status
+You have nothing in 
+your inventory.
+health: 9/9
+energy: 9/9
+Recent actions
+Move North
+Move East
+Candidates
+17 total
+#003
+Move North
+<0.01%
+#004
+Move South
+<0.01%
+#005
+Do
+>99.99%
+...
+Step 63
+Place a workbench
+Input excerpt
+Observation
+You face grass at your 
+front.
+stone 2 steps to your 
+north-east
+...
+Inventory / status
+wood: 8
+health: 9/9
+drink: 7/9
+energy: 9/9
+Recent actions
+Move South
+Do
+Candidates
+17 total
+#001
+Move West
+0.46%
+#004
+Move South
+0.45%
+#008
+Place Table
+98.72%
+...
+Step 65
+Make a wood pickaxe
+Input excerpt
+Observation
+You face table at your 
+front.
+stone 2 steps to your 
+north-east
+...
+Inventory / status
+wood: 5
+wood_sword: 1
+health: 9/9
+drink: 7/9
+Recent actions
+Place Table
+Make Wood Sword
+Candidates
+17 total
+#001
+Move West
+0.01%
+#002
+Move East
+0.03%
+#011
+Make Wood 
+Pickaxe
+99.96%
+...
+Step 68
+Collect stone
+Input excerpt
+Observation
+You face stone at 
+your front.
+table 2 steps to your 
+south
+...
+Inventory
+wood: 4
+wood_pickaxe: 1
+wood_sword: 1
+...
+Recent actions
+Move North
+Move East
+Candidates
+17 total
+#001
+Move West
+<0.01%
+#004
+Move South
+<0.01%
+#005
+Do
+>99.99%
+Step 73
+Make a stone pickaxe
+Input excerpt
+Observation
+You face path at your 
+front.
+table 2 steps to your 
+south-west
+...
+Inventory
+wood: 3
+stone: 1
+wood_pickaxe: 1
+...
+Recent actions
+Move East
+Do
+Candidates
+17 total
+#001
+Move West
+2.60%
+#004
+Move South
+45.38%
+#012
+Make Stone 
+Pickaxe
+51.71%
+...
+Step 122
+Collect iron
+Input excerpt
+Observation
+You face iron at your 
+front.
+coal 2 steps to your 
+south
+...
+Inventory
+wood: 2
+stone: 7
+coal: 1
+stone_pickaxe: 1
+Recent actions
+Do
+Move East
+Candidates
+17 total
+#001
+Move West
+0.21%
+#003
+Move North
+0.70%
+#005
+Do
+99.08%
+...
+Step 198
+Make an iron pickaxe
+Input excerpt
+Observation
+furnace 1 step to 
+your west
+table 2 steps to your 
+south-east
+...
+Inventory
+wood: 1
+coal: 1
+iron: 1
+stone_pickaxe: 1
+Recent actions
+Move West
+Place Furnace
+Candidates
+17 total
+#002
+Move East
+4.01%
+#003
+Move North
+3.19%
+#013
+Make Iron 
+Pickaxe
+90.88%
+...
+Step 312
+Make an iron sword
+Input excerpt
+Observation
+furnace 1 step to 
+your west
+table 2 steps to your 
+south-east
+...
+Inventory
+wood: 1
+coal: 1
+iron: 2
+iron_pickaxe: 1
+Recent actions
+Move South
+Move South
+Candidates
+17 total
+#002
+Move East
+2.21%
+#004
+Move South
+1.54%
+#016
+Make Iron 
+Sword
+96.21%
+wood: 0 → 1
+table placed; wood: 8 → 6
+wood_pickaxe: 0 → 1
+stone: 0 → 1
+stone_pickaxe: 0 → 1
+iron: 0 → 1
+iron_pickaxe: 0 → 1
+iron_sword: 0 → 1
+Crafter: decisions across resource and tool progression
+JEV
+Achievements: 20/22
+Task: Complete achievements through exploration, resource collection, and crafting.
+Green marks selected actions and their effects. Screens show pre-action observations; step numbers follow the original episodes.
+Baba Is AI: decisions that change the rules
+JEV
+Task completed
+Task: Change the rules, cross the wall, and reach an object defined as WIN.
+Step 1
+Approach the rule
+Input excerpt
+Active rules
+wall is stop
+baba is you
+Objects on the map
+wall 1 step to the right
+rule `stop` 2 step to the 
+left and 3 step up
+Recent actions
+(episode start)
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+>99.99%
+#002
+right
+<0.01%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+Move toward the STOP text
+...
+Step 5
+Break WALL IS STOP
+Input excerpt
+Active rules
+wall is stop
+baba is you
+Objects on the map
+rule `stop` 1 step up
+wall 3 steps to the right
+ball 7 steps to the right 
+and 1 step up
+Recent actions
+left, left
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+>99.99%
+#002
+right
+<0.01%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+WALL IS STOP is no longer active
+...
+Step 8
+Cross the wall
+Input excerpt
+Active rules
+baba is you
+Objects on the map
+wall 1 step to the right
+ball 5 steps to the right
+rule `ball` 4 steps to the 
+right and 2 steps down
+Recent actions
+right, right
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+<0.01%
+#002
+right
+>99.99%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+Move onto the former barrier
+Step 15
+Push BALL upward
+Input excerpt
+Active rules
+baba is you
+Objects on the map
+rule `ball` 1 step up
+rule `is` 1 step to the right 
+and 4 step up
+rule `win` 2 steps to the 
+right and 4 step up
+Recent actions
+down, right
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+>99.99%
+#002
+right
+<0.01%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+Move BALL toward IS WIN
+...
+Step 17
+Form BALL IS WIN
+Input excerpt
+Active rules
+baba is you
+Objects on the map
+rule `ball` 1 step up
+rule `is` 1 step to the right 
+and 2 step up
+rule `win` 2 steps to the 
+right and 2 step up
+Recent actions
+up, up
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+99.98%
+#002
+right
+0.01%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+BALL IS WIN becomes active
+Step 18
+Reach the ball
+Input excerpt
+Active rules
+ball is win
+baba is you
+Objects on the map
+ball 1 step to the right
+rule `ball` 1 step up
+rule `win` 2 steps to the 
+right and 1 step up
+Recent actions
+up, up
+Candidates
+#000
+idle
+<0.01%
+#001
+up
+<0.01%
+#002
+right
+>99.99%
+#003
+down
+<0.01%
+#004
+left
+<0.01%
+Task completed
+Figure 3. Qualitative examples in Crafter (top) and Baba Is AI (bottom). Selected steps show pre-action observations, input excerpts,
+and candidate probabilities. Crafter displays three of 17 candidates, while Baba Is AI displays all five. Green marks selected actions and
+their effects. Step numbers follow the original episodes; probabilities are normalized over the full candidate set.
+21
+
+
+AndroidWorld: a complete decision trajectory
+Task: Delete q2a8_fancy_banana.mp3 from the Notifications folder.
+Selected candidate and action target
+1
+Home screen
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+scroll_region, direction: up
+Current UI nodes
+... id: 81:1
+class: ScrollView
+box: [0,0,1080,2400] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+51 total
+#30
+0.41%
+Scroll up
+in ScrollView
+#31
+84.46%
+Scroll down
+in ScrollView
+#47
+14.23%
+Open app
+2
+App drawer
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+scroll_region, direction: up
+scroll_region, direction: down
+Current UI nodes
+... id: 81:19
+text: Files
+box: [57,1670,298,1985] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+88 total
+#32
+99.89%
+Click
+Files
+#34
+<0.01%
+Click
+Gmail
+#52
+<0.01%
+Click
+Gallery
+3
+Downloads
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+scroll_region, direction: down
+click, x: 177, y: 1827
+Current UI nodes
+... id: 91:5
+desc: Show roots
+box: [0,128,147,254] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+43 total
+#1
+<0.01%
+Click
+More options
+#3
+0.04%
+Click
+Search
+#5
+99.90%
+Click
+Show roots
+4
+Storage menu
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 177, y: 1827
+click, x: 73, y: 191
+Current UI nodes
+... id: 91:20
+text: sdk_gphone64_x86_64
+box: [168,1272,714,1323] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+33 total
+#11
+<0.01%
+Click
+Audio
+#13
+<0.01%
+Click
+Downloads
+#14
+99.94%
+Click
+sdk_gphone64_
+x86_64
+5
+Device storage
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 73, y: 191
+click, x: 441, y: 1297
+Current UI nodes
+... id: 91:45
+text: Notifications
+box: [188,1312,397,1363] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+98 total
+#48
+<0.01%
+Click
+Pictures
+#50
+<0.01%
+Click
+Podcasts
+#64
+98.87%
+Click
+Notifications
+6
+Notifications: grid
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 441, y: 1297
+click, x: 292, y: 1337
+Current UI nodes
+... id: 91:15
+desc: List view
+box: [890,525,1017,651] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+79 total
+#3
+38.45%
+Click
+Search
+#4
+55.57%
+Click
+List view
+#69
+5.72%
+Scroll down
+7
+Notifications: list
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 292, y: 1337
+click, x: 953, y: 588
+Current UI nodes
+... id: 91:6
+text: Notifications
+box: [189,155,496,226] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+99 total
+#5
+9.44%
+Click
+Search
+#88
+0.09%
+Scroll up
+#89
+90.14%
+Scroll down
+8
+Target file
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 953, y: 588
+scroll, direction: down
+Current UI nodes
+... id: 91:63
+text: q2a8_fancy_banana.mp3
+box: [189,1996,660,2053] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+109 total
+#68
+0.17%
+Click
+q2a8_fancy_
+banana.mp3
+#69
+99.47%
+Long press
+q2a8_fancy_
+banana.mp3
+#79
+<0.01%
+Long press
+edited_q2a8_
+fancy_banana.mp3
+9
+File selected
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+scroll, direction: down
+long_press, x: 424, y: 2024
+Current UI nodes
+... id: 91:7
+desc: Delete
+box: [827,128,954,254] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+113 total
+#1
+<0.01%
+Click
+Grid view
+#5
+99.96%
+Click
+Delete
+#6
+<0.01%
+Click
+Cancel
+10 Delete confirmation
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+long_press, x: 424, y: 2024
+click, x: 890, y: 191
+Current UI nodes
+... id: 92:4
+text: OK
+box: [800,1232,968,1358] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+20 total
+#1
+99.995%
+Click
+OK
+#2
+<0.01%
+Click
+CANCEL
+#19
+<0.01%
+Finish
+Task complete
+11 File removed
+Decision input
+(excerpt)
+Task
+Delete ...
+q2a8_fancy_banana.mp3 ...
+Action history
+...
+click, x: 890, y: 191
+click, x: 884, y: 1295
+Current UI nodes
+... id: 91:6
+text: Notifications
+box: [189,155,496,226] ...
+Question
+Choose the next operation
+to advance the user goal. ...
+Candidates
+109 total
+#4
+0.05%
+Click
+Search
+#99
+0.04%
+Scroll down
+#108
+99.89%
+Finish
+Task complete
+Task completed
+JEV
+Figure 4. File deletion in AndroidWorld. Each displayed decision includes the pre-action screenshot, input excerpts, and three candidate
+options. Green marks the selected option and its target when applicable. Probabilities are normalized over the full candidate set.
+22

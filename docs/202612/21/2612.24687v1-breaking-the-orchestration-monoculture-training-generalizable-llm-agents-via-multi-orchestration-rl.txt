@@ -1,0 +1,2597 @@
+Breaking the Orchestration Monoculture:
+Training Generalizable LLM Agents via Multi-Orchestration RL
+Zijing Zhang1,2,†, Xufang Luo2,‡, Zhiyuan He2, Dongsheng Li2, Yuqing Yang2
+1Peking University
+2Microsoft Research Asia
+Abstract
+Reinforcement learning (RL) has become the dominant paradigm for training LLM-based agents
+on tool-use tasks, yet most existing work trains under a single fixed orchestration such as ReAct
+throughout the RL process. Orchestrations are not neutral wrappers: they encode distinct inductive
+biases in problem decomposition and tool use, yielding complementary task type specific strengths.
+This orchestration monoculture therefore prevents agents from learning jointly from diverse reasoning
+strategies and limits generalization across tasks. We therefore introduce Multi-Orchestration Rein-
+forcement Learning (MORL), which jointly trains a shared policy over a fixed pool of structurally
+diverse orchestrations through independent per-orchestration GRPO groups. We further observe that
+the training value of an orchestration drifts as the policy’s capability grows, so early winners may
+cap the long-run ceiling or even collapse, while complex orchestrations only pay off once the policy
+can exploit them. We further propose D-MORL, which uses Discounted-UCB (D-UCB) to eﬀiciently
+select a subset of orchestrations. D-MORL reallocates rollout budget toward currently valuable or-
+chestrations while keeping temporarily degraded or initially disadvantaged orchestrations recoverable
+through exploration. On seven Search QA benchmarks, MORL outperforms a rollout-matched single-
+orchestration baseline by 5.3 EM points on average, with notable gains on OOD multi-hop sets (+7.8
+on Bamboogle, +5.7 on MuSiQue). It also achieves consistent improvements on ALFWorld and Web-
+Shop, demonstrating strong task generalizability and robust orchestration adaptability across model
+sizes and domains.
+1
+Introduction
+Training LLM-based agents to use external tools via reinforcement learning (RL) has gained sig-
+nificant momentum since the success of outcome-supervised RL for mathematical reasoning [Guo
+et al., 2025]. A growing body of work demonstrates that RL can train agents to invoke search
+engines [Jin et al., 2025, Feng et al., 2025, Sun et al., 2025], execute SQL queries [Li et al., 2023],
+navigate web interfaces [Yao et al., 2022, Li et al., 2026a], and complete complex multi-step tasks
+through extended interactive trajectories.
+Most of these pipelines commit to a single orchestration, such as ReAct [Yao et al., 2023], Re-
+flexion [Shinn et al., 2023], or Plan-and-Solve [Wang et al., 2023a], and keep it fixed throughout
+training, an orchestration monoculture. The choice of reasoning scaffold is thus a hidden hyperpa-
+rameter of agentic RL, one that is almost never exposed to optimization. What is less noticed is
+that even when the community does optimize this choice, it does so statically. Practitioners pick
+an orchestration by hand; automated approaches search over workflow structures offline against a
+† Work done during an internship at Microsoft Research Asia. Contact: zijingzhang@stu.pku.edu.cn.
+‡ Corresponding author.
+* Code is available at https://github.com/zzjweb/AgentMORL.
+1
+arXiv:2612.24687v1  [cs.LG]  15 Dec 2026
+
+
+Figure 1: Existing pipelines treat orchestration as a static, one-shot choice fixed before training
+(left), while MORL maintains a diverse orchestration pool and the self-evolving curriculum uses
+D-UCB to adapt training-time allocation as orchestration rewards drift and arms degrade (right).
+frozen policy [Zhang et al., 2024, Hu et al., 2024, Shang et al., 2024]; and recent self-evolving agent
+systems rewrite their own scaffolding in an offline outer loop driven by an external evaluator [Zhang
+et al., 2025b, Hebbar et al., 2026]. All of these paradigms evolve the orchestration only at test time,
+on a static policy that is about to change.
+An orchestration is not a neutral wrapper: each one encodes a distinct inductive bias about how
+to decompose a problem and when to invoke tools, so different orchestrations yield their largest gains
+on different task types. A decomposition-heavy scaffold helps compositional multi-hop questions
+but adds little to single-hop recall, while a verification-heavy one pays off mainly when evidence
+conflicts. These differences give rise to complementary strengths: no single scaffold is best suited
+to every task, and a diverse pool exposes the policy to complementary reasoning strategies during
+training.
+We therefore introduce Multi-Orchestration Reinforcement Learning (MORL), which jointly
+trains a shared policy on a fixed pool of structurally diverse orchestrations. An LLM prepares the
+pool offline as executable code. For each training query, every orchestration defines an independent
+GRPO rollout group with per-group advantage normalization, and all groups jointly update the
+shared policy. Rather than committing to a single reasoning scaffold, MORL allows the policy
+to learn from multiple orchestrations on the same training queries without changing the reward
+function or the underlying RL algorithm.
+At the same time, the training value of an orchestration is not stationary. During RL, the
+policy’s capability improves, and the effectiveness of different orchestrations can drift with it. Early
+in training, a simple linear loop may yield the highest reward; as capability grows, complex scaffolds
+that initially produced little reward can improve substantially. Our training dynamics show that
+ReAct can enter training with the highest reward yet undergo tool atrophy on small models, while
+other orchestrations improve over training. Static selection therefore falls into an early-winner trap:
+it commits to a scaffold that looks best at the starting line but may subsequently degrade. A fixed
+allocation cannot track these changes in reward dynamics and orchestration stability.
+If the training-time value of an orchestration drifts with capability, the curriculum over orches-
+trations should evolve with it. We therefore introduce the self-evolving orchestration curriculum: a
+fixed pool whose training-time allocation is routed online by the policy’s own reward stream, with
+2
+
+
+no external evaluator in the loop. We formulate orchestration routing as a non-stationary ban-
+dit during training and instantiate the curriculum as D-MORL with Discounted-UCB (D-UCB)
+routing [Garivier and Moulines, 2011].
+D-UCB maintains discounted reward statistics for each
+orchestration and reallocates the rollout budget toward the currently most valuable orchestrations,
+while its exploration bonus keeps degraded scaffolds recoverable.
+We evaluate on three task domains: open-domain QA with search (seven benchmarks), em-
+bodied planning (ALFWorld), and web navigation (WebShop). MORL improves over the rollout-
+matched single-orchestration baseline by 5.3 EM points on average on Search QA (43.3% vs. 38.0%
+with Qwen2.5-3B-Ins), with improvements on out-of-distribution multi-hop sets, and held-out-
+orchestration tests show substantially smaller degradation under unseen test-time formats. Under
+a fixed data budget, D-MORL retains performance close to uniform MORL with about three fifths
+of the rollouts per training query. Under a matched total rollout budget, reinvesting the saved
+rollouts into additional training queries yields modest further improvements.
+Our contributions are:
+• Phenomenon. We identify two empirical properties of orchestrations during RL: they encode
+distinct inductive biases with complementary task aﬀinities, and their reward dynamics can drift
+or degrade as the policy’s capability changes.
+• Framework.
+We propose MORL for joint multi-orchestration training and the self-evolving
+orchestration curriculum, instantiated as D-MORL with D-UCB routing: a fixed pool whose
+training-time allocation evolves online from the policy’s own reward stream.
+• Evidence. Across three task domains and two model scales, MORL delivers two-level gener-
+alization (across tasks and across unseen orchestrations), and joint training yields net-positive
+cross-orchestration transfer that pure test-time scaffold selection cannot explain.
+2
+Related Work
+Agentic RL for LLMs.
+Applying reinforcement learning with verifiable rewards (RLVR) [Guo
+et al., 2025] to tool-augmented LLM agents has been explored across interactive settings: search
+agents that interleave retrieval with reasoning [Jin et al., 2025, Chen et al., 2025, Sun et al., 2025,
+Wang et al., 2025b], navigation and embodied control with stabilized long-horizon training [Feng
+et al., 2025, Yao et al., 2022, Shridhar et al., 2021, Li et al., 2026a], and general-purpose tool
+use [Wang et al., 2025a]. These works share one characteristic: a single, fixed orchestration format
+throughout training. MORL is orthogonal and complementary: it enriches the rollout distribution
+with multiple orchestrations and lets their allocation evolve with the policy.
+Agent orchestration and its optimization.
+Orchestrations structure how agents decompose long-
+horizon tasks, from interleaving reasoning with action [Yao et al., 2023], iterative self-correction [Shinn
+et al., 2023], and pre-execution planning [Wang et al., 2023a] to role-based multi-agent pipelines [Wu
+et al., 2023, Hong et al., 2024, Qian et al., 2024] and RL-trained multi-agent systems [Feng et al.,
+2026, Hong et al., 2025]. A complementary line optimizes the orchestration structure itself: work-
+flow search over code or modular components [Zhang et al., 2024, Hu et al., 2024, Shang et al., 2024,
+Dang et al., 2025], and self-evolving systems that rewrite their scaffolding in an offline outer loop
+or update harness and weights jointly [Zhang et al., 2025b, Hebbar et al., 2026, Gao et al., 2025].
+These paradigms evolve offline or at test time against an effectively frozen policy, with an exogenous
+signal from an external evaluator or meta-agent. The closest training-time counterpart, PATS [Shi
+et al., 2026], adapts textual skill entries in the prompt during RL and compresses them away as
+they are internalized. Our self-evolving curriculum differs on three axes: the evolving object is the
+3
+
+
+Orchestration Pool Construction
+A strong LLM generates an orchestration pool of M 
+distinct agent strategies.
+Multi-Orchestration Rollout and Optimization
+For each query q, N trajectories are sampled independently under 
+each orchestration. Advantages are computed within each group, 
+then all groups contribute to one gradient update.
+Aggregate gradient from all M Orchestrations
+Adaptive Orchestration Scheduling
+Given a rollout budget G, select the most promising 
+orchestration and allocate budget proportionally.
+Top-K  selection Sq
+Budget Allocation
+Score Calculation
+D-UCB 
+Score
+Agent Execution 
+Strategies
+Coding LLM
+SP
+System
+Prompt
+Each Orchestration �  is a Triple : 
+1
+2
+3
+Model Update
+Update Statistics
+Model Update
+FS
+Format
+Specc
+IP
+Interaction
+Pattern
+Figure 2: Overview of MORL: (1) a closed-source LLM generates the orchestration pool offline; (2)
+each training query launches independent rollout groups per orchestration with per-group GRPO
+normalization; (3) D-MORL evolves the curriculum by adaptively allocating the rollout budget
+across orchestrations as the policy’s capability drifts.
+allocation over structurally diverse orchestrations rather than prompt content or scaffold code; the
+goal is maintained diversity for generalization rather than internalization and compression; and the
+signal is endogenous, namely the policy’s own reward stream.
+Data augmentation and curriculum learning.
+Broader training distributions yield more robust
+generalization, from bootstrapped instructions and curated agent trajectories in SFT [Wang et al.,
+2023b, Chen et al., 2023, Zeng et al., 2023, Longpre et al., 2023] to environment randomization in
+robot RL [Tobin et al., 2017] and mixed off-policy/on-policy rollouts in agent RL [Yan et al., 2025].
+MORL diversifies at the orchestration level instead: the same query is presented under multiple
+reasoning templates, injecting diversity into the online rollout distribution at no additional data
+cost. The curriculum view further connects to curriculum learning [Bengio et al., 2009] and self-
+paced learning [Kumar et al., 2010], where the learner’s own signal schedules the training data;
+we schedule reasoning structures rather than instances, driven by verifiable rewards rather than
+instance loss.
+3
+Method: Multi-Orchestration RL
+3.1
+Problem Formulation
+We consider an LLM agent πθ interacting with an environment E over multiple turns. A trajectory
+is τ = (s0, a0, o0, s1, a1, o1, . . . , sT ), where st is the state, at is the agent’s action at the current
+turn, and ot is the environment’s observation. The agent receives a terminal reward R(τ) ∈R upon
+completing the task.
+4
+
+
+An orchestration O is a triple (SystemPrompt, FormatSpec, InteractionPattern) that encodes
+the high-level decision-making strategy governing how the agent reasons and acts. Different or-
+chestrations encode different inductive biases about how to solve a task. For instance, ReAct [Yao
+et al., 2023] assumes a linear Thought→Action→Observation loop, while SelfAsk [Press et al., 2023]
+decomposes the query into explicit sub-questions before issuing search calls.
+3.2
+Orchestration Pool Construction
+We define an orchestration pool P = {O1, . . . , OM} of M heterogeneous strategies. The orches-
+tration pool is constructed offline by a closed-source LLM. It receives a context C = (Etask, Ienv),
+where Etask is a description of the task domain and Ienv is the agent execution interface (available
+tool endpoints, observation schema, and the code template the agent must conform to). Given this
+context, the model performs chain-of-thought reasoning to analyze the task’s structural properties
+and then generates M diverse strategies in a single pass, directly expressing each as executable
+agent code that invokes the specified tool endpoints:
+{O1, . . . , OM} = LLM(Etask, Ienv).
+(1)
+Each Oi is therefore a runnable code module that can be directly embedded into the rollout loop.
+This generation is performed once offline. Representative orchestration examples and the system-
+prompt templates for our experimental setup are provided in Appendix B.
+3.3
+Multi-Orchestration Rollout
+For each training query q, MORL generates N rollout trajectories independently for each orches-
+tration Oi ∈P:
+τi,1, . . . , τi,N ∼πθ(· | q, Oi),
+i = 1, . . . , M.
+(2)
+Each orchestration thus defines its own rollout group of size N.
+The reward for each trajectory combines an outcome reward with an optional format reward:
+R(τi,n) = Rcorrect(τi,n) + λ · Rformat(τi,n),
+(3)
+where Rcorrect is the correctness signal (depends on the task type), Rformat ∈{0, 1} checks adherence
+to the orchestration’s format specification, and λ ≥0 controls the format weight.
+This design distinguishes interface compliance from task solving, consistent with the accu-
+racy/format reward distinction in DeepSeek-R1 [Guo et al., 2025].
+Because every orchestration attempts the same query under a shared correctness metric, each
+trajectory provides an independent training signal on the same data point, effectively multiplying
+the useful gradient updates extracted per query.
+3.4
+GRPO with Multi-Orchestration
+MORL computes group-relative advantages within each orchestration group, following GRPO [Shao
+et al., 2024]:
+ˆAi,n = R(τi,n) −µq,i
+σq,i
+,
+(4)
+where µq,i and σq,i are the mean and standard deviation of rewards within group (q, Oi).
+5
+
+
+The policy gradient objective aggregates over all M groups:
+∇θJ = Eq
+[ M
+∑
+i=1
+N
+∑
+n=1
+ˆAi,n · ∇θ log πθ(τi,n | q, Oi)
+]
+−β ∇θDKL
+(
+πθ ∥πref
+)
+.
+(5)
+Eq. (5) is the standard GRPO objective [Shao et al., 2024] in our fully on-policy setting: the
+complete objective weights each advantage by the PPO-clipped importance ratio πθ/πθold, but every
+batch is sampled from the current policy and used for a single update, so the ratio is identically one
+and the clip is inactive; the KL term ties the policy to the initial checkpoint πref (β in Appendix D).
+Different orchestrations expose distinct facets of the same query, so the per-group advantage signals
+are complementary rather than redundant: joint optimization over all M groups broadens the
+solution trajectories the model is rewarded for rather than overfitting to a single scaffold.
+3.5
+Adaptive Orchestration Scheduling
+The orchestration curriculum.
+We call the allocation of the rollout budget across the pool the
+orchestration curriculum. Formally, at training step t and for a query of task type c, the curriculum
+is a distribution ωc,t = (ω1, . . . , ωM) over P, where ωi is the share of the budget assigned to
+orchestration Oi. Standard MORL uses a constant curriculum, ωi = 1/M for all t. Our central
+claim is that the curriculum should self-evolve: because the policy πθ changes throughout training,
+the value of each orchestration as a training environment drifts with it (§5.2), so a fixed allocation
+is suboptimal by construction. We deliberately evolve the curriculum by reconfiguring rather than
+rewriting: the pool stays fixed, and only the allocation ωc,t moves. Mutating the orchestrations
+themselves mid-training would make the rollout distribution discontinuously non-stationary and
+destabilize the RL loop; Appendix E.3 illustrates this failure mode.
+Standard MORL allocates the rollout budget uniformly across all M orchestrations. When the
+total budget is limited, it is natural to ask: which orchestrations are most valuable for a given
+query, and can we focus the budget on them? We address this with D-MORL (MORL with D-UCB
+routing), which frames orchestration selection as a non-stationary bandit: each orchestration is an
+arm whose expected reward drifts as the policy πθ evolves during training. We adopt the Discounted
+UCB (D-UCB) criterion of Garivier and Moulines [2011] to track this drift. The routing signal is
+fully endogenous: the discounted statistics are computed from the policy’s own rollout rewards,
+with no external evaluator, meta-agent, or human-designed schedule in the loop.
+Setup.
+Let C be a set of task types, where each query q belongs to exactly one type c ∈C
+determined by the dataset it originates from.
+For each orchestration Oi and task type c, we
+maintain running statistics with discount factor γ ∈(0, 1):
+˜nc,i(t) = ∑
+s≤t γt−s 1[Oi selected for type-c, step s],
+˜µc,i(t) =
+∑
+s≤t γt−s rc,i(s) 1[· · · ]
+˜nc,i(t)
+.
+(6)
+Exponential discounting down-weights stale observations, allowing statistics to track the current
+reward level as the policy drifts.
+D-UCB score.
+Given a query q of type c at training step tc, the D-UCB score for orchestration
+Oi is:
+D-UCB(Oi, c) = ˜µc,i + α
+√
+2 ln tc
+˜nc,i
+,
+(7)
+6
+
+
+Table 1: Exact match (%) on Search QA benchmarks under a matched rollout budget.
+∗: in-
+distribution (ID); †:
+out-of-distribution (OOD). Best result per column in bold; second-best
+underlined. All methods are trained and evaluated under unified settings and dataset splits; for
+ExpandSearch, we use a same-scale model as the Squeezer component to avoid knowledge leakage.
+D-MORL reinvests the rollouts that uniform allocation spends on degraded arms into additional
+training queries. The data-budget-matched counterpart is reported in Appendix E.1.
+Method
+NQ∗
+TriviaQA†
+PopQA†
+HotpotQA∗
+2Wiki†
+MuSiQue†
+Bamboogle†
+Avg
+Qwen2.5-3B-Ins
+General baselines
+ZeroSearch
+41.4
+57.4
+44.8
+27.4
+30.0
+9.8
+11.1
+31.7
+Search-R1
+34.1
+54.5
+37.8
+32.4
+31.9
+10.3
+26.4
+32.5
+GiGPO
+41.6
+59.3
+43.6
+36.9
+38.0
+13.3
+30.7
+37.6
+Router-R1
+40.2
+63.6
+40.4
+38.1
+36.3
+14.4
+31.2
+37.7
+ExpandSearch
+43.5
+60.8
+43.6
+38.2
+37.8
+15.4
+31.2
+38.6
+Single-Orchestration RL
+ReAct
+14.9
+30.3
+14.5
+26.9
+22.2
+7.8
+14.9
+18.8
++ RL
+40.0
+50.3
+40.2
+42.9
+38.1
+18.8
+35.6
+38.0
+Reflexion
+0.0
+3.2
+0.0
+3.2
+1.6
+0.8
+5.7
+2.1
++ RL
+44.1
+51.9
+39.8
+37.7
+36.0
+16.7
+32.1
+36.9
+Plan-and-Exec
+0.0
+0.0
+0.0
+0.8
+0.0
+0.8
+1.6
+0.5
++ RL
+42.3
+55.1
+46.0
+37.7
+36.5
+15.0
+35.1
+38.2
+MORL (Ours)
+48.3
+62.6
+51.4
+44.1
+39.3
+19.0
+38.5
+43.3
+D-MORL (Ours)
+49.3
+63.8
+51.2
+45.6
+40.4
+23.5
+39.0
+44.7
+Qwen2.5-7B-Ins
+General baselines
+ZeroSearch
+43.6
+65.2
+48.8
+34.6
+35.2
+18.4
+27.8
+39.1
+Search-R1
+39.3
+61.0
+39.7
+37.0
+41.4
+14.6
+36.8
+38.5
+GiGPO
+46.1
+65.2
+46.3
+42.2
+44.6
+19.0
+36.3
+42.8
+Router-R1
+40.5
+63.4
+40.2
+40.5
+46.1
+15.4
+30.6
+39.5
+ExpandSearch
+46.2
+64.8
+46.5
+42.4
+43.8
+19.4
+35.6
+42.7
+Single-Orchestration RL
+ReAct
+14.7
+32.2
+11.3
+24.6
+24.9
+13.8
+20.5
+20.3
++ RL
+44.1
+64.8
+46.6
+40.5
+46.5
+20.8
+34.2
+42.5
+Reflexion
+0.0
+0.9
+0.0
+0.0
+0.9
+0.0
+0.0
+0.3
++ RL
+42.2
+59.2
+45.1
+38.8
+43.2
+19.1
+33.9
+40.2
+Plan-and-Exec
+0.5
+1.0
+0.0
+1.1
+0.6
+0.0
+0.8
+0.6
++ RL
+35.2
+53.4
+49.0
+47.6
+47.9
+29.4
+38.1
+42.9
+MORL (Ours)
+49.3
+65.7
+52.6
+54.5
+51.4
+32.5
+40.2
+49.5
+D-MORL (Ours)
+51.4
+63.2
+53.8
+56.9
+52.2
+34.2
+41.3
+50.4
+where α > 0 is an exploration coeﬀicient.
+Per-query scheduling.
+For each query q of type c:
+1. Compute D-UCB(Oi, c) for all i ∈[M].
+2. Select the top-K orchestrations: Sq = Top-K
+(
+{D-UCB(Oi, c)}M
+i=1
+)
+.
+3. Each selected orchestration independently generates rollouts →per-group advantages →gradient
+update for πθ.
+4. Update discounted statistics ˜nc,i and ˜µc,i for all Oi ∈Sq.
+4
+Experimental Setup
+4.1
+Tasks and Benchmarks
+We evaluate MORL on three challenging, widely adopted agent benchmarks spanning multi-turn
+retrieval reasoning, embodied planning, and interactive navigation: (i) Search QA: open-domain
+QA requiring multi-turn retrieval and reasoning over web documents [Jin et al., 2025]; trained on
+NQ and HotpotQA, evaluated on 2 in-distribution and 5 OOD benchmarks; metric is exact match
+(EM). (ii) ALFWorld [Shridhar et al., 2021]: embodied household task completion via text-based
+7
+
+
+interaction across six activity categories; metric is success rate (SR). (iii) WebShop [Yao et al.,
+2022]: e-commerce product navigation via search, click, and buy actions; metric is success rate
+(SR). Full benchmark statistics and dataset splits are in Appendix D.
+4.2
+Baselines
+We compare against three groups of methods.
+Single-orchestration RL. To isolate the contribution of multi-orchestration joint training, we inde-
+pendently train each orchestration with GRPO under identical data, compute, and reward settings:
+ReAct [Yao et al., 2023], Reflexion [Shinn et al., 2023], and Plan-and-Execute [Wang et al., 2023a].
+These runs correspond to the single-orchestration RL rows in Tables 1 and 2.
+Agentic RL baselines. Published methods that improve agentic RL via reward design or training
+strategies: Search-R1 [Jin et al., 2025]: ReAct + GRPO on NQ+HotpotQA. GiGPO [Feng et al.,
+2025]: group-in-group advantage normalization for long-horizon tasks. SPA-RL [Wang et al., 2025a]:
+stepwise progress attribution reward. ZeroSearch [Sun et al., 2025]: RL with simulated retrieval
+environments. StepSearch [Wang et al., 2025b]: step-level reward shaping.
+RL diversification methods. Methods that combine RL with diversity along a different axis than
+orchestration: ExpandSearch [Zhao et al., 2025]: generates multiple query variants per search call
+and distills retrieved results via a frozen squeezer model, diversifying at the query level within a fixed
+reasoning template. Router-R1 [Zhang et al., 2025a]: RL-trained router that routes sub-questions
+to a pool of specialist LLMs, diversifying at the model level.
+4.3
+Training Details
+Table 2: Success rate (%) on ALFWorld and Web-
+Shop under a matched rollout budget. Best result
+per column in bold; second-best underlined.
+Method
+ALFWorld↑WebShop↑
+Qwen2.5-1.5B-Ins
+General baselines
+SPA-RL
+81.3
+66.1
+GiGPO
+83.9
+68.6
+Single-Orchestration RL
+ReAct
+2.5
+9.3
++ RL
+77.4
+70.1
+Reflexion
+0.8
+2.1
++ RL
+81.0
+65.2
+Plan-and-Exec
+1.7
+3.4
++ RL
+82.8
+66.0
+MORL (Ours)
+86.2
+76.6
+D-MORL (Ours)
+86.8
+77.5
+Qwen2.5-7B-Ins
+General baselines
+SPA-RL
+87.9
+70.2
+GiGPO
+90.1
+75.4
+Single-Orchestration RL
+ReAct
+14.3
+19.2
++ RL
+85.5
+73.7
+Reflexion
+5.6
+8.4
++ RL
+88.8
+71.1
+Plan-and-Exec
+9.8
+11.2
++ RL
+86.6
+74.6
+MORL (Ours)
+91.7
+79.3
+D-MORL (Ours)
+92.3
+80.1
+All models are trained with GRPO using
+the verl framework, with AdamW at learning
+rate 1×10−6 and KL coeﬀicient 0.01. MORL
+uses rollout group size N = 4 per orchestra-
+tion and M = 5 orchestrations.
+Training
+runs for up to 500 gradient steps on Search
+QA and 300 steps on ALFWorld and Web-
+Shop.
+Further hyperparameter details ap-
+pear in Appendix D.
+5
+Results
+5.1
+Main Results
+Experiments span three task domains and
+two
+model
+scales,
+evaluated
+under
+two
+budget matchings:
+rollout-matched in the
+main text (Tables 1 and 2) and data-
+budget-matched in Appendix E.1 (Tables 6
+and 5). The conclusion is consistent under
+both matchings:
+multi-orchestration train-
+ing, with the self-evolving curriculum on top,
+substantially raises the convergence ceiling
+of RL. On Search QA, MORL attains 43.3%
+8
+
+
+average EM at 3B and 49.5% at 7B, surpass-
+ing the most widely used fixed ReAct +RL baseline by +5.3 and +7.0 points respectively, with the
+strongest gains on out-of-distribution multi-hop sets; it likewise outperforms all single-orchestration
+baselines on ALFWorld and WebShop. The Search QA results remain stable across three indepen-
+dent evaluations of each trained checkpoint (Appendix E.2). This suggests the policy absorbs priors
+from multiple best-fit orchestrations; we analyze the source of this generalization in the next two
+sections.
+5.2
+Training Dynamics of Different Orchestrations
+Figure 3:
+Training dynamics of MORL and
+ReAct-only over 100 steps (Qwen2.5-1.5B-Ins).
+(a) Success rate (%); (b) average tool-call count
+per step. MORL rises steadily while ReAct-only
+undergoes tool atrophy.
+The early-winner trap.
+In retrieval-augmented
+search tasks with a capability-limited base
+model, ReAct exhibits the classic early-winner
+pattern: it enters training with the highest re-
+ward and looks like the safest choice, yet it is
+exactly the scaffold that collapses on small mod-
+els. As shown in Figure 3(b), under ReAct-only
+training the average number of search calls per
+trajectory decays to near zero within the first
+30 steps.
+For small models with initially limited re-
+trieval capability, early-stage search queries fail
+to locate the relevant evidence, so retrieved pas-
+sages contribute noise rather than useful signal;
+the model responds by progressively suppress-
+ing retrieval, which self-reinforces into a failure mode where the orchestration’s core mechanism
+becomes inoperative. While this sharpens direct-answer behavior on a narrow query distribution,
+it forecloses the development of tool-augmented reasoning strategies and ultimately constrains the
+upper bound on what the model can solve.
+Under MORL, by contrast, the concurrent training signal from other orchestrations introduces
+an implicit prior toward productive tool use, encouraging the agent to explore search-augmented
+solution paths; as a result, tool-call frequency rises monotonically alongside accuracy, exhibiting
+the opposite trajectory.
+Fault tolerance in MORL.
+Multi-orchestration training confers natural fault tolerance: even when
+one orchestration degrades, the rest keep supplying effective gradient signal; the reward dynamics
+(Figure 5, Figure 9) show ReAct entering highest (≈0.2 at step 0), complex orchestrations starting
+near ≈0.02, then overtaking ReAct by about step 30. Early-reward rankings are therefore unreliable
+proxies for long-term orchestration value: a degrading orchestration is compensated by the rest of
+the pool, which is what motivates D-MORL’s adaptive down-weighting of degrading orchestrations
+without interrupting overall training progress.
+5.3
+Generalization Analysis
+MORL’s benefits extend well beyond raising the average performance ceiling.
+We observe two
+distinct dimensions of generalization: across task types and across orchestrations. On the first,
+MORL improves most where it matters: the largest gains appear on OOD multi-hop benchmarks
+9
+
+
+Figure 4:
+Generalization profiles across orchestration types for four training configurations
+(Qwen2.5-3B-Ins, Search QA test set).
+Each axis is a test-time orchestration; values are aver-
+age EM. Green labels indicate orchestrations seen during training; red labels and shaded sectors
+mark unseen (OOD) orchestrations. The shadow in each panel repeats earlier configurations as a
+reference.
+(e.g., +5.7 on MuSiQue and +7.8 on Bamboogle over GiGPO at 3B), indicating distributional gen-
+eralization rather than in-distribution overfitting. Orchestration diversity specifically strengthens
+compositional reasoning: each orchestration incentivizes a different chain of evidence aggregation
+during training, so the model acquires strategies that generalize across question types rather than
+overfitting to any single query distribution.
+On the second, the radar profiles in Figure 4 show that single-orchestration training collapses
+on unseen test-time orchestrations, whereas even a compact diverse pool (Fix-3) already eliminates
+most of this collapse: on the two orchestrations that Fix-3 never trained on (Verify and Breadth),
+OOD accuracy jumps from 10.0 and 21.1 (ReAct-only) to 38.0 and 43.3 (Fix-3), substantially
+closing the gap toward MORL-Full’s 49.2 and 49.1, and the full pool is near-uniform across all
+five test orchestrations. The D-MORL panel makes the stronger point: routing the rollout budget
+toward the orchestrations that best fit the current policy capability does not merely preserve this
+near-uniform profile but lifts it, attaining the highest accuracy on every axis under the same total
+rollout budget. D-MORL thus secures the global orchestration adaptability conferred by the full
+pool while concentrating compute on the orchestrations that are currently most productive, which
+is precisely why it outperforms MORL-Full under a matched rollout budget (§5.4). The full cross-
+evaluation setting and per-axis numbers are deferred to Appendix E.9.
+5.4
+D-UCB Scheduling Dynamics
+Figure 5 visualizes the D-UCB arm-selection counts and discounted reward estimates throughout
+training.
+Adaptive orchestration scheduling.
+As shown in Figure 5, different orchestrations exhibit different
+dynamics and ceilings, and D-UCB exploits these differences to concentrate the rollout budget on
+the arms that best fit the current training distribution. This serves as an effective filter: fast-growing
+or high-ceiling arms receive more budget exactly when they contribute most to the shared update,
+while low-reward arms are progressively de-emphasized without being permanently excluded. The
+gains concentrate exactly where our analysis predicts: on the highest-drift OOD sets, D-MORL
+attains the best overall results (23.5 EM on MuSiQue at 3B, vs. 19.0 for uniform MORL), while
+10
+
+
+0
+100
+200
+300
+400
+0
+100
+200
+300
+Cumul. Selection Count
+(a)
+ReAct
+0
+100
+200
+300
+400
+0
+100
+200
+300
+(b)
+Self-Ask
+0
+100
+200
+300
+400
+0
+100
+200
+300
+(c)
+Step-Back
+0
+100
+200
+300
+400
+0
+100
+200
+300
+(d)
+Verify
+0
+100
+200
+300
+400
+0
+100
+200
+300
+(e)
+(i) Selection Count
+Breadth
+0
+100
+200
+300
+400
+Training Step
+0.00
+0.15
+0.30
+0.45
+UCB Mean Reward
+(f)
+0
+100
+200
+300
+400
+Training Step
+0.00
+0.15
+0.30
+0.45
+(g)
+0
+100
+200
+300
+400
+Training Step
+0.00
+0.15
+0.30
+0.45
+(h)
+0
+100
+200
+300
+400
+Training Step
+0.00
+0.15
+0.30
+0.45
+(i)
+0
+100
+200
+300
+400
+Training Step
+0.00
+0.15
+0.30
+0.45
+(j)
+(ii) Mean Reward
+Qwen2.5-3B
+Qwen2.5-1.5B
+Figure 5: D-UCB scheduling dynamics across five orchestrations (Search QA, Qwen2.5-{3B,1.5B}-
+Ins). Row (i), panels (a)–(e): cumulative selection count per orchestration over training steps for
+Qwen2.5-3B and Qwen2.5-1.5B. Row (ii), panels (f)–(j):discounted mean reward estimate ˜µi(t) for
+each orchestration.
+the rollout-matched main-text comparison reinvests the savings from degraded arms into additional
+queries (Appendix E.1).
+Fault tolerance via D-UCB.
+D-UCB also detects orchestration degradation via the declining dis-
+counted reward estimate and down-weights the degraded arm while preserving its chance of recovery
+(details in Appendix E.5).
+5.5
+Ablation on Orchestrations
+Table 3: Per-orchestration single-training vs. MORL joint training (Qwen2.5-3B-Ins, Search QA,
+EM %). MORL (avg): mean of all orchestrations inference; MORL (best): oracle per-query best.
+Method
+NQ
+TriviaQA
+PopQA
+HotpotQA
+2Wiki
+MuSiQue
+Bamboogle
+Avg
+ReAct only
+42.7
+57.7
+42.0
+36.8
+36.3
+14.6
+30.5
+37.2
+SelfAsk only
+41.3
+58.8
+41.2
+40.6
+40.1
+14.3
+30.2
+38.1
+StepBack only
+43.5
+59.2
+46.5
+38.4
+38.8
+14.7
+33.2
+39.2
+Verify only
+45.7
+60.9
+46.2
+39.9
+39.4
+15.5
+32.0
+39.9
+Breadth only
+43.1
+61.2
+43.8
+38.5
+39.5
+15.1
+31.3
+38.9
+Best single
+45.7
+61.2
+46.5
+40.6
+40.1
+15.5
+33.2
+40.4
+MORL (avg)
+48.3
+62.6
+51.4
+44.1
+39.3
+19.0
+38.5
+43.3
+MORL (best)
+51.8
+64.3
+51.5
+48.7
+48.4
+21.8
+39.2
+46.5
+Do orchestrations carry different priors?
+The single-training results show that the best-performing
+orchestration varies across benchmarks: Verify performs best on NQ (45.7), SelfAsk on HotpotQA
+(40.6), StepBack on PopQA (46.5), and Breadth on TriviaQA (61.2). Thus, different orchestrations
+carry different procedural inductive biases and task aﬀinities, rather than merely differing in name
+11
+
+
+or surface format. Their training value is also contingent on the policy’s current capability: an early
+leader may cap the long-run ceiling or even collapse, while a complex orchestration may pay off only
+once the policy can exploit it. These results provide the empirical motivation for tracking policy–
+orchestration compatibility during training rather than treating an initially strong orchestration as
+universally optimal.
+Table 3 contrasts two training paradigms: single-orchestration training (each orchestration
+trained and evaluated in isolation) and MORL joint training, with inference reported both as the
+mean over five per-orchestration runs (MORL avg) and the per-query oracle optimum (MORL
+best, selecting the highest-scoring orchestration for each query). This design fully decouples cross-
+orchestration knowledge transfer from inference-time orchestration selection, enabling the observed
+gains to be attributed directly to training configuration rather than inference-time ensemble effects.
+MORL (avg) outperforms the Best Single baseline (40.4%) by 2.9 points on average, with partic-
+ularly notable gains on OOD benchmarks such as Bamboogle (+5.3), PopQA (+4.9), and MuSiQue
+(+3.5). This margin is the crux of the transfer argument. If multi-orchestration training taught
+the policy nothing beyond which scaffold to pick at test time, the best achievable result on any
+benchmark would be the score of the best singly trained orchestration on that benchmark, namely
+Best Single: test-time orchestration ensembling can select a pathway, but it cannot make any path-
+way itself better. Exceeding Best Single by 2.9 points therefore rules out a purely selection-based
+explanation: had joint training left every pathway at or below its singly trained counterpart, the
+pathway average could not surpass the per-benchmark best of the singly trained runs. A substan-
+tial part of the pool must therefore have grown stronger through joint training—a net-positive
+cross-orchestration transfer that a strict zero-sum hypothesis, under which gains on some pathways
+are offset by losses on others, cannot produce. The oracle row sharpens the same point: MORL
+(best) reaches 46.5%, 3.2 points above the five-pathway average, showing that strong behavior is
+distributed across pathways and queries rather than concentrated in a single dominant scaffold.
+What enables this is the training-time curriculum: by keeping every orchestration active as a
+training environment and evolving their allocation as the policy’s capability drifts, the curriculum
+routes gradient signal across scaffolds at exactly the stages when each becomes instructive, so the
+specialized inductive biases of, for example, Breadth’s parallel exploration and Verify’s multi-round
+verification are absorbed into the model’s shared representations, improving its ReAct inference
+pathway, and vice versa.
+6
+Discussion
+Why does multi-orchestration work?
+We conjecture that orchestration diversity acts as implicit
+regularization: by requiring the policy to succeed under multiple reasoning templates, MORL
+prevents the model from overfitting to a single format’s surface patterns. Different orchestrations
+produce complementary success/failure patterns on the same query: ReAct may find the first hop
+of a multi-hop question easily but then fail on synthesis, while SelfAsk decomposes the question
+explicitly and succeeds on a different subset.
+These complementary gradient signals push the
+model toward representations that encode the task structure rather than the orchestration format,
+improving OOD robustness. This mirrors domain randomization in robot RL [Tobin et al., 2017]:
+randomizing environment parameters forces the agent to learn policies that generalize beyond the
+training distribution.
+Why does the curriculum help?
+The curriculum view adds a temporal dimension to this picture.
+As the policy’s capability grows, the marginal training value of each orchestration shifts: scaffolds
+12
+
+
+that are too easy early become uninformative, while decompositional scaffolds become productive
+only once the policy can operate them.
+A constant curriculum cannot express this shift, so it
+either wastes budget on saturated arms or starves late bloomers of the rollouts they need at the
+moment they become useful. Routing the budget with a discounted, exploration-preserving rule
+tracks the drift endogenously, and it does so without discontinuing any scaffold, which preserves
+the cross-orchestration transfer that joint training relies on.
+Limitations.
+MORL’s benefits are consistent across task domains (search, embodied navigation,
+shopping) and model sizes (3B, 7B), suggesting a general principle. The current evaluation focuses
+on text-based benchmarks; extending MORL to multimodal agents, such as vision-language models
+operating over web screenshots or embodied environments, remains an open direction. Addition-
+ally, all reported experiments use English-language datasets; whether the observed orchestration-
+diversity gains transfer uniformly to multilingual tasks is a question we leave to future work.
+7
+Conclusion
+We have argued that an agent’s orchestration is not a static design choice but a training-time
+optimization target, and that the right object to optimize is the curriculum over orchestrations. Our
+experiments show that orchestration value drifts with policy capability, that static selection falls
+into the early-winner trap, and that a self-evolving curriculum driven by the policy’s own reward
+stream recovers the lost value without destabilizing training. As MORL with D-UCB routing, the
+framework improves OOD generalization across three domains and two scales, transfers inductive
+bias across scaffolds, and requires no external evaluator and no change to the reward function or the
+RL algorithm. Our evaluation is limited to text-based, English-only benchmarks; multimodal agents
+and multilingual tasks are left to future work. Even so, the results suggest that how the curriculum
+over orchestrations evolves during training is as important a design axis as the orchestrations
+themselves.
+13
+
+
+References
+Yoshua Bengio, Jérôme Louradour, Ronan Collobert, and Jason Weston. Curriculum learning. In
+Proceedings of the 26th International Conference on Machine Learning (ICML), pages 41–48,
+2009.
+Baian Chen, Chang Shu, Ehsan Shareghi, Nigel Collier, Karthik Narasimhan, and Shunyu Yao.
+FireAct: Toward language agent fine-tuning. arXiv preprint arXiv:2310.05915, 2023.
+Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan, Henrique Ponde de Oliveira Pinto, Jared
+Kaplan, Harri Edwards, Yuri Burda, Nicholas Joseph, Greg Brockman, et al. Evaluating large
+language models trained on code. In arXiv preprint arXiv:2107.03374, 2021.
+Mingyang Chen, Linzhuang Sun, Tianpeng Li, Haoze Sun, et al. ReSearch: Learning to reason
+with search for LLMs via reinforcement learning. arXiv preprint arXiv:2503.19470, 2025.
+Yufan Dang et al. Multi-agent collaboration via evolving orchestration. In Advances in Neural
+Information Processing Systems, 2025. arXiv:2505.19591.
+Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for LLM
+agent training. arXiv preprint arXiv:2505.10978, 2025.
+Lang Feng, Longtao Zheng, Shuo He, Fuxiang Zhang, and Bo An. Dr. MAS: Stable reinforcement
+learning for multi-agent LLM systems. arXiv preprint arXiv:2602.08847, 2026.
+Huan-ang Gao et al. A survey of self-evolving agents: What, when, how, and where to evolve on
+the path to artificial super intelligence. arXiv preprint arXiv:2507.21046, 2025.
+Aurélien Garivier and Eric Moulines. On upper-confidence bound policies for switching bandit
+problems. Algorithmic Learning Theory (ALT), pages 174–188, 2011.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu
+Zhang, Shirong Ma, et al. DeepSeek-R1: Incentivizing reasoning capability in LLMs via rein-
+forcement learning. arXiv preprint arXiv:2501.12948, 2025.
+Prannay Hebbar, Yogendra Manawat, et al. SIA: Self improving AI with harness & weight updates.
+arXiv preprint arXiv:2605.27276, 2026.
+Xanh Ho, Anh-Khoa Duong Nguyen, Saku Sugawara, and Akiko Aizawa. Constructing a multi-
+hop QA dataset for comprehensive evaluation of reasoning steps. In Proceedings of the 28th
+International Conference on Computational Linguistics, 2020.
+Haoyang Hong et al.
+Multi-agent deep research: Training multi-agent systems with M-GRPO.
+arXiv preprint arXiv:2511.13288, 2025.
+Sirui Hong, Mingchen Zhuge, Jiaqi Chen, Xiawu Zheng, Yuheng Cheng, Ceyao Zhang, Jinlin Wang,
+Zili Wang, Steven Ka Shing Yau, Zijuan Lin, et al. MetaGPT: Meta programming for a multi-
+agent collaborative framework. In International Conference on Learning Representations, 2024.
+arXiv:2308.00352.
+Shengran Hu, Cong Lu, and Jeff Clune. Automated design of agentic systems. arXiv preprint
+arXiv:2408.08435, 2024.
+14
+
+
+Bowen Jin, Hansi Zeng, Zhenrui Yue, Jinsung Yoon, Sercan Arik, Dong Wang, Hamed Zamani, and
+Jiawei Han. Search-R1: Training LLMs to reason and leverage search engines with reinforcement
+learning. arXiv preprint arXiv:2503.09516, 2025.
+Mandar Joshi, Eunsol Choi, Daniel Weld, and Luke Zettlemoyer. TriviaQA: A large scale distantly
+supervised challenge dataset for reading comprehension.
+In Proceedings of the 55th Annual
+Meeting of the Association for Computational Linguistics, 2017.
+M. Pawan Kumar, Benjamin Packer, and Daphne Koller. Self-paced learning for latent variable
+models. In Advances in Neural Information Processing Systems (NeurIPS), pages 1189–1197,
+2010.
+Tom Kwiatkowski, Jennimaria Palomaki, Olivia Redfield, Michael Collins, Ankur Parikh, Chris
+Alberti, Danielle Epstein, Illia Polosukhin, Jacob Devlin, Kenton Lee, et al. Natural questions:
+A benchmark for question answering research. Transactions of the Association for Computational
+Linguistics, 7:453–466, 2019.
+Jiangyang Li, Cong Wan, SongLin Dong, Chenhao Ding, Qiang Wang, Zhiheng Ma, and Yi-
+hong Gong. Trajectory-diversity-driven robust vision-and-language navigation. arXiv preprint
+arXiv:2603.15370, 2026a.
+Jinyang Li, Binyuan Hui, Ge Qu, Jiaxi Yang, Binhua Li, Bowen Li, Bailin Wang, Bowen Qin,
+Ruiying Geng, Nan Huo, et al. Can LLM already serve as a database interface? a big bench
+for large-scale database grounded text-to-SQLs. In Advances in Neural Information Processing
+Systems, 2023.
+Zhuofeng Li, Haoxiang Zhang, Seungju Han, Sheng Liu, Jianwen Xie, Yu Zhang, Yejin Choi, James
+Zou, and Pan Lu. In-the-flow agentic system optimization for effective planning and tool use. In
+International Conference on Learning Representations, 2026b. URL https://arxiv.org/abs/2510.
+05592.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri Edwards, Bowen Baker, Teddy Lee, Jan
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. arXiv preprint
+arXiv:2305.20050, 2023.
+Shayne Longpre, Le Hou, Tu Vu, Albert Webson, Hyung Won Chung, Yi Tay, Denny Zhou, Quoc V
+Le, Barret Zoph, Jason Wei, et al. The flan collection: Designing data and methods for effective
+instruction tuning. In Proceedings of the 40th International Conference on Machine Learning,
+2023.
+Alex Mallen, Akari Asai, Victor Zhong, Rajarshi Das, Daniel Khashabi, and Hannaneh Hajishirzi.
+When not to trust language models: Investigating effectiveness of parametric and non-parametric
+memories. In Proceedings of the 61st Annual Meeting of the Association for Computational
+Linguistics, 2023.
+Ofir Press, Muru Zhang, Sewon Min, Ludwig Schmidt, Noah A Smith, and Mike Lewis. Measuring
+and narrowing the compositionality gap in language models. In Findings of the Association for
+Computational Linguistics: EMNLP 2023, 2023.
+Chen Qian, Wei Liu, Hongzhang Liu, Nuo Chen, Yufan Dang, Jiahao Li, Cheng Yang, Weize Chen,
+Yusheng Su, et al. ChatDev: Communicative agents for software development. In Proceedings of
+the Annual Meeting of the Association for Computational Linguistics, 2024. arXiv:2307.07924.
+15
+
+
+Jianhao Ruan, Zhihao Xu, Yiran Peng, Fashen Ren, Zhaoyang Yu, Xinbing Liang, Jinyu Xiang,
+Yongru Chen, Bang Liu, Chenglin Wu, Yuyu Luo, and Jiayi Zhang. AOrchestra: Automating
+sub-agent creation for agentic orchestration, 2026. URL https://arxiv.org/abs/2602.03786.
+Yu Shang, Yu Li, Keyu Zhao, et al. AgentSquare: Automatic LLM agent search in modular design
+space. arXiv preprint arXiv:2410.06153, 2024.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang,
+Mingchuan Zhang, Y. K. Li, Y. Wu, and Daya Guo.
+DeepSeekMath: Pushing the limits of
+mathematical reasoning in open language models. arXiv preprint arXiv:2402.03300, 2024.
+Yipeng Shi et al. PATS: Policy-aware training scaffolding for agentic reinforcement learning. arXiv
+preprint arXiv:2607.21419, 2026.
+Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflex-
+ion: Language agents with verbal reinforcement learning. In Advances in Neural Information
+Processing Systems, 2023.
+Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew
+Hausknecht. ALFWorld: Aligning text and embodied environments for interactive learning. In
+International Conference on Learning Representations, 2021.
+Charlie Snell, Jaehoon Lee, Kelvin Xu, and Aviral Kumar. Scaling LLM test-time compute opti-
+mally can be more effective than scaling model parameters. arXiv preprint arXiv:2408.03314,
+2024.
+Hao Sun, Zile Qiao, Jiayan Guo, Xuanbo Fan, Yingyan Hou, Yong Jiang, Pengjun Xie, Yan Zhang,
+Fei Huang, and Jingren Zhou. ZeroSearch: Incentivize the search capability of LLMs without
+searching. arXiv preprint arXiv:2505.04588, 2025.
+Josh Tobin, Rachel Fong, Alex Ray, Jonas Schneider, Wojciech Zaremba, and Pieter Abbeel. Do-
+main randomization for transferring deep neural networks from simulation to the real world. In
+IEEE/RSJ International Conference on Intelligent Robots and Systems, 2017.
+Harsh Trivedi, Niranjan Balasubramanian, Tushar Khot, and Ashish Sabharwal. MuSiQue: Multi-
+hop questions via single-hop question composition. Transactions of the Association for Compu-
+tational Linguistics, 2022.
+Hanlin Wang, Chak Tou Leong, Jiashuo Wang, Jian Wang, and Wenjie Li. SPA-RL: Reinforcing
+LLM agents via stepwise progress attribution. arXiv preprint arXiv:2505.20732, 2025a.
+Lei Wang, Wanyu Xu, Yihuai Lan, Zhiqiang Hu, Yunshi Lan, Roy Ka-Wei Lee, and Ee-Peng
+Lim. Plan-and-solve prompting: Improving zero-shot chain-of-thought reasoning by large lan-
+guage models. In Proceedings of the 61st Annual Meeting of the Association for Computational
+Linguistics, 2023a.
+Yizhong Wang, Yeganeh Kordi, Swaroop Mishra, Alisa Liu, Noah A. Smith, Daniel Khashabi, and
+Hannaneh Hajishirzi. Self-instruct: Aligning language models with self-generated instructions.
+In Proceedings of the Annual Meeting of the Association for Computational Linguistics, 2023b.
+arXiv:2212.10560.
+16
+
+
+Ziliang Wang, Xuhui Zheng, Kang An, Cijun Ouyang, Jialu Cai, Yuhang Wang, and Yichao Wu.
+StepSearch: Igniting LLMs search ability via step-wise proximal policy optimization.
+arXiv
+preprint arXiv:2505.15107, 2025b.
+Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu, Beibin Li, Erkang Zhu, Li Jiang, Xiaoyun
+Zhang, Shaokun Zhang, et al. AutoGen: Enabling next-gen LLM applications via multi-agent
+conversation. arXiv preprint arXiv:2308.08155, 2023.
+Jianhao Yan, Yafu Li, Zican Hu, Zhi Wang, Ganqu Cui, Xiaoye Qu, Yu Cheng, and Yue Zhang.
+Learning to reason under off-policy guidance. arXiv preprint arXiv:2504.14945, 2025.
+Zhilin Yang, Peng Qi, Saizheng Zhang, Yoshua Bengio, William W Cohen, Ruslan Salakhutdinov,
+and Christopher D Manning. HotpotQA: A dataset for diverse, explainable multi-hop question
+answering. In Proceedings of the 2018 Conference on Empirical Methods in Natural Language
+Processing, 2018.
+Shunyu Yao, Howard Chen, John Yang, and Karthik Narasimhan. WebShop: Towards scalable
+real-world web interaction with grounded language agents. In Advances in Neural Information
+Processing Systems, 2022.
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao.
+ReAct: Synergizing reasoning and acting in language models. In International Conference on
+Learning Representations, 2023.
+Aohan Zeng, Mingdao Liu, Rui Lu, Bowen Wang, Xiao Liu, Yuxiao Dong, and Jie Tang. Agent-
+Tuning: Enabling generalized agent abilities for LLMs. arXiv preprint arXiv:2310.12823, 2023.
+Haozhen Zhang, Tao Feng, and Jiaxuan You. Router-R1: Teaching LLMs multi-round routing and
+aggregation via reinforcement learning. In Advances in Neural Information Processing Systems,
+2025a. arXiv:2506.09033.
+Jenny Zhang, Shengran Hu, Cong Lu, Robert Lange, and Jeff Clune.
+Darwin Gödel machine:
+Open-ended evolution of self-improving agents. arXiv preprint arXiv:2505.22954, 2025b.
+Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng, Xionghui Chen, et al. AFlow: Automating
+agentic workflow generation. arXiv preprint arXiv:2410.10762, 2024.
+Shu Zhao, Tan Yu, and Anbang Xu. Beyond the limitation of a single query: Train your LLM for
+query expansion with reinforcement learning. arXiv preprint arXiv:2510.10009, 2025.
+17
+
+
+A
+Dataset Details
+We evaluate MORL on nine benchmarks spanning three agent task domains. The suite covers
+single-hop factoid QA, multi-hop compositional reasoning, embodied household planning, and e-
+commerce navigation, collectively testing retrieval quality, compositional reasoning, long-horizon
+planning, and goal-conditioned decision-making.
+A.1
+Search QA
+We train on NQ and HotpotQA (in-distribution) and evaluate on all seven benchmarks below,
+covering single-hop factoid recall (NQ, TriviaQA, PopQA) and multi-hop compositional reasoning
+(HotpotQA, 2WikiMultiHopQA, MuSiQue, Bamboogle).
+Natural Questions (NQ) [Kwiatkowski et al., 2019].
+NQ consists of 307,373 real Google Search
+queries paired with Wikipedia evidence in the open-domain setting; we use 79,168 training examples
+following Jin et al. [2025] (ID).
+TriviaQA [Joshi et al., 2017].
+TriviaQA provides 95,000 trivia-style QA pairs with independently
+gathered web and Wikipedia evidence spanning diverse topics (OOD).
+PopQA [Mallen et al., 2023].
+PopQA covers 14,267 questions over Wikidata entities across the
+full popularity spectrum, testing retrieval on rare entities that parametric memory cannot reliably
+answer; we use the full test set (OOD).
+HotpotQA [Yang et al., 2018].
+HotpotQA requires two-hop reasoning over Wikipedia paragraphs
+(full-wiki open-domain setting); we use 90,447 training examples (ID).
+2WikiMultiHopQA [Ho et al., 2020].
+2WikiMultiHopQA contains 192,606 multi-hop questions
+across four structural patterns (bridge, comparison, inference, compositional) requiring genuine
+cross-document reasoning; we evaluate on the 12,576-example dev set (OOD).
+MuSiQue [Trivedi et al., 2022].
+MuSiQue builds 2–4 hop questions from composed single-hop sub-
+questions with hard-negative distractors, making it the hardest benchmark in our suite; we evaluate
+on the 2,417-example test set (OOD).
+Bamboogle [Press et al., 2023].
+Bamboogle is a 125-question adversarial set of two-hop questions
+targeting shortcut failures; each is answerable with two targeted searches but routinely missed by
+parametric memory (OOD).
+A.2
+Embodied Planning: ALFWorld
+ALFWorld [Shridhar et al., 2021] is a text-based embodied environment built on ALFRED and
+the TextWorld engine: each ALFRED scene is described in PDDL and automatically transcribed
+into an equivalent text game, so policies learned in text space transfer to embodied execution in
+AI2-THOR. The benchmark spans six household task types: Pick & Place (find an object and place
+it, 790 train episodes), Examine in Light (examine an object under a desklamp, 308), Clean & Place
+(wash before placing, 650), Heat & Place (microwave before placing, 459), Cool & Place (refrigerate
+before placing, 533), and Pick Two & Place (place two objects of the same type, 813); all but the
+18
+
+
+first two require an intermediate cleaning, heating, or cooling interaction, totaling 3,553 training
+episodes. The agent receives only goal-level natural-language instructions (e.g., “clean the mug
+and put it on the coffee table”) and must navigate rooms and operate objects through grounded
+commands (go to, take from, put in, open, clean/heat/cool); episodes are capped at 50 steps and
+expert trajectories often exceed ten object interactions, making the benchmark a diﬀicult test of
+long-horizon planning and commonsense reasoning.
+A.3
+E-Commerce Navigation: WebShop
+WebShop [Yao et al., 2022] is an interactive e-commerce environment grounded in the real Amazon
+website, with 1.18 million real products and 12,087 crowd-sourced natural-language purchase in-
+structions. It is modeled as a POMDP over four page types (search, results, item, and item-detail
+pages), and the agent interacts through only two high-level actions, search[query] and click[button].
+Each instruction specifies a product category with attribute and price constraints; the reward
+r ∈[0, 1] is computed automatically from attribute, option, price, and product-type matching, and
+the success rate is the fraction of episodes with reward 1. The agent must formulate search queries,
+compare candidates, inspect attribute details, and select the correct options (e.g., color, size); op-
+tion selection, rather than product search, is the most common failure point. We evaluate on the
+standard 500-instruction test set.
+B
+Implementation Details
+B.1
+Orchestration Pool
+Logical representation and information flow.
+Informed by prior abstractions of agent orchestration
+and multi-module reinforcement learning, such as AOrchestra [Ruan et al., 2026] and AgentFlow [Li
+et al., 2026b], we use (SystemPrompt, FormatSpec, InteractionPattern) as a logical description
+of an orchestration, rather than a particular serialization or code format.
+An agent workflow,
+loop, or multi-agent task proceeds through organized stages; for example, Reflexion [Shinn et al.,
+2023] follows an act–evaluate–reflect–retry loop: the actor takes actions based on the task and
+current observations, and the evaluator returns feedback such as task success. After failure, the self-
+reflection module summarizes the trajectory and feedback into verbal reflection retained in memory;
+the next actor attempt incorporates this reflection together with the task and observations into its
+context. The loop stops on success or at the attempt limit. Role instructions, message structures,
+and the failure branch transferring reflection into the next attempt illustrate the triple’s description
+of roles, interfaces, and control and information flow. SystemPrompt specifies roles, goals, and tool
+and task constraints; FormatSpec specifies the structure of inter-stage messages, tool calls, and
+returned information; InteractionPattern describes control flow and information flow: the order
+or repetition of stages, how their outputs are passed on, and how that information influences
+subsequent decisions. In our Search QA pool, these patterns are realized through the different
+reasoning scaffolds in Table 4, using a common tool interface.
+As a concrete example, Table 4 shows the five orchestrations used in our Search QA experiments.
+All five share the same action interface (<search>/<answer>) and reward signal; they differ in the
+reasoning scaffold encoded in the system prompt, i.e., the cognitive strategy the model is instructed
+to follow when decomposing the question and issuing search queries.
+19
+
+
+Table 4: Overview of the five orchestrations in P. All share the same tool interface; differences lie
+entirely in the reasoning structure imposed by the system prompt.
+Name
+Reasoning Structure
+Inductive Bias / Primary Use Case
+ReAct
+Think →Act →Obs (loop)
+General retrieval; linear single-hop reason-
+ing; closest to the base model’s pre-training
+format
+SelfAsk
+Sub-Q →search →ans (chain)
+Compositional
+multi-hop;
+explicit
+sub-
+question decomposition before retrieval
+StepBack Abstract search →specific search
+Background-first reasoning; entity disam-
+biguation;
+abstraction before specializa-
+tion
+Verify
+Search →consistency check →ans Conflicting-evidence
+resolution;
+verifies
+consistency across retrieved passages be-
+fore committing
+Breadth
+Multi-query fan-out →synthesis
+Broad parallel coverage; issues 2–3 queries
+across different facets; robust to ambiguous
+queries
+B.2
+System Prompt Templates
+Below are the base system prompts used in each task domain.
+Search QA:
+You
+are
+an
+expert
+agent
+tasked
+with
+answering
+the
+given
+question
+step-by-step.
+Your
+question:
+{task_description}
+Prior to this step, you have already taken {step_count} step(s). Below is the interaction history where <search>
+</search> wrapped your past search queries and <information> </information> wrapped the corresponding
+search results returned by the external search engine. History: {memory_context}
+Now it’s your turn to respond for the current step. You should first conduct reasoning process. This process
+MUST be enclosed within <think> </think> tags. After completing your reasoning, choose only one of the
+following actions (do not perform both): (1) If you find you lack some knowledge, you can call a search engine to
+get more external information using format: <search> your query </search>. (2) If you have enough knowledge
+to answer the question confidently, provide your final answer within <answer> </answer> tags, without detailed
+illustrations. For example, <answer>Beijing</answer>.
+ALFWorld:
+You are an expert agent operating in the ALFRED Embodied Environment. Your task is to: {task_description}
+Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length}
+observations and the corresponding actions you took: {action_history}
+You are now at step {current_step} and your current observation is: {current_observation}
+Your admissible actions of the current situation are: [{admissible_actions}].
+Now it’s your turn to take an action. You should first reason step-by-step about the current situation. This
+reasoning process MUST be enclosed within <think> </think> tags. Once you’ve finished your reasoning, you
+should choose an admissible action for current step and present it within <action> </action> tags.
+WebShop:
+20
+
+
+You are an expert autonomous agent operating in the WebShop e-commerce environment.
+Your task is to:
+{task_description}.
+Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length}
+observations and the corresponding actions you took: {action_history}
+You are now at step {current_step} and your current observation is: {current_observation}.
+Your admissible actions of the current situation are: [{available_actions}].
+Now it’s your turn to take one action for the current step. You should first reason step-by-step about the current
+situation, then think carefully which admissible action best advances the shopping goal. This reasoning process
+MUST be enclosed within <think> </think> tags. Once you’ve finished your reasoning, you should choose an
+admissible action for current step and present it within <action> </action> tags.
+C
+MORL Training Algorithm
+The complete MORL training procedure is presented in Algorithm 1. At each step, the policy
+generates N independent rollouts under every orchestration Oi ∈P, computes per-group normalized
+advantages, and accumulates a joint gradient update.
+Algorithm 1 Multi-Orchestration Reinforcement Learning (MORL)
+Require: Policy πθ with parameters θ; orchestration pool P = {O1, . . . , OM}; training dataset D;
+rollout group size N; learning rate η
+1: for each training step do
+2:
+Sample a mini-batch of queries {qj} from D
+3:
+for each query qj and each orchestration Oi ∈P do
+4:
+Sample N trajectories: {τi,n}N
+n=1 ∼πθ(· | qj, Oi)
+5:
+Compute rewards R(τi,n) = Rcorrect(τi,n) + λ Rformat(τi,n)
+6:
+Compute group statistics: µj,i = 1
+N
+∑
+n R(τi,n),
+σj,i = std{R(τi,n)}
+7:
+Compute advantages: ˆAi,n =
+(
+R(τi,n) −µj,i
+)
+/σj,i
+8:
+end for
+9:
+Accumulate the KL-regularized gradient: g += ∑M
+i=1
+∑N
+n=1 ˆAi,n ∇θ log πθ(τi,n | qj, Oi) −
+β ∇θDKL(πθ ∥πref)
+10:
+Update parameters: θ ←θ + η g
+11: end for
+D
+Hyperparameter Details
+All experiments are optimized with AdamW at learning rate 1 × 10−6. The KL loss coeﬀicient
+is 0.01. The format reward weight is λ = 0.1 and the generation temperature is 1.0 for training.
+Maximum prompt and response lengths are 6,000 and 4096 tokens for Search QA and ALFWorld,
+and 4,096 and 4096 tokens for WebShop. Per episode, the agent is allotted at most 4 search steps
+with the retriever returning the top-3 passages per query (Search QA), at most 30 grounded actions
+(ALFWorld), and at most 15 navigation steps (WebShop). Training runs for at most 500 gradient
+steps for Search QA and 300 steps for ALFWorld and WebShop.
+We set the D-UCB discount factor following the slow-drift recommendation of Garivier and
+Moulines [2011], γ∗= 1 −
+1
+√
+T , where T is the total training horizon; for T = 500 steps this gives
+γ∗≈0.955. The D-UCB exploration coeﬀicient is α = 1.0.
+21
+
+
+E
+Curriculum Analysis
+E.1
+Data-Budget-Matched Comparison
+Tables 6 and 5 report the data-budget counterpart of the main-text comparison. Here every method
+is trained on the same data samples with the same rollout group size, so total compute grows with
+the number of rollout groups derived per sample; the main-text comparison instead gives every
+method the same total rollout budget (the same number of trajectories per query) and lets D-MORL
+reinvest the rollouts that uniform allocation spends on degraded arms into additional queries.
+Table 5: Data-budget-matched comparison on ALF-
+World and WebShop (success rate %). All methods
+are trained on the same data samples with the same
+rollout group size. Best per column in bold; second-
+best underlined.
+Method
+ALFWorld↑WebShop↑
+Qwen2.5-1.5B-Ins
+Single-Orchestration RL
+ReAct
+2.5
+9.3
++ RL
+76.1
+67.1
+Reflexion
+0.8
+2.1
++ RL
+80.8
+63.2
+Plan-and-Exec
+1.7
+3.4
++ RL
+81.9
+65.4
+MORL (Ours)
+86.2
+76.6
+D-MORL (Ours)
+85.5
+75.2
+Qwen2.5-7B-Ins
+Single-Orchestration RL
+ReAct
+14.3
+19.2
++ RL
+82.5
+71.5
+Reflexion
+5.6
+8.4
++ RL
+87.6
+69.3
+Plan-and-Exec
+9.8
+11.2
++ RL
+86.4
+70.7
+MORL (Ours)
+91.7
+79.3
+D-MORL (Ours)
+91.0
+78.6
+The two matchings tell a consistent story:
+joint multi-orchestration training dominates
+under equal data, in part because it de-
+rives more rollout groups, and therefore more
+compute, per data sample; this multiplic-
+ity also substantially diversifies the train-
+ing distribution and raises the ceiling of
+single-orchestration RL: each orchestration
+contributes complementary success and fail-
+ure patterns on the same query, and joint
+training lets these patterns transfer across
+scaffolds (for example, the gradient signal
+from Breadth’s parallel exploration and Ver-
+ify’s multi-round verification improves the
+model’s ReAct inference pathway, and vice
+versa;
+the pool ablation in Section 5.5
+shows joint training exceeding the best singly
+trained orchestration by 2.9 points on aver-
+age); meanwhile, the concurrent training sig-
+nal from other orchestrations acts as an im-
+plicit prior toward productive tool use, keep-
+ing the core retrieval mechanism from atro-
+phying. Evolving the curriculum then turns
+that dominance into an outright lead under
+equal compute.
+The data-budget compari-
+son also quantifies the eﬀiciency of the D-
+UCB variant: by concentrating rollouts on the top-scoring arms, D-MORL uses only about three
+fifths of the compute of uniform MORL per training step, yet stays within one EM point of uniform
+MORL on average (42.7 vs. 43.3 at 3B; 48.8 vs. 49.5 at 7B). In the compute-matched main-text
+comparison, reinvesting these savings into additional queries is exactly what turns near-parity into
+a lead.
+E.2
+Multi-Seed Significance
+To verify that the main-text improvements are not an artifact of decoding randomness, we evaluate
+every trained checkpoint in three independent runs and report mean ± std in Table 7.
+Across all seeds and both model scales, MORL improves over the single-orchestration ReAct
++RL baseline on every reported column, and D-MORL improves over uniform MORL on average.
+A paired bootstrap test over the 7 benchmarks × 3 seeds gives p < 0.01 for MORL vs. ReAct +RL
+22
+
+
+Table 6: Data-budget-matched comparison on Search QA (EM %). All methods are trained on
+the same data samples with the same rollout group size (equal data budget); methods differ in
+how many rollout groups they derive per sample. The rollout-count-matched comparison (equal
+total trajectories per query) is the main-text Table 1.
+∗: ID; †: OOD. Best per column in bold;
+second-best underlined.
+Method
+NQ∗
+TriviaQA†
+PopQA†
+HotpotQA∗
+2Wiki†
+MuSiQue†
+Bamboogle†
+Avg
+Qwen2.5-3B-Ins
+Single-Orchestration RL
+ReAct
+14.9
+30.3
+14.5
+26.9
+22.2
+7.8
+14.9
+18.8
++ RL
+42.7
+57.7
+42.0
+36.8
+36.3
+14.6
+30.5
+37.2
+Reflexion
+0.0
+3.2
+0.0
+3.2
+1.6
+0.8
+5.7
+2.1
++ RL
+43.6
+50.9
+40.2
+37.0
+35.2
+13.6
+28.8
+35.6
+Plan-and-Exec
+0.0
+0.0
+0.0
+0.8
+0.0
+0.8
+1.6
+0.5
++ RL
+43.2
+53.8
+45.4
+36.7
+37.2
+15.0
+33.6
+37.8
+MORL (Ours)
+48.3
+62.6
+51.4
+44.1
+39.3
+19.0
+38.5
+43.3
+D-MORL (Ours)
+46.3
+59.6
+47.2
+44.6
+39.3
+24.1
+38.0
+42.7
+Qwen2.5-7B-Ins
+Single-Orchestration RL
+ReAct
+14.7
+32.2
+11.3
+24.6
+24.9
+13.8
+20.5
+20.3
++ RL
+45.3
+63.5
+45.2
+41.0
+42.5
+17.8
+33.8
+41.3
+Reflexion
+0.0
+0.9
+0.0
+0.0
+0.9
+0.0
+0.0
+0.3
++ RL
+43.8
+57.0
+43.5
+39.2
+40.2
+16.4
+33.5
+39.1
+Plan-and-Exec
+0.5
+1.0
+0.0
+1.1
+0.6
+0.0
+0.8
+0.6
++ RL
+34.3
+54.0
+46.0
+45.2
+49.7
+30.4
+34.1
+42.0
+MORL (Ours)
+49.3
+65.7
+52.6
+54.5
+51.4
+32.5
+40.2
+49.5
+D-MORL (Ours)
+47.8
+63.4
+51.4
+55.2
+51.8
+32.3
+39.8
+48.8
+on every column and for D-MORL vs. uniform MORL on Avg, and p < 0.05 for every individual
+benchmark pair.
+E.3
+Why Not Mutate Orchestrations Mid-Training?
+A natural alternative to routing a fixed pool is to mutate the pool itself during training, regenerating
+or editing orchestrations as the policy improves. Figure 6 contrasts the two designs.
+Three compounding mechanisms drive the instability. (i) Statistic invalidation: the discounted
+estimates ˜µc,i summarize a reward history collected under the old orchestrations, so after a mutation
+the controller exploits stale beliefs for dozens of steps before the discount window catches up.
+(ii) Distribution discontinuity: each orchestration defines a distinct trajectory grammar, so replacing
+pool members changes the support of the rollout distribution; advantages computed before and
+after the mutation are no longer comparable, injecting noise into every GRPO group that straddles
+the mutation point. (iii) Irreversibility: as the early-winner trap shows (§5.2), once a scaffold’s
+core mechanism atrophies, the policy’s own behavior suppresses the very rollouts that would let it
+recover, so a mutation that lands the pool in such a regime cannot be undone by later edits.
+Routing sidesteps all three by construction: arm identities, and hence the rollout grammar,
+never change, so statistics drift smoothly and the estimation error stays interpretable as tracking
+error rather than model error; every GRPO group is always formed from trajectories of a single,
+fixed orchestration; and a degraded arm is down-weighted rather than discarded, preserving the
+cross-orchestration transfer that joint training relies on. This instability is the concrete reason
+behind our reconfigure, not rewrite principle (§3.5): the curriculum should absorb capability drift
+23
+
+
+Table 7: Multi-seed evaluation on Search QA (EM %, mean ± std over three independent runs). ∗:
+ID; †: OOD. Best per column in bold.
+Method
+NQ∗
+HotpotQA∗
+MuSiQue†
+Bamboogle†
+Avg
+Qwen2.5-3B-Ins
+ReAct + RL
+39.93±0.41
+42.84±0.48
+18.72±0.52
+35.54±0.44
+37.88±0.27
+MORL (uniform) 48.27±0.32
+44.06±0.39
+18.94±0.46
+38.43±0.42
+43.27±0.21
+D-MORL
+49.24±0.29
+45.57±0.37
+23.46±0.51
+38.94±0.38
+44.63±0.24
+Qwen2.5-7B-Ins
+ReAct + RL
+44.06±0.43
+40.47±0.49
+20.74±0.55
+34.13±0.46
+42.42±0.28
+MORL (uniform) 49.26±0.31
+54.43±0.38
+32.46±0.47
+40.14±0.41
+49.42±0.22
+D-MORL
+51.32±0.33
+56.84±0.36
+34.17±0.49
+41.24±0.39
+50.36±0.25
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+70%
+Accuracy (%)
+(a)
+ReAct
+Tool-calling capability
+collapse
+(b)
+Self-Ask
+(c)
+Step-Back
+@1
+@2
+@4
+@8
+@16
+@32
+@64
+@128
+@256
+@512
+Pass@k  (log2 scale)
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+70%
+Accuracy (%)
+(d)
+Verify
+@1
+@2
+@4
+@8
+@16
+@32
+@64
+@128
+@256
+@512
+Pass@k  (log2 scale)
+(e)
+Breadth
+@1
+@2
+@4
+@8
+@16
+@32
+@64
+@128
+@256
+@512
+Pass@k  (log2 scale)
+(f)
+Overall
+Early
+Mid
+Late
+Figure 7: Per-orchestration Pass@K curves at three training stages (Early/Mid/Late) under MORL
+(Qwen2.5-3B-Instruct, Search QA).
+through the allocation ωc,t, not through changes to the orchestrations themselves.
+E.4
+Solution Coverage Across Training
+Pass@K measures whether a model produces at least one correct answer among K independent
+samples for the same question, directly quantifying the model’s solution-space coverage rather than
+its average-case performance [Chen et al., 2021].
+As shown in Figure 7, for the vast majority
+of orchestrations, both Pass@1 and Pass@K improve steadily across training checkpoints.
+For
+the challenging multi-hop questions studied here, RL training has not yet saturated the model’s
+performance ceiling even under the limited group-size budget used in practice, a pattern consistent
+with recent work suggesting that RL over complex reasoning tasks continues to unlock latent
+capabilities beyond what single-pass evaluation reveals [Lightman et al., 2023, Snell et al., 2024].
+This unsaturated ceiling indicates that diversifying orchestrations to broaden the training signal is
+a meaningful direction for improving data utilization eﬀiciency.
+One notable exception is the ReAct orchestration on smaller models: its Pass@512 declines
+monotonically as training progresses even as Pass@1 continues to improve, indicating that the
+model converges toward a progressively narrowing set of solvable queries. We find this pattern is
+closely associated with the tool-atrophy failure mode analyzed in §5.2.
+24
+
+
+E.5
+Fault Tolerance via D-UCB
+0
+20
+40
+60
+80
+100
+Training Step
+0
+10
+20
+30
+40
+Success Rate (%)
+drop ~step 54
+fixed pool + curriculum routing
+pool mutated during training
+Figure 6:
+Success-rate dynamics when
+the orchestration pool is mutated dur-
+ing training (dashed) vs. kept fixed un-
+der curriculum routing (solid), Search
+QA, Qwen2.5-3B-Ins. The mutated-pool
+run lags behind from the start, suffers a
+marked drop around step 54, and falls fur-
+ther behind thereafter.
+As noted in §5.2, ReAct undergoes tool atrophy un-
+der single-orchestration RL, with search-call frequency
+decaying to near zero.
+Under D-MORL, the D-UCB
+criterion detects this degradation through the declining
+discounted reward estimate ˜µreact(t) and automatically
+down-weights ReAct’s selection frequency, reallocating
+the rollout budget to orchestrations with stable reward
+trajectories. The UCB exploration bonus ensures ReAct
+is still occasionally sampled, preserving the possibility
+of recovery if conditions change, without committing
+excessive compute to a temporarily degraded orchestra-
+tion. This mechanism is particularly valuable in prac-
+tice: the automated orchestration generation stage may
+inadvertently introduce a small number of structurally
+suboptimal orchestrations, and even well-designed ones
+can exhibit transient instability under the distributional
+shifts induced by RL training; D-UCB gracefully han-
+dles both failure modes without manual intervention.
+E.6
+D-UCB Configuration and Hyperparameter
+Ablations
+Default configuration.
+All D-MORL experiments select the top-K = 3 arms by D-UCB score out
+of M = 5 per query, with discount factor γ = 1 −1/
+√
+T ≈0.955 (T = 500) and exploration
+coeﬀicient α = 1.0.
+Ablations.
+Table 8 ablates each factor on Search QA (Qwen2.5-3B-Ins), holding the others at
+their defaults and using the same rollout-matched budget as Table 1.
+Three observations follow. First, K = 5 reduces D-UCB to uniform allocation over the full pool
+and exactly recovers uniform MORL, while K = 3 gives the best average; performance degrades
+gently on both sides, indicating a robust rather than sharp optimum. Second, γ ≈0.955 follows
+the slow-drift recommendation of Garivier and Moulines [2011] (Appendix D), with γ = 0.95
+statistically indistinguishable; the undiscounted limit γ = 1.0 cannot track the drift and loses the
+most on the high-drift OOD sets. Third, intermediate exploration is best on average (α = 1.0, with
+α = 0.5 close behind), while over-exploration (α = 4.0) clearly dilutes the budget.
+E.6.1
+Routing-Strategy Comparison and Rollout Share Dynamics
+To examine how routing adapts to changes in the shared policy during RL, we compare random
+3-of-5, standard UCB, sliding-window UCB, and D-UCB. Random selection ignores orchestration
+feedback, standard UCB accumulates the full history, and the latter two update effectiveness esti-
+mates using a recent window or exponential forgetting. These controls examine the role of tracking
+policy–orchestration compatibility and how the two forgetting mechanisms affect curriculum allo-
+cation.
+Table 9 compares end-to-end Search QA performance using Qwen2.5-3B-Instruct, NQ/HotpotQA
+training data, and the same five-orchestration pool. Training, evaluation, and the total rollout bud-
+get follow main-text Table 1, with K = 3 and N = 4.
+25
+
+
+Table 8: D-UCB hyperparameter ablations on Search QA (Qwen2.5-3B-Ins, EM %). Each block
+varies one factor with the others at their defaults (K = 3, γ ≈0.955, α = 1.0). Best per column in
+bold.
+Variant
+Avg
+HotpotQA MuSiQue Bamboogle
+Top-K (of M = 5)
+K = 1
+41.5
+42.9
+19.8
+35.6
+K = 2
+43.7
+44.8
+22.4
+37.4
+K = 3 (default)
+44.7
+45.6
+23.5
+39.0
+K = 4
+44.4
+45.3
+22.9
+38.7
+K = 5 (= uniform) 43.3
+44.1
+19.0
+38.5
+Discount factor γ
+γ = 0.90
+44.5
+45.2
+23.0
+38.5
+γ = 0.95
+44.7
+44.9
+24.1
+38.8
+γ ≈0.955 (default)
+44.7
+45.6
+23.5
+39.0
+γ = 0.98
+44.6
+45.6
+23.1
+38.5
+γ = 1.0
+44.1
+44.6
+21.8
+38.1
+Exploration coeﬀicient α
+α = 0.25
+44.5
+44.7
+23.3
+38.8
+α = 0.5
+44.6
+45.0
+23.8
+38.6
+α = 1.0 (default)
+44.7
+45.6
+23.5
+39.0
+α = 2.0
+44.0
+44.6
+23.2
+38.0
+α = 4.0
+41.9
+42.5
+20.4
+36.2
+Table 9: Routing-strategy comparison on Search QA (Qwen2.5-3B, EM %). Settings and total
+rollout budget follow main-text Table 1, with K=3 and N=4. Random 3-of-5 samples uniformly
+without replacement; sliding-window UCB uses a 50-step window.
+Scheduler
+NQ∗
+TriviaQA†
+PopQA†
+HotpotQA∗
+2Wiki†
+MuSiQue†
+Bamboogle†
+Avg
+Random 3-of-5
+48.0
+63.2
+51.0
+44.6
+39.8
+20.8
+38.6
+43.7
+UCB
+48.8
+63.2
+50.8
+45.1
+40.0
+21.7
+38.0
+43.9
+Sliding-window UCB
+49.0
+64.0
+51.0
+45.6
+39.8
+22.9
+38.8
+44.4
+D-UCB
+49.3
+63.8
+51.2
+45.6
+40.4
+23.5
+39.0
+44.7
+Routing comparison.
+In Table 9, sliding-window UCB and D-UCB modestly outperform random
+3-of-5 and standard UCB on average. This pattern supports the importance of tracking policy–
+orchestration compatibility promptly: random selection cannot distinguish stage-dependent effec-
+tiveness, while full-history estimates can retain early advantages and delay reallocation. Recent
+windows and exponential forgetting reduce the influence of stale feedback. D-UCB has a further
+modest lead in mean performance, making exponential forgetting a suitable choice for this curricu-
+lum. Figure 8 further visualizes the difference between the two recent-feedback strategies: D-UCB
+adjusts coverage as capabilities change, retains exploration of temporarily weaker members, and
+changes rollout shares more smoothly than sliding-window UCB.
+Rollout share dynamics across training stages and model scales.
+For Qwen2.5-3B, panel (a) shows
+that ReAct initially provides higher rewards, while the other orchestrations improve rapidly and
+narrow the gap later. D-UCB in panel (f) allocates a larger rollout share to the initially familiar
+ReAct, then increases coverage of the other orchestrations as they become productive. ReAct’s
+average share falls from about 29% in steps 0–49 to about 20% in steps 300–400, while the other
+shares approach 20%. Self-Ask, Step-Back, and Verify receive slightly larger shares than ReAct in
+some later windows. The resulting curriculum shifts from an initially favored orchestration toward
+26
+
+
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Reference reward estimate
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+ReAct / Self-Ask / Step-Back: 1/3 each
+Verify / Breadth: 0
+(b) 3B: Fixed Top-3
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(c) 3B: Random Top-3
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(d) 3B: UCB
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(e) 3B: Sliding-window UCB
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(f) 3B: D-UCB
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Reference reward estimate
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+ReAct / Self-Ask / Step-Back: 1/3 each
+Verify / Breadth: 0
+(h) 1.5B: Fixed Top-3
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(i) 1.5B: Random Top-3
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(j) 1.5B: UCB
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(k) 1.5B: Sliding-window UCB
+0
+100
+200
+300
+400
+Reference training step
+0.0
+0.1
+0.2
+0.3
+Rollout share (trailing 25)
+(l) 1.5B: D-UCB
+ReAct
+Self-Ask
+Step-Back
+Verify
+Breadth
+(a) 3B: reward estimates
+(g) 1.5B: reward estimates
+ROLLOUT SHARE DYNAMICS
+Qwen2.5-3B and Qwen2.5-1.5B
+Figure 8: Rollout share dynamics. (a)–(f) use Qwen2.5-3B and (g)–(l) use Qwen2.5-1.5B. Panels (a)
+and (g) show the reward estimates. Each step selects K = 3 orchestrations with N = 4 trajectories
+per selected member.
+broad coverage as the policy learns to use more complex workflows.
+For Qwen2.5-1.5B, panel (g) shows a different regime. ReAct remains at a low reward level
+while the other four orchestrations improve, consistent with the tool-use degradation discussed in
+Section 5.2 and the original scheduling analysis in Section 5.4. D-UCB in panel (l) progressively
+reduces ReAct’s rollout share and redirects rollouts toward the more productive members. In steps
+300–400, ReAct receives about 12% of rollouts and each remaining orchestration about 22%. Thus,
+the same scheduling mechanism accommodates both the relatively balanced later-stage 3B regime
+and the uneven 1.5B regime.
+27
+
+
+Responsiveness, continued exploration, and rollout share stability.
+Fixed Top-3 in panels (b) and
+(h) cannot respond to either regime. Random Top-3 in panels (c) and (i) fluctuates around an equal
+20% share independently of changes in orchestration effectiveness. Full-history UCB in panel (d)
+retains a strong preference for 3B ReAct until roughly step 200, although the other reward curves
+have already narrowed the gap. In panel (j), its recent allocation to 1.5B ReAct becomes nearly
+zero, including zero-share windows near the end.
+Such sparse revisiting would delay detecting
+a later recovery: an orchestration that is poorly matched early can become useful as the shared
+policy develops stronger reasoning or tool-use capabilities. After initial exploration, D-UCB retains
+positive recent shares for every member in these comparisons. Discounting both reward sums and
+effective counts reduces stale influence while restoring exploration pressure for members that have
+not been selected recently.
+Sliding-window UCB in panels (e) and (k) adapts to recent feedback but exhibits larger oscil-
+lations as observations leave its window. D-UCB in panels (f) and (l) changes rollout shares with
+smaller excursions while preserving the distinction between stronger and weaker members. Over
+steps 200–400, the peak-to-peak range of each member’s rollout share is 1.3–2.7 percentage points
+for D-UCB across the two models, compared with 4.0–17.3 points for sliding-window UCB. These
+dynamics explain why exponential forgetting is a natural choice for this setting: it follows evolving
+policy–orchestration compatibility, retains opportunities to revisit temporarily weaker workflows,
+and avoids large allocation swings from hard window boundaries.
+E.7
+Ablation on Compute Budget
+Table 10: Compute-controlled comparison on Search QA (Qwen2.5-3B-Ins, EM%). All configura-
+tions use the same rollout budget per query. ∗: ID; †: OOD. Best result per column in bold.
+Method
+Rollouts
+NQ∗
+TriviaQA†
+PopQA†
+HotpotQA∗
+2Wiki†
+MuSiQue†
+Bamboogle†
+Avg
+ReAct + RL (N=4)
+4
+42.7
+57.7
+42.0
+36.8
+36.3
+14.6
+30.5
+37.2
+ReAct + RL (N=20)
+20
+40.0
+50.3
+40.2
+42.9
+38.1
+18.8
+35.6
+38.0
+MORL (N=4)
+20
+48.3
+62.6
+51.4
+44.1
+39.3
+19.0
+38.5
+43.3
+To verify that MORL’s gains arise from orchestration diversity rather than an increased opti-
+mization budget, we design a strict compute-controlled experiment. All configurations use the same
+total rollout count per query, with a primary comparison at Ntotal = 20 (MORL: 5 orch × N=4;
+ReAct + RL: N=20), evaluated on Qwen2.5-3B-Ins across all seven Search QA benchmarks. At an
+equal budget of 20 rollouts, MORL substantially outperforms ReAct + RL (N=20) by 5.3 average
+EM points, attributing the gain unambiguously to orchestration diversity rather than additional
+computation.
+E.8
+Robustness to the Orchestration-Pool Generator
+The orchestration pool in all main experiments is generated by Claude Opus 4.6 (§3.2). To check
+that MORL’s benefit does not hinge on this specific generator, we regenerate the pool with GPT-5.5
+under the identical context and re-run the full pipeline. Table 11 reports the results: the two pools
+perform within 0.2 EM points of each other on average, and per-benchmark differences are small
+and mixed in sign.
+The final performance of the two pools is close, and the experiment provides no suﬀicient
+evidence of a material performance difference. MORL’s benefit therefore does not depend on the
+28
+
+
+Table 11: Final performance with orchestration pools produced by two different generators (Search
+QA, Qwen2.5-3B-Ins, EM %). Best per column in bold.
+Pool Generator
+NQ
+TriviaQA
+PopQA
+HotpotQA
+2Wiki
+MuSiQue
+Bamboogle
+Avg
+Claude Opus 4.6
+48.3
+62.6
+51.4
+44.1
+39.3
+19.0
+38.5
+43.3
+GPT-5.5
+46.7
+62.9
+52.0
+42.3
+40.1
+21.2
+36.5
+43.1
+incidental output of one specific generator: as long as the generated pool covers structurally sound
+orchestrations, the gain from joint multi-orchestration training remains stable.
+0
+100
+200
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+Success Rate
+(a)
+ReAct
+0
+100
+200
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+(b)
+Self-Ask
+0
+100
+200
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+(c)
+Step-Back
+0
+100
+200
+Training Step
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+Success Rate
+(d)
+Verify
+0
+100
+200
+Training Step
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+(e)
+Breadth
+0
+100
+200
+Training Step
+0%
+10%
+20%
+30%
+40%
+50%
+60%
+(f)
+Overall
+Qwen2.5-3B  (Multi-Orch)
+Qwen2.5-7B  (Multi-Orch)
+Qwen2.5-3B  (ReAct-only)
+Qwen2.5-7B  (ReAct-only)
+Figure 9: Per-orchestration success rate over training steps on the Search QA training set. Panels
+(a)–(e) show each orchestration individually; panel (f) shows the overall average. Solid lines: MORL
+(Qwen2.5-{3B,7B}-Ins); dashed lines: single-orchestration baselines.
+E.9
+Generalization Analysis Details
+We probe structural generalization by fixing four training configurations and evaluating each un-
+der all five inference-time orchestrations on the Search QA OOD split (Qwen2.5-3B), yielding a
+4 (training) × 5 (test orchestration) cross-evaluation matrix (Figure 4). The four configurations are:
+ReAct-only (single-orchestration RL baseline); MORL (Fix-3), trained jointly on ReAct, SelfAsk,
+and StepBack, with Verify and Breadth deliberately withheld as orchestration-OOD test conditions;
+MORL-Full, trained on all five orchestrations; and D-MORL, trained on all five with D-UCB rout-
+ing. When inference uses an orchestration unseen during training, ReAct-only collapses sharply on
+all four OOD orchestrations, producing a heavily spiked polygon (Figure 4(a)).
+Crucially, expanding the training pool from a single orchestration to just three orchestrations
+(MORL Fix-3) already eliminates most of this collapse: on the two orchestrations that Fix-3 never
+trained on (Verify and Breadth), OOD accuracy jumps from 10.0 and 21.1 (ReAct-only) to 38.0
+and 43.3 (Fix-3), substantially closing the gap toward the fully-trained MORL-Full values of 49.2
+and 49.1 (Figure 4(b) vs. (a) and (c)). This rapid saturation reveals two important properties:
+first, even a compact, diverse training pool is suﬀicient to induce largely orchestration-agnostic
+reasoning; second, dynamically selecting a small orchestration subset, as in D-MORL, can attain
+29
+
+
+strong structural generalization while keeping the training rollout budget tractable.
+MORL-Full, trained on all five orchestrations, maintains near-uniform OOD accuracy across
+all test orchestrations and closely approximates a regular pentagon (Figure 4(c)), suggesting that
+orchestration robustness tends to improve with pool diversity.
+E.10
+RL Training Curves
+Figure 9 presents per-orchestration success rate trajectories over training steps on the Search QA
+training set, comparing MORL against single-orchestration baselines at both 3B and 7B scales.
+At step 0, ReAct enters training with the highest initial reward (≈0.20) because it is the closest
+to the base model’s pre-training format. Complex orchestrations (SelfAsk, Breadth, Verify) start
+lower (≈0.01–0.03) due to the additional structural constraints they impose. By step ≈200 the
+complex orchestrations converge to comparable reward levels, reflecting the model’s acquisition
+of diverse tool-use strategies. This indicates that the initial success rate cannot fully predict an
+orchestration’s upper bound: more constrained orchestrations may possess greater potential and
+should not be prematurely discarded.
+30

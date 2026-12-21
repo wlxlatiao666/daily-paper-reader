@@ -1,0 +1,2535 @@
+Resource-Constrained Sampling for Long-Tailed Multi-Domain RLVR
+An Li1,2
+Xuan-Zheng Lin1,2
+Min-Ling Zhang1,2
+Tong Wei1,2†
+1School of Computer Science and Engineering, Southeast University, Nanjing 210096, China
+2Key Laboratory of Computer Network and Information Integration (Southeast University)
+Abstract
+This paper studies training resource allocation in long-tailed
+multi-domain reinforcement learning with verifiable rewards
+(RLVR) for vision-language tasks. To guide allocation be-
+tween data-rich head domains and data-scarce tail domains,
+we characterize each domain’s response to prompt diver-
+sity and continued optimization through controlled single-
+domain experiments. Some domains achieve most of their
+gains with few distinct prompts and limited optimization,
+while others benefit from greater diversity and continued
+training. Sampling domains in proportion to their size or
+with equal probability overlooks these differences in learn-
+ing potential. We introduce Reinforcement Learning with
+Resource-constrained Sampling (RLRS), a simple but effec-
+tive approach that allocates training resources according
+to online estimates of domain learning potential. Within
+each selected domain, RLRS estimates prompt utility from
+mean absolute rollout advantages and samples higher-utility
+prompts more frequently.
+Because prompt reuse varies
+across domains, these estimates are based on different num-
+bers of rollout observations. As utility estimates within a
+domain become more reliable on average, RLRS strength-
+ens prompt prioritization. Experiments on visual question-
+answering tasks under long-tailed multi-domain training
+show consistent gains in overall accuracy over strong cur-
+riculum baselines.
+1. Introduction
+Reinforcement learning with verifiable rewards (RLVR) has
+emerged as an effective post-training approach for improving
+the reasoning capabilities of multimodal large language mod-
+els (MLLMs) [15, 29, 31, 41]. To broaden these capabilities,
+RLVR is increasingly applied to data from multiple vision-
+language domains [14, 23, 35, 42]. In practice, however,
+multi-domain datasets often exhibit a long-tailed distribu-
+tion, with substantially more prompts in head domains than
+†Corresponding author.
+in tail domains [7, 20, 27]. Yet larger domains do not neces-
+sarily offer greater gains from further training, and individual
+prompts provide learning signals that differ in strength and
+evolve with the policy [2, 28, 44]. This raises a central ques-
+tion: Under a fixed training budget, how should resources be
+allocated across domains and among prompts within each
+domain to maximize overall performance?
+Answering this question requires understanding how do-
+mains respond to additional training compute and greater
+prompt diversity. We first conduct single-domain RLVR
+experiments to examine how performance changes with the
+number of optimization steps and unique training prompts.
+The results reveal pronounced differences across domains
+(see Fig. 3): some reach a performance plateau early in train-
+ing and are relatively insensitive to prompt diversity, whereas
+others continue to improve with longer training and benefit
+substantially from additional unique prompts.
+These observations motivate adapting both compute al-
+location across domains and prompt selection within each
+domain. Static sampling weights cannot respond to changes
+in how much each domain benefits from further training.
+Within domains, prioritizing prompts that provide stronger
+learning signals to the current policy can help make bet-
+ter use of limited prompt pools, particularly in data-scarce
+tail domains. However, the evidence available for estimat-
+ing prompt utility can vary substantially across domains:
+prompts in tail domains may be revisited frequently, while
+many prompts in head domains receive few rollout obser-
+vations. An effective sampler must therefore track prompt
+utility as the policy evolves and adjust the strength of prior-
+itization according to how reliably utility can be estimated
+within each domain.
+Several curriculum learning methods formulate domain
+selection in multi-domain RLVR as a multi-armed bandit
+problem, adapting domain sampling probabilities based on
+rollout feedback [6, 33, 36, 39]. These methods adjust com-
+pute allocation across domains but typically rely on uniform
+prompt sampling or predefined difficulty queues within each
+domain. At the prompt level, post-rollout filtering methods
+such as dynamic sampling in DAPO [38] discard rollout
+1
+arXiv:2612.22677v1  [cs.AI]  14 Dec 2026
+
+
+Preprint
+0
+100
+200
+300
+Step
+10
+40
+45
+50
+55
+Overall Accuracy (%)
+(a) Head Domains
+RLRS
+Domain-Balanced Sampling
+Uniform Sampling
+0
+100
+200
+300
+Step
+10
+30
+35
+40
+45
+50
+(b) Tail Domains
+Figure 1. Accuracy on head and tail domains during train-
+ing. On the constructed Longtail-1 dataset, where domains with
+larger observed gains from additional training lie in the tail, RLRS
+achieves substantially higher accuracy on tail domains than uniform
+and domain-balanced sampling, while maintaining comparable ac-
+curacy on head domains.
+groups whose responses are all correct or all incorrect, then
+resample to fill the batch. Pre-rollout methods, including
+DOTS [28], GRESO [44], and Prompt Replay [4], prioritize
+prompts before generation using predicted difficulty or his-
+torical reward dynamics. These approaches nevertheless face
+limitations in resource-constrained long-tailed multi-domain
+settings. Post-rollout filtering can require additional gener-
+ation to replenish discarded groups. Meanwhile, these pre-
+rollout selectors do not jointly account for domain-specific
+learning dynamics and differences in how reliably prompt
+utility can be estimated.
+To address these challenges, we propose Reinforcement
+Learning with Resource-constrained Sampling (RLRS), an
+adaptive sampling method that coordinates online domain
+reweighting with reliability-guided prompt resampling. At
+each training step, an online curriculum controller adjusts do-
+main sampling probabilities using rollout feedback. Within
+each selected domain, RLRS estimates prompt utility and
+tracks the reliability of these estimates. It places greater
+weight on utility-based prioritization as domain-level reli-
+ability increases, while retaining a uniform sampling com-
+ponent for exploration. We evaluate RLRS on two long-
+tailed dataset variants constructed from the same curated
+multimodal reasoning benchmark. One places domains with
+larger observed gains from additional training in the tail
+(see Fig. 1); the other places domains with smaller gains in
+the tail. RLRS consistently outperforms strong curriculum
+baselines in overall accuracy across both configurations. In
+summary, our contributions are:
+• We show that multimodal reasoning domains respond dif-
+ferently to additional training compute and greater prompt
+diversity. These findings motivate allocating compute ac-
+cording to how much each domain benefits from further
+training and prioritizing prompts that provide stronger
+learning signals when prompt availability is limited.
+• We propose RLRS, an adaptive sampling method that coor-
+dinates online domain reweighting with reliability-guided
+prompt resampling. Using Bayesian estimates of prompt
+utility, RLRS places greater weight on utility-based priori-
+tization as domain-level reliability increases, while retain-
+ing uniform sampling for exploration.
+• We evaluate RLRS across five multimodal reasoning do-
+mains under two complementary long-tailed configura-
+tions. With a fixed training budget, RLRS achieves better
+performance than static sampling and online curriculum
+learning baselines across both configurations.
+2. Methodology
+Preliminaries. We study the allocation of training resources
+in long-tailed multi-domain RLVR. Let {Di}K
+i=1 denote the
+datasets for K distinct domains, with D = ⋃︁K
+i=1 Di. In
+the long-tailed setting, domain sizes |Di| differ substantially
+between head and tail domains. At training step t, let P (t)
+denote the prompt sampling distribution over D, with P (t)
+x
+the probability assigned to prompt x. For each sampled
+prompt x ∼P (t), the rollout policy πθold generates G re-
+sponses, each receiving a verifier-assigned reward rj. We
+compute the group-normalized advantage as
+ˆ︁Aj = rj −mean
+(︁
+{rk}G
+k=1
+)︁
+std
+(︁
+{rk}G
+k=1
+)︁
+.
+(1)
+When all rewards in a group are identical, we set ˆ︁Aj = 0
+for every response in that group. We update the policy using
+Group Sequence Policy Optimization (GSPO) [43], which
+maximizes the sequence-level objective
+JGSPO(θ) = Ex∼P (t), {yj}G
+j=1∼πθold(·|x)
+[︄
+1
+G
+G
+∑︂
+j=1
+min
+(︂
+sj(θ) ˆ︁Aj, clip
+(︁
+sj(θ), 1 −ϵ, 1 + ϵ
+)︁ˆ︁Aj
+)︂]︄
+,
+(2)
+where ϵ > 0 is the clipping parameter and sj(θ) =
+(︂
+πθ(yj|x)
+πθold(yj|x)
+)︂
+1
+|yj |
+is the length-normalized sequence like-
+lihood ratio, with |yj| denoting the number of tokens in
+response yj. With the prompt batch size, rollout group size,
+and number of training steps fixed, our goal is to adapt P (t)
+online using training feedback to maximize the final policy’s
+overall performance across the K domains.
+We conduct single-domain RLVR experiments on
+MRCL [18], a multimodal reasoning benchmark span-
+ning five domains: FinMME [17], We-Math2.0 [21], Med-
+BookVQA [37], Puzzle [11], and Navigation [11]. The
+results show that the effects of additional optimization steps
+and greater prompt diversity vary across domains, motivating
+adaptive resource allocation. We therefore propose RLRS
+(Fig. 2), which coordinates domain reweighting with prompt
+2
+
+
+Preprint
+Domain Reweighting
+Curriculum
+Controller
+⋯
+Coverage Preservation
+Utility Prioritization
+Verifier
+𝑝𝑖
+𝒟𝑖
+Prompt Resampling
+𝑥1
+𝑥2
+𝑥3
+𝑥4
+𝑥5
+𝑥
+Policy
+𝑦1
+𝑦G
+⋯
+RLVR
+Long-tailed Distribution
+mean 𝐴
+Prior
+𝑥1
+𝑥2
+𝑥3
+𝑥6
+Prompt Utility: Learning Signal Strength
+Prompt Reliability
+Conjugate Bayesian Update
+Reliability Accumulation
+Weight of Initial Prior Mean
+Prompt Reliability
+ො𝑢𝑥
+𝑡
+𝑞𝑥∣𝑖∝
+1
+𝒟𝑖
++ softmax
+𝑅𝑖𝜇𝑥
+𝜏
+Figure 2. Overview of the proposed RLRS approach. At each training step, an online curriculum controller adjusts domain sampling
+weights. Within each selected domain, prompt resampling balances coverage with utility-based prioritization. Using mean absolute rollout
+advantages as a proxy for learning signal strength, RLRS refines Gaussian beliefs about prompt utility through conjugate Bayesian updates.
+Prompt reliability measures the total weight assigned to observed utility values in the posterior mean. Averaging this reliability across
+prompts within a domain yields a domain-level measure that controls the strength of prioritization.
+resampling. At training step t, the probability of sampling a
+prompt x ∈Di is
+P (t)
+x
+= p(t)
+i q(t)
+x|i ,
+(3)
+where p(t)
+i
+is the probability of selecting domain i, and q(t)
+x|i is
+the conditional probability of sampling x within that domain.
+At each step, RLRS updates p(t)
+i
+using rollout feedback, ad-
+justing each domain’s expected share of the training batch. It
+then samples prompts within the selected domains according
+to q(t)
+x|i, favoring those with higher estimated utility.
+2.1. Domain Reweighting
+To motivate adaptive domain allocation, we examine com-
+pute scalability: the extent to which performance on a do-
+main improves with additional optimization steps while the
+prompt pool remains fixed. For each domain i, we train
+using either the full training set Dmax
+i
+or a fixed subset of
+n = 64 unique prompts sampled at random. Both settings
+use T = 150 optimization steps and the same batch size.
+Let M (t)
+i
+(n) denote test accuracy after t optimization
+steps using n unique prompts from domain i, and let M (0)
+i
+denote accuracy before training. To compare learning dy-
+namics, we track the normalized performance gain
+∆progM (t)
+i
+(n) =
+M (t)
+i
+(n) −M (0)
+i
+M (T )
+i
+(|Dmax
+i
+|) −M (0)
+i
+,
+(4)
+which expresses the improvement at step t relative to the
+gain achieved by full-dataset training at step T. As shown
+in Fig. 3(a,b), domains exhibit distinct learning dynamics un-
+der both training settings. FinMME and We-Math2.0 achieve
+a large fraction of their reference gains early in training, fol-
+lowed by saturation and limited improvement from further
+optimization. In contrast, MedBookVQA, Puzzle, and Nav-
+igation accumulate gains more gradually and continue to
+improve with additional optimization steps, showing more
+sustained gains over the evaluated horizon.
+These differences in compute scalability highlight the
+limitations of static sampling under a fixed training budget.
+Uniform sampling over the full prompt pool selects domains
+in proportion to their sizes, potentially favoring saturated
+head domains over tail domains that continue to benefit from
+further optimization. Domain-balanced sampling assigns
+equal probability to every domain, but does not adapt to
+differences in their responses to continued training. These
+limitations motivate adapting domain allocation to feedback
+from the evolving policy.
+Accordingly, RLRS uses an online curriculum controller
+3
+
+
+Preprint
+0
+30
+60
+90
+120
+150
+Step
+0
+25
+50
+75
+100
+Progressive Performance Gain
+Navigation / Puzzle / MedBookVQA
+We-Math2.0 / FinMME
+0
+30
+60
+90
+120
+150
+Step
+0
+25
+50
+75
+100
+Progressive Performance Gain
+Navigation / Puzzle / MedBookVQA
+We-Math2.0 / FinMME
+8
+32
+64
+512
+jDmax
+i
+j
+Number of Unique Prompts
+0
+20
+40
+60
+Relative Performance Gain
+Navigation
+Puzzle
+MedBookVQA
+We-Math2.0
+FinMME
+(a) Compute Scalability (n = 64)
+(b) Compute Scalability (n = jDmax
+i
+j)
+(c) Data Scalability
+Figure 3. Compute and data scalability in single-domain RLVR across five domains. (a,b) Compute scalability: Normalized
+performance gain using (a) 64 unique prompts and (b) the full prompt pool. Blue denotes FinMME and We-Math2.0 (lower compute
+scalability), while red denotes MedBookVQA, Puzzle, and Navigation (higher compute scalability). Lines show linear fits to observations
+pooled within each group from step 20 onward; shaded bands indicate 99% confidence intervals. (c) Data scalability: Relative performance
+gain ∆relMi(n) over the 8-prompt baseline as the number of unique training prompts increases, with the training budget held fixed. Within
+the evaluated range, domains with higher compute scalability also benefit more from increased prompt diversity.
+to update domain sampling probabilities from rollout feed-
+back. We instantiate this component with existing curricu-
+lum learning algorithms [6, 33, 36, 39]. Let Ht denote the
+history of domain-level rollout feedback through step t, and
+let C denote the chosen controller. The domain distribution
+for the next step is
+p(t+1) = C(Ht),
+p(t) =
+(︁
+p(t)
+1 , . . . , p(t)
+K
+)︁
+.
+(5)
+At step t, we sample each prompt in the batch by first draw-
+ing a domain i ∼Categorical(p(t)) and then selecting
+x ∈Di with conditional probability q(t)
+x|i. Rollout feed-
+back from this batch is incorporated into Ht to determine
+the domain probabilities for step t + 1.
+2.2. Prompt Resampling
+After domain i is selected with probability p(t)
+i , RLRS draws
+prompts from its candidate pool Di. To understand the con-
+sequences of limited prompt availability in tail domains,
+we examine data scalability: the extent to which perfor-
+mance improves as the number of unique training prompts
+increases under a fixed optimization budget. Prior work has
+shown that RLVR can substantially improve reasoning with
+very few training examples [13, 22, 25, 30, 32]. To assess
+how this data efficiency varies across domains, we com-
+pare single-domain training on the full dataset Dmax
+i
+with
+training on fixed random subsets of n ∈{8, 32, 64, 512}
+unique prompts. We hold the batch size and total number
+of optimization steps T fixed, so prompts in smaller pools
+are reused more frequently on average. We measure the
+accuracy improvement over the 8-prompt baseline as
+∆relMi(n) = M (T )
+i
+(n) −M (T )
+i
+(8).
+(6)
+As shown in Fig. 3(c), the performance gains from increas-
+ing the number of unique training prompts vary substantially
+across domains. Specifically, FinMME and We-Math2.0
+improve only modestly as the prompt pool grows from 8 to
+|Dmax
+i
+|, indicating lower data scalability over the evaluated
+range. In contrast, MedBookVQA, Puzzle, and Naviga-
+tion benefit substantially from additional unique prompts,
+with especially pronounced gains for Navigation.
+This
+grouping matches the compute scalability pattern observed
+in Fig. 3(a,b).
+When domains with higher compute and data scalabil-
+ity lie in the data-scarce tail, allocating them more training
+opportunities increases reuse of their limited prompt pools.
+Uniform sampling within a domain treats all prompts equally,
+even when their current learning signals differ. We therefore
+prioritize prompts with higher estimated utility while retain-
+ing uniform sampling for exploration. Because prompts can
+be reused at different rates, the amount of rollout evidence
+supporting these utility estimates may differ substantially
+across domains. RLRS uses domain-level reliability to regu-
+late within-domain prioritization, placing greater weight on
+high-utility prompts as reliability increases.
+RLRS adapts q(t)
+x|i by estimating prompt utility from re-
+peated draws and tracking uncertainty in these estimates.
+Let u(t)
+x
+denote the expected utility of prompt x under the
+current rollout policy. At the beginning of step t, we use the
+4
+
+
+Preprint
+Gaussian prior
+u(t)
+x
+∼N(µ(t−1)
+x
+, v(t−1)
+x
+),
+(7)
+whose parameters are carried forward from the previous step.
+Let n(t)
+x denote the number of times prompt x is sampled at
+step t. When n(t)
+x
+> 0, we estimate its utility using the mean
+absolute advantage across its rollout groups:
+ˆu(t)
+x
+=
+1
+n(t)
+x G
+n(t)
+x
+∑︂
+r=1
+G
+∑︂
+j=1
+| ˆ︁A(t)
+r,j|,
+(8)
+where ˆ︁A(t)
+r,j is the advantage of the j-th rollout generated for
+the r-th draw of prompt x. We model each draw’s mean
+absolute advantage as a conditionally independent Gaussian
+observation with mean u(t)
+x
+and variance σ2. Under this
+model, ˆu(t)
+x
+| u(t)
+x
+∼N(u(t)
+x , σ2/n(t)
+x ). The posterior mean
+µ(t)
+x and variance ˜v(t)
+x
+follow the conjugate updates
+˜v(t)
+x
+=
+(︄
+1
+v(t−1)
+x
++ n(t)
+x
+σ2
+)︄−1
+,
+µ(t)
+x
+= ˜v(t)
+x
+(︄
+µ(t−1)
+x
+v(t−1)
+x
++ n(t)
+x ˆu(t)
+x
+σ2
+)︄
+.
+(9)
+When n(t)
+x
+= 0, we skip the observation update and set
+(µ(t)
+x , ˜v(t)
+x ) = (µ(t−1)
+x
+, v(t−1)
+x
+).
+As the policy evolves, changes in the response distribution
+and rollout advantages can make earlier utility observations
+stale. To account for this drift, we add a process variance
+δ2 to every prompt’s posterior variance at the end of each
+training step: v(t)
+x
+= ˜v(t)
+x +δ2. The resulting Gaussian belief
+N(µ(t)
+x , v(t)
+x ) serves as the prior for step t + 1. To quantify
+how strongly each mean estimate is supported by observed
+utilities, we maintain a prompt reliability score r(t)
+x
+∈[0, 1],
+initialized as r(0)
+x
+= 0. Its update mirrors the posterior mean
+update in Eq. (9):
+r(t)
+x
+= ˜v(t)
+x
+(︄
+r(t−1)
+x
+v(t−1)
+x
++ n(t)
+x
+σ2
+)︄
+.
+(10)
+Expanding the mean update recursively shows that r(t)
+x
+is
+the total weight assigned to observed utilities in the poste-
+rior mean, while 1 −r(t)
+x
+is the remaining weight on the
+initial prior mean µ(0)
+x . This score measures accumulated
+observational support and remains unchanged without new
+observations; uncertainty under policy drift is represented
+separately by the variance.
+We define domain-level reliability by averaging prompt
+reliability over the entire candidate pool:
+R(t)
+i
+=
+1
+|Di|
+∑︂
+x∈Di
+r(t)
+x .
+(11)
+Prompts that have never been sampled retain zero reliability.
+Table 1. Statistics of the multimodal reasoning benchmark.
+Domain
+|Dmax
+i
+|
+# Longtail-1
+# Longtail-2
+# Test
+FinMME [17]
+2,048
+2,048
+64
+1,000
+We-Math2.0 [21]
+2,048
+861
+152
+3,725
+MedBookVQA [37]
+1,374
+362
+362
+589
+Puzzle [11]
+2,048
+152
+861
+400
+Navigation [11]
+1,453
+64
+2,048
+544
+Thus, R(t)
+i
+reflects both sampling coverage and the extent to
+which observed utilities have reduced the influence of the
+initial prior means.
+During warm-up, RLRS samples uniformly within each
+selected domain and uses the resulting rollouts to update the
+utility estimates and reliability scores. After warm-up, the
+statistics collected through step t determine the conditional
+sampling distribution for step t + 1:
+q(t+1)
+x|i
+∝
+1
+|Di| +
+exp(R(t)
+i µ(t)
+x /τ)
+∑︁
+ℓ∈Di exp(R(t)
+i µ(t)
+ℓ/τ)
+,
+(12)
+where τ > 0 is the softmax temperature. When R(t)
+i
+= 0,
+the distribution is uniform. For fixed posterior means, greater
+reliability strengthens the softmax component’s preference
+for higher-utility prompts, while the uniform component
+ensures that every prompt retains a conditional sampling
+probability of at least 1/(2|Di|) within its domain.
+3. Experiments
+3.1. Datasets
+To study RLVR on challenging multimodal reasoning tasks,
+we conduct all experiments on MRCL [18], a recently re-
+leased, curated multi-domain benchmark. MRCL comprises
+five domains: FinMME [17] (OCR and financial chart un-
+derstanding), We-Math2.0 [21] (multimodal mathematical
+reasoning), MedBookVQA [37] (medical visual understand-
+ing in clinical settings), Puzzle [11] (reasoning about spatial
+relationships), and Navigation [11] (map understanding and
+path planning). For each domain i with Ni prompts in its
+original training set, we randomly select a candidate pool
+Dmax
+i
+of size |Dmax
+i
+| = min(Ni, 2048).
+Training. We construct two long-tailed training sets, i.e.,
+Longtail-1 and Longtail-2, to evaluate RLRS and all base-
+lines. Following [5, 9], we assign exponentially decaying
+target sizes to the domains, using the same imbalance ratio
+in both configurations (Tab. 1). The two datasets reverse
+the domain ordering to serve complementary evaluation pur-
+poses. Specifically, Longtail-1 places Puzzle and Navigation
+in the tail and FinMME and We-Math2.0 in the head, test-
+ing whether RLRS improves performance when domains
+with higher observed scalability are data-scarce. Conversely,
+Longtail-2 reverses this ordering, providing a complemen-
+tary robustness check when the more scalable domains lie in
+5
+
+
+Preprint
+Table 2. Results on long-tailed multi-domain RLVR. Accuracy (avg@16) is reported as mean ± standard deviation over three independent
+runs. Overall represents the unweighted mean accuracy across the five domains, computed separately for each run. Shaded rows denote
+RLRS variants. For each metric within each long-tailed setting, the best mean is in bold and the second-best is underlined. Zero-shot reports
+the model’s avg@16 accuracy before training.
+FinMME
+We-Math2.0
+MedBookVQA
+Puzzle
+Navigation
+Overall
+Zero-shot
+26.75
+31.25
+44.88
+22.36
+6.91
+26.43
+Longtail-1
+Domains with higher scalability in the tail
+# Prompts
+2,048
+861
+362
+152
+64
+–
+Uniform
+47.39 ± 0.08
+56.47 ± 0.91
+57.07 ± 1.23
+37.07 ± 0.61
+24.82 ± 0.48
+44.56 ± 0.07
+DBS
+45.27 ± 1.39
+55.09 ± 0.50
+58.35 ± 1.60
+41.30 ± 4.17
+40.96 ± 4.77
+48.19 ± 0.56
+PAC
+44.81 ± 1.32
+53.57 ± 1.49
+58.80 ± 0.68
+40.72 ± 0.84
+44.05 ± 7.71
+48.39 ± 2.18
+RLRS w/ PAC
+46.63 ± 0.85
+56.08 ± 1.47
+61.03 ± 0.23
+44.08 ± 1.11
+47.63 ± 3.88
+51.09 ± 1.10
+SEC
+45.96 ± 1.45
+55.14 ± 0.89
+57.86 ± 0.32
+37.73 ± 1.83
+54.52 ± 6.95
+50.24 ± 1.18
+RLRS w/ SEC
+46.54 ± 0.07
+55.55 ± 0.83
+59.03 ± 0.31
+45.11 ± 0.68
+51.14 ± 1.37
+51.47 ± 0.23
+Longtail-2
+Domains with lower scalability in the tail
+# Prompts
+64
+152
+362
+861
+2,048
+–
+Uniform
+44.50 ± 2.38
+53.12 ± 1.48
+56.89 ± 0.74
+47.30 ± 0.31
+76.10 ± 2.23
+55.58 ± 0.53
+DBS
+46.40 ± 0.98
+53.65 ± 0.62
+59.60 ± 1.10
+48.55 ± 2.62
+59.57 ± 1.32
+53.55 ± 0.53
+PAC
+45.41 ± 0.46
+54.59 ± 1.12
+58.57 ± 1.48
+42.16 ± 1.66
+74.48 ± 2.74
+55.04 ± 1.13
+RLRS w/ PAC
+46.00 ± 0.71
+55.61 ± 1.43
+59.36 ± 1.20
+45.57 ± 1.01
+73.96 ± 2.23
+56.10 ± 0.74
+SEC
+46.37 ± 0.48
+54.16 ± 1.25
+58.91 ± 0.43
+41.12 ± 1.92
+64.28 ± 6.94
+52.97 ± 1.31
+RLRS w/ SEC
+46.34 ± 0.57
+55.88 ± 1.26
+60.93 ± 1.98
+42.47 ± 5.13
+67.13 ± 2.26
+54.55 ± 0.17
+the head. We select prompts at random from each domain’s
+candidate pool. For Navigation in Longtail-2, we retain all
+1,453 unique prompts and add 595 randomly selected copies
+to obtain 2,048 training entries.
+Evaluation. We evaluate trained models on the full test
+sets of all five MRCL domains. For each test prompt, we
+generate 16 responses and average their correctness scores.
+We average these per-prompt scores across each domain’s
+test set to obtain domain accuracy. Overall accuracy is the
+unweighted mean of the five domain accuracies.
+3.2. Baselines
+We compare RLRS against four baselines, spanning static
+sampling strategies and curriculum learning methods. Uni-
+form samples all training prompts with equal probability,
+assigning each domain a sampling probability proportional
+to its training set size. DBS (Domain-Balanced Sampling) as-
+signs an equal sampling probability to each domain. SEC [6]
+is a curriculum learning method that estimates domain utility
+via an exponential moving average of the mean absolute
+advantages. PAC [39] is a curriculum learning method that
+estimates domain utility by combining mean absolute advan-
+tages averaged over a sliding window with reward progress
+estimated via linear regression. DBS, SEC, and PAC all
+sample prompts uniformly within each selected domain.
+3.3. Implementation Details
+RLRS can incorporate different curriculum learning algo-
+rithms to serve as the domain reweighting controller. For a
+fair comparison with the corresponding baselines, we sepa-
+rately instantiate RLRS with SEC (RLRS w/ SEC) and PAC
+(RLRS w/ PAC). All methods perform full-parameter fine-
+tuning of Qwen3-VL-2B-Instruct [3] via GSPO [43]. All
+training runs for 300 optimization steps with a batch size
+of 64 prompts, 8 rollouts per prompt, and a learning rate of
+10−6.
+For prompt resampling of RLRS, we initialize every
+prompt with the Gaussian prior N(0, 1), set the observation
+variance to σ2 = 1, and use a process variance of δ2 = 0.02.
+The softmax temperature is set to 0.2 and the warm-up pe-
+riod is set to 50 steps. For the SEC controller, we set the
+exponential moving average smoothing coefficient to 0.5 and
+the Boltzmann sampling temperature to 0.2. For PAC, we
+use a sliding window of size 16 and a cold-start period of 50
+steps.
+3.4. Experimental Results
+3.4.1. Performance Comparison
+Consistency with Single-Domain Scalability. Tab. 2 re-
+ports the evaluation results on Longtail-1 and Longtail-2.
+Comparing the performance of Uniform across the two
+6
+
+
+Preprint
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+4.0
+Ground-Truth Length
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+4.0
+4.5
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+Number of Blocks
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+(a) Navigation, RLRS w/ PAC
+(b) Navigation, RLRS w/ SEC
+(c) Puzzle, RLRS w/ PAC
+(d) Puzzle, RLRS w/ SEC
+Raised
+Lowered
+Expected
+Domain mean
+Figure 4. Domain-adaptive curricula in Puzzle and Navigation on Longtail-1. Prompt complexity over training steps measured by
+ground-truth length in Navigation (a,b) and number of blocks in Puzzle (c,d) under RLRS w/ PAC and RLRS w/ SEC. Curves show the
+mean complexity of prompt groups with sampling probabilities above (Raised) or below (Lowered) the uniform baseline 1/|Di|, alongside
+the distribution expectation (Expected) and the uniform domain average (Domain mean).
+datasets supports our observations from the single-domain
+experiments. Under Uniform sampling, prompt diversity
+and allocated training opportunities are proportional to do-
+main size. For low-scalability domains such as FinMME
+and We-Math2.0, moving from the head in Longtail-1 to the
+tail in Longtail-2 substantially reduces the number of unique
+prompts, yet leads to only minor differences in final accuracy.
+Conversely, high-scalability domains are sensitive to this dis-
+tributional shift. When Puzzle and Navigation are placed
+in the tail in Longtail-1 rather than the head in Longtail-2,
+their accuracy under Uniform drops from 47.30% to 37.07%
+and from 76.10% to 24.82%, respectively. These results con-
+firm that allocating the training budget strictly in proportion
+to domain size has a limited impact on low-scalability do-
+mains, whereas high-scalability domains suffer substantial
+performance degradation under limited training resources.
+Longtail-1. When high-scalability domains lie in the tail,
+DBS, PAC, and SEC all outperform Uniform in overall ac-
+curacy. Because Uniform samples domains in proportion to
+their size, it under-allocates training opportunities to Puzzle
+and Navigation despite their high learning potential. Shifting
+training resource toward these tail domains improves their
+accuracy and raises overall performance, demonstrating the
+necessity of domain reweighting. RLRS further outperforms
+all baselines in overall accuracy. Specifically, RLRS w/ PAC
+increases overall accuracy from 48.39% to 51.09% compared
+to PAC, achieving gains across all five domains. RLRS w/
+SEC raises overall accuracy from 50.24% to 51.47% over
+SEC. At the domain level, RLRS w/ SEC improves perfor-
+mance on four of the five domains, with accuracy increas-
+ing from 57.86% to 59.03% on MedBookVQA and from
+37.73% to 45.11% on Puzzle. These enhancements indicate
+that in addition to domain reweighting, our prompt resam-
+pling mechanism prioritizes prompts with stronger learning
+signals within each domain to improve training effectiveness
+under a fixed budget.
+Longtail-2. High-scalability domains (Puzzle and Nav-
+igation) are located in the head in Longtail-2, while low-
+scalability domains (FinMME and We-Math2.0) are placed
+in the tail. Because domain size already aligns with learning
+potential, Uniform naturally concentrates the majority of the
+training budget on the high-scalability head domains, achiev-
+ing strong overall accuracy. In contrast, DBS, PAC, and SEC
+underperform Uniform in this setting. These methods divert
+training budget to the low-scalability tail domains, yielding
+minimal tail gains due to early saturation while degrading
+accuracy on the head domains. Incorporating prompt resam-
+pling alleviates this trade-off, with RLRS w/ PAC and RLRS
+w/ SEC improving overall accuracy over PAC and SEC from
+55.04% to 56.10% and from 52.97% to 54.55%, respec-
+tively. Compared to Uniform, while RLRS w/ PAC achieves
+slightly lower accuracy on the two head domains, it improves
+performance on the remaining three domains through prior-
+itizing high-utility prompts. Consequently, RLRS w/ PAC
+matches the overall accuracy of Uniform, demonstrating the
+robustness of our approach across contrasting long-tailed
+distributions.
+3.4.2. Domain-Adaptive Curricula
+To examine how prompt resampling evolves during training,
+we analyze the sampling distributions of Navigation and
+Puzzle when training with RLRS on Longtail-1. At each
+training step, we compute the probability of each prompt
+according to Eq. (12), and identify prompts with probabil-
+ities above or below the uniform baseline 1/|Di|. During
+warm-up, these probabilities are tracked for analysis while
+actual prompt sampling remains uniform. In Navigation, the
+ground-truth of each prompt is a sequence of directional
+actions, where longer sequences require more steps and
+indicate greater planning complexity. In Puzzle, prompts
+contain different numbers of blocks, with more blocks in-
+dicating greater spatial complexity. Accordingly, we track
+7
+
+
+Preprint
+Table 3. Ablation study of RLRS. We report overall avg@16
+accuracy (%).
+Method
+Longtail-1
+Longtail-2
+RLRS w/ SEC
+51.47
+54.55
+w/o reliability
+50.27
+53.80
+w/o domain reweighting
+49.94
+52.90
+the mean ground-truth length in Navigation and the mean
+block count in Puzzle for both the raised-probability and
+lowered-probability prompt groups.
+As shown in Fig. 4(a,b), the sampling distribution in Nav-
+igation initially favors simpler prompts with shorter ground-
+truth lengths. As training progresses, the mean length of the
+raised-probability group increases and exceeds that of the
+lowered-probability group, indicating a shift toward more
+challenging problems. Puzzle exhibits a different trend, as
+shown in Fig. 4(c,d). Early in training, the sampling distri-
+bution favors prompts with more blocks, causing the mean
+block count of the raised-probability group to increase before
+declining in later stages. The expected block count follows a
+similar trajectory, moving back toward the domain mean as
+this preference for more complex puzzles weakens. These
+domain-specific patterns emerge with both the PAC and SEC
+controllers. RLRS thus induces distinct domain-adaptive
+curricula through a shared prompt resampling mechanism
+driven by evolving utility estimates, without requiring ex-
+plicit annotations or a predefined ordering of prompts.
+3.5. Ablation Study
+To evaluate the contribution of each component in RLRS,
+we conduct ablation studies on Longtail-1 and Longtail-2 by
+comparing “RLRS w/ SEC” against two variants. Specifi-
+cally, “RLRS w/o reliability” removes domain-level reliabil-
+ity regulation by fixing R(t)
+i
+= 1 for all domains throughout
+training, applying utility prioritization regardless of estima-
+tion certainty. “RLRS w/o domain reweighting” disables the
+online curriculum controller and fixes the domain sampling
+probabilities to p(t)
+i
+= 1/K across training steps, while
+retaining prompt resampling within selected domains.
+As shown in Tab. 3, removing reliability reduces overall
+accuracy by 1.20 and 0.75 percentage on Longtail-1 and
+Longtail-2, respectively, while removing domain reweight-
+ing leads to drops of 1.53 and 1.65 percentage, supporting
+the effectiveness of both components. On Longtail-2, prompt
+resampling without domain reweighting even underperforms
+DBS, highlighting the importance of combining adaptive
+domain allocation with intra-domain prompt selection.
+4. Related Work
+Domain Reweighting and Curriculum Learning Bal-
+ancing heterogeneous data distributions has been widely
+studied through class reweighting in long-tailed recogni-
+tion [5, 9], domain mixing in language model pretrain-
+ing [1, 34], and progress-driven task sampling in reinforce-
+ment learning [12, 19]. In multi-domain RLVR, recent on-
+line curriculum methods formulate domain allocation as a
+non-stationary multi-armed bandit problem driven by roll-
+out feedback. SEC [6] and DUMP [33] estimate domain
+learnability from group-relative advantage magnitudes via
+Boltzmann or UCB schedules, PAC [39] combines advantage
+magnitudes with reward progress via Thompson Sampling,
+and TAC [36] incorporates cross-domain gradient alignment.
+However, these methods operate only at the coarse domain
+level and sample prompts uniformly within each domain,
+whereas our proposed RLRS couples domain reweighting
+with fine-grained prompt resampling.
+Prompt Selection in RLVR Prioritizing informative in-
+stances is a classic reinforcement learning principle exempli-
+fied by Prioritized Experience Replay [24]. In group-based
+RLVR, prompts yielding all-correct or all-incorrect rollouts
+produce zero advantage and no gradient signal. Post-rollout
+filtering methods, such as Dynamic Sampling in DAPO [38]
+and online difficulty filtering [2, 8], discard zero-variance
+prompt groups and resample to fill the batch, which incurs
+substantial extra rollout overhead. Pre-rollout selectors in-
+stead prioritize prompts before generation. GRESO [44]
+skips historically zero-variance prompts based on reward
+dynamics, while DOTS [28] and Prompt Replay [4] target
+prompts of moderate difficulty via difficulty prediction or on-
+line pass-rate buffers. Yet, existing selectors assume single-
+domain or balanced settings and treat utility estimates across
+prompts as equally reliable. Under long-tailed distributions,
+observation frequencies vary sharply between head and tail
+domains. RLRS addresses this asymmetry by regulating
+prompt prioritization according to domain-level estimation
+reliability.
+5. Conclusion
+In this paper, we investigated training resource allocation for
+multi-domain RLVR under a fixed training budget and long-
+tailed data distributions. Through controlled single-domain
+experiments, we demonstrated that multimodal reasoning
+domains exhibit distinct compute and data scalability, moti-
+vating adaptive resource allocation across both domains and
+individual prompts. To this end, we proposed Reinforcement
+Learning with Resource-constrained Sampling (RLRS), an
+approach that coordinates online domain reweighting with
+reliability-guided prompt resampling. By tracking prompt
+utility and estimation certainty via conjugate Bayesian up-
+dates, RLRS progressively prioritizes informative prompts
+as domain-level reliability accumulates while maintaining
+uniform coverage. Extensive experiments across two com-
+plementary long-tailed configurations show that RLRS con-
+sistently outperforms static sampling and online curriculum
+8
+
+
+Preprint
+baselines in overall accuracy and robustness, while induc-
+ing domain-adaptive curricula without predefined difficulty
+annotations. Regarding limitations, this work focuses on
+maximizing the utilization of existing prompt pools in data-
+scarce tail domains rather than expanding their diversity
+through methods such as data synthesis.
+6. LLM Usage Statement
+The authors take full responsibility for all submitted content,
+regardless of any LLM or AI-tool use. ChatGPT was used
+for language polishing, including editing and refining author-
+written text. ChatGPT Work (Codex) was used under the
+authors’ direction to generate implementation code and to
+assist with editing and refining author-created figures and
+diagrams. The authors reviewed, edited, or approved the
+generated code and retained final control over all AI-assisted
+content included in the submission.
+References
+[1] Alon
+Albalak,
+Liangming
+Pan,
+Colin
+Raffel,
+and
+William Yang Wang. Efficient online data mixing for lan-
+guage model pre-training. arXiv preprint arXiv:2312.02406,
+2023. 8
+[2] Sanghwan Bae, Jiwoo Hong, Min Young Lee, Hanbyul Kim,
+JeongYeon Nam, and Donghyun Kwak. Online difficulty
+filtering for reasoning oriented reinforcement learning. In
+Proceedings of the 19th Conference of the European Chapter
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 700–719, 2026. 1, 8
+[3] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 6
+[4] Andrei Baroian and Rutger Berger. Prompt replay: speeding
+up grpo with on-policy reuse of high-signal prompts. arXiv
+preprint arXiv:2603.21177, 2026. 2, 8
+[5] Kaidi Cao, Colin Wei, Adrien Gaidon, Nikos Arechiga,
+and Tengyu Ma. Learning imbalanced datasets with label-
+distribution-aware margin loss. Advances in neural informa-
+tion processing systems, 32, 2019. 5, 8
+[6] Xiaoyin Chen, Jiarui Lu, Minsu Kim, Dinghuai Zhang, Jian
+Tang, Alexandre Pich´e, Nicolas Gontier, Yoshua Bengio, and
+Ehsan Kamalloo. Self-evolving curriculum for llm reasoning.
+arXiv preprint arXiv:2505.14970, 2025. 1, 4, 6, 8
+[7] Jorge Zhoujun Cheng, Shibo Hao, Tianyang Liu, Fan Zhou,
+Yutao Xie, Feng Yao, Yuexin Bian, Nilabjo Dey, Yonghao
+Zhuang, Yuheng Zha, et al. Revisiting reinforcement learning
+for llm reasoning from a cross-domain perspective. Advances
+in Neural Information Processing Systems, 38, 2026. 1
+[8] Ganqu Cui, Lifan Yuan, Zefan Wang, Hanbin Wang, Yuchen
+Zhang, Jiacheng Chen, Wendi Li, Bingxiang He, Yuchen Fan,
+Tianyu Yu, et al. Process reinforcement through implicit
+rewards. arXiv preprint arXiv:2502.01456, 2025. 8
+[9] Yin Cui, Menglin Jia, Tsung-Yi Lin, Yang Song, and Serge
+Belongie. Class-balanced loss based on effective number of
+samples. In 2019 IEEE/CVF conference on computer vision
+and pattern recognition (CVPR), pages 9260–9269. IEEE,
+2019. 5, 8
+[10] Yihong Dong, Xue Jiang, Yongding Tao, Huanyu Liu, Kechi
+Zhang, Lili Mou, Rongyu Cao, Yingwei Ma, Jue Chen, Bin-
+hua Li, et al. Rl-plus: Countering capability boundary col-
+lapse of llms in reinforcement learning with hybrid-policy
+optimization. In Proceedings of the 64th Annual Meeting
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 43029–43053, 2026. 4
+[11] Jiawei Gu, Yunzhuo Hao, Huichen Wang, Linjie Li,
+Michael Qizhe Shieh, Yejin Choi, Ranjay Krishna, and Yu
+Cheng. Thinkmorph: Emergent properties in multimodal
+interleaved chain-of-thought reasoning. In International Con-
+ference on Learning Representations, pages 141405–141447,
+2026. 2, 5, 3
+[12] Minqi Jiang, Edward Grefenstette, and Tim Rockt¨aschel. Pri-
+oritized level replay. In International Conference on Machine
+Learning, pages 4940–4950. PMLR, 2021. 8
+[13] Aybora K¨oksal and A Aydın Alatan.
+Few-shot vision-
+language reasoning for satellite imagery via verifiable rewards.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision, pages 6960–6969, 2025. 4
+[14] Yiqing Liang, Jielin Qiu, Wenhao Ding, Zuxin Liu, James
+Tompkin, Mengdi Xu, Mengzhou Xia, Zhengzhong Tu, Laixi
+Shi, and Jiacheng Zhu.
+Modomodo: Multi-domain data
+mixtures for multimodal llm reinforcement learning. arXiv
+preprint arXiv:2505.24871, 2025. 1
+[15] Ziyu Liu, Zeyi Sun, Yuhang Zang, Xiaoyi Dong, Yuhang
+Cao, Haodong Duan, Dahua Lin, and Jiaqi Wang. Visual-
+rft: Visual reinforcement fine-tuning. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+2034–2044. IEEE, 2025. 1
+[16] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization, 2019. 6
+[17] Junyu Luo, Zhizhuo Kou, Liming Yang, Xiao Luo, Jinsheng
+Huang, Zhiping Xiao, Jingshu Peng, Chengzhong Liu, Ji-
+aming Ji, Xuanzhe Liu, et al. Finmme: Benchmark dataset for
+financial multi-modal reasoning evaluation. In Proceedings
+of the 63rd Annual Meeting of the Association for Compu-
+tational Linguistics (Volume 1: Long Papers), pages 29465–
+29489, 2025. 2, 5
+[18] Mao-Lin Luo, Zhe-Xu Wang, Zi-Hao Zhou, Bo Ye, Jian Zhao,
+Min-Ling Zhang, and Tong Wei. Rl forgets! towards continual
+policy optimization. arXiv preprint arXiv:2607.04364, 2026.
+2, 5, 1
+[19] Tambet Matiisen, Avital Oliver, Taco Cohen, and John Schul-
+man. Teacher–student curriculum learning. IEEE transactions
+on neural networks and learning systems, 31(9):3732–3740,
+2019. 8
+[20] Shubham Parashar, Zhiqiu Lin, Tian Liu, Xiangjue Dong,
+Yanan Li, Deva Ramanan, James Caverlee, and Shu Kong.
+The neglected tails in vision-language models.
+In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 12988–12997. IEEE, 2024. 1
+[21] Runqi Qiao, Qiuna Tan, Peiqing Yang, Yanzi Wang, Xiaowan
+Wang, Enhui Wan, Sitong Zhou, Guanting Dong, Yuchen
+9
+
+
+Preprint
+Zeng, Yida Xu, Jie Wang, Chong Sun, Chen Li, and Hong-
+gang Zhang. We-math 2.0: A versatile mathbook system for
+incentivizing visual mathematical reasoning, 2025. 2, 5, 3
+[22] Salman Rahman, Jingyan Shen, Anna Mordvina, Hamid
+Palangi, Saadia Gabriel, and Pavel Izmailov.
+When can
+llms learn to reason with weak supervision? arXiv preprint
+arXiv:2604.18574, 2026. 4
+[23] Gabriel Sarch, Linrong Cai, Qunzhong Wang, Haoyang Wu,
+Danqi Chen, and Zhuang Liu. Vero: An open rl recipe for
+general visual reasoning. arXiv preprint arXiv:2604.04917,
+2026. 1
+[24] Tom Schaul, John Quan, Ioannis Antonoglou, and David
+Silver.
+Prioritized experience replay.
+arXiv preprint
+arXiv:1511.05952, 2015. 8
+[25] Rulin Shao, Shuyue Stella Li, Rui Xin, Scott Geng, Yiping
+Wang, Sewoong Oh, Simon Shaolei Du, Nathan Lambert, Se-
+won Min, Ranjay Krishna, et al. Spurious rewards: Rethink-
+ing training signals in rlvr. arXiv preprint arXiv:2506.10947,
+2025. 4
+[26] Guangming Sheng, Chi Zhang, Zilingfeng Ye, Xibin Wu,
+Wang Zhang, Ru Zhang, Yanghua Peng, Haibin Lin, and
+Chuan Wu. Hybridflow: A flexible and efficient rlhf frame-
+work. arXiv preprint arXiv: 2409.19256, 2024. 6
+[27] Mingyang Song, Xiaoye Qu, Jiawei Zhou, and Yu Cheng.
+From head to tail: Towards balanced representation in large
+vision-language models through adaptive data calibration. In
+2025 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9434–9444. IEEE, 2025. 1
+[28] Yifan Sun, Jingyan Shen, Yibin Wang, Tianyu Chen, Zhen-
+dong Wang, Mingyuan Zhou, and Huan Zhang. Improv-
+ing data efficiency for llm reinforcement fine-tuning through
+difficulty-targeted online data selection and rollout replay. Ad-
+vances in Neural Information Processing Systems, 38:173449–
+173476, 2026. 1, 2, 8
+[29] Huajie Tan, Yuheng Ji, Xiaoshuai Hao, Xiansheng Chen,
+Pengwei Wang, Zhongyuan Wang, and Shanghang Zhang.
+Reason-rft: Reinforcement fine-tuning for visual reasoning
+of vision language models. Advances in neural information
+processing systems, 38:5772–5822, 2026. 1
+[30] Zelin Tan, Hejia Geng, Xiaohang Yu, Mulei Zhang,
+Guancheng Wan, Yifan Zhou, Qiang He, Xiangyuan Xue,
+Heng Zhou, Yutao Fan, et al. Scaling behaviors of llm re-
+inforcement learning post-training: An empirical study in
+mathematical reasoning. In Proceedings of the 64th Annual
+Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers), pages 31300–31319, 2026. 4
+[31] Xiyao Wang, Zhengyuan Yang, Chao Feng, Hongjin Lu, Lin-
+jie Li, Chung-Ching Lin, Kevin Lin, Furong Huang, and Li-
+juan Wang. Sota with less: Mcts-guided sample selection for
+data-efficient visual reasoning self-improvement. Advances in
+Neural Information Processing Systems, 38:118818–118850,
+2026. 1
+[32] Yiping Wang, Qing Yang, Zhiyuan Zeng, Liliang Ren, Liyuan
+Liu, Baolin Peng, Hao Cheng, Xuehai He, Kuan Wang, Jian-
+feng Gao, Weizhu Chen, Shuohang Wang, Simon Shaolei Du,
+and Yelong Shen. Reinforcement learning for reasoning in
+large language models with one training example, 2025. 4
+[33] Zhenting Wang, Guofeng Cui, Yu-Jhe Li, Kun Wan, and
+Wentian Zhao. Dump: Automated distribution-level curricu-
+lum learning for rl-based llm post-training. arXiv preprint
+arXiv:2504.09710, 2025. 1, 4, 8
+[34] Sang Michael Xie, Hieu Pham, Xuanyi Dong, Nan Du, Hanx-
+iao Liu, Yifeng Lu, Percy S Liang, Quoc V Le, Tengyu Ma,
+and Adams Wei Yu.
+Doremi: Optimizing data mixtures
+speeds up language model pretraining. Advances in Neural
+Information Processing Systems, 36:69798–69818, 2023. 8
+[35] Yi Yang, Xiaoxuan He, Hongkun Pan, Xiyan Jiang, Yan
+Deng, Xingtao Yang, Haoyu Lu, Dacheng Yin, Fengyun Rao,
+Minfeng Zhu, et al. R1-onevision: Advancing generalized
+multimodal reasoning through cross-modal formalization. In
+2025 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 2376–2385. IEEE, 2025. 1
+[36] Yongjin Yang, Jiarui Liu, Yinghui He, Lechen Zhang, Bern-
+hard Sch¨olkopf, and Zhijing Jin. Transferability for general
+reasoning: An automated curriculum for multi-domain rlvr.
+arXiv preprint arXiv:2606.25178, 2026. 1, 4, 8
+[37] Sau Lai Yip, Sunan He, Yuxiang Nie, Shu Pui Chan, Yilin Ye,
+Sum Ying Lam, and Hao Chen. Medbookvqa: A systematic
+and comprehensive medical benchmark derived from open-
+access book. arXiv preprint arXiv:2506.00855, 2025. 2, 5,
+3
+[38] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xi-
+aochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Lingjun Liu, Xin Liu, Haibin Lin, Zhiqi Lin, Bole Ma,
+Guangming Sheng, Yuxuan Tong, Chi Zhang, Mofan Zhang,
+Wang Zhang, Hang Zhu, Jinhua Zhu, Jiaze Chen, Jiangjie
+Chen, Chengyi Wang, Hongli Yu, Yuxuan Song, Xiangpeng
+Wei, Hao Zhou, Jingjing Liu, Wei-Ying Ma, Ya-Qin Zhang,
+Lin Yan, Mu Qiao, Yonghui Wu, and Mingxuan Wang. Dapo:
+An open-source llm reinforcement learning system at scale,
+2025. 1, 8
+[39] Yuanqiang Yu, Yanzhao Zheng, Zhentao Zhang, Tianze Xu,
+Chao Ma, Jihuai Zhu, Jiashun Liu, Xinle Deng, Baohua Dong,
+Hangcheng Zhu, et al. Pac: Progress-augmented advantage
+curriculum for multi-task reinforcement learning of llms. In
+Proceedings of the 2026 Conference on Empirical Methods
+in Natural Language Processing, pages 25825–25843, 2026.
+1, 4, 6, 8
+[40] Yang Yue, Zhiqi Chen, Rui Lu, Andrew Zhao, Zhaokai Wang,
+Yang Yue, Shiji Song, and Gao Huang. Does reinforcement
+learning really incentivize reasoning capacity in LLMs be-
+yond the base model? In The Thirty-ninth Annual Conference
+on Neural Information Processing Systems, 2025. 4
+[41] Jingyi Zhang, Jiaxing Huang, Huanjin Yao, Shunyu Liu,
+Xikun Zhang, Shijian Lu, and Dacheng Tao. R1-vl: Learning
+to reason with multimodal large language models via step-
+wise group relative policy optimization. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+1859–1869. IEEE, 2025. 1
+[42] Kaichen Zhang, Keming Wu, Zuhao Yang, Bo Li, Kairui Hu,
+Bin Wang, Xingxuan Li, and Lidong Bing. Openmmreasoner:
+Pushing the frontiers in multimodal reasoning with an open
+and general recipe. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+19276–19286, 2026. 1
+10
+
+
+Preprint
+[43] Chujie Zheng, Shixuan Liu, Mingze Li, Xiong-Hui Chen,
+Bowen Yu, Chang Gao, Kai Dang, Yuqiong Liu, Rui Men,
+An Yang, Jingren Zhou, and Junyang Lin. Group sequence
+policy optimization, 2025. 2, 6
+[44] Haizhong Zheng, Yang Zhou, Brian Bartoldson, Bhavya
+Kailkhura, Fan Lai, Jiawei Zhao, and Beidi Chen. Act only
+when it pays: Efficient reinforcement learning for llm reason-
+ing via selective rollouts. Advances in Neural Information
+Processing Systems, 38:124321–124346, 2026. 1, 2, 8
+11
+
+
+Preprint
+Resource-Constrained Sampling for Long-Tailed Multi-Domain RLVR
+Supplementary Material
+A. Analysis of Domain-Adaptive Curricula
+In Sec. 3.4.2, we show that under the Longtail-1 training
+setting, RLRS induces domain-adaptive curricula through
+the prompt resampling mechanism. Here, we examine these
+differences in more detail by tracking reward and mean ab-
+solute advantage across prompts of different complexities in
+Navigation and Puzzle.
+For Navigation, we group prompts by the number of di-
+rectional actions in their ground-truth sequences: 1–2, 3–4,
+and at least 5 steps. Longer sequences indicate greater com-
+plexity. As shown in Fig. 5(a,b), rewards generally increase
+for all three groups under both RLRS w/ PAC and RLRS
+w/ SEC. Prompts requiring 1–2 steps reach high rewards
+relatively early, with smaller gains later in training. Their
+mean absolute advantage also drops sharply and continues
+to decline, indicating weaker learning signals as training
+proceeds (Fig. 5(c,d)). Prompts requiring 3–4 steps retain
+higher mean absolute advantages, although these also de-
+crease over time. The most complex prompts, requiring
+at least 5 steps, improve more gradually and maintain the
+highest mean absolute advantage during much of the later
+training period. These harder prompts continue to provide
+learning signals after simpler prompts become less useful
+and therefore are increasingly prioritized under the prompt
+resampling mechanism.
+Puzzle shows a different pattern. We group its prompts
+by the number of blocks: 2, 3, and 4, where more blocks
+indicate greater complexity. As shown in Fig. 6(a,b), similar
+to Navigation, rewards generally increase across all three
+groups, with 2-block prompts maintaining higher rewards.
+However, under RLRS w/ PAC, the mean absolute advan-
+tages of all three groups decrease to similarly low levels late
+in training (Fig. 6(c)). Even the more complex prompts there-
+fore provide relatively weak learning signals at this stage.
+RLRS w/ SEC shows a similar overall decline, although 4-
+block prompts retain higher mean absolute advantages than
+the other two groups toward the end of training (Fig. 6(d)).
+This is because low-complexity prompts are already solved
+reliably, while many high-complexity prompts yield rollout
+groups in which all responses are either correct or incor-
+rect. Both cases provide little within-group reward variation
+and thus low mean absolute advantage. As these signals be-
+come uniformly weak, RLRS approaches uniform sampling,
+preserving coverage across prompts.
+These results show that prompt complexity alone does
+not determine learning signal strength. In Navigation, harder
+prompts continue to provide stronger signals late in training,
+whereas in Puzzle, signals weaken across all complexity
+groups. By updating prompt utility from rollout feedback,
+RLRS adapts prompt resampling to these differences.
+Under the Longtail-2 setting, Navigation shows a sim-
+ilar pattern to Longtail-1: harder prompts retain stronger
+learning signals later in training and receive higher sampling
+probabilities (Fig. 7(a,b) and Fig. 8). Puzzle, however, be-
+haves differently. Under both RLRS w/ PAC and RLRS
+w/ SEC, prompts with 3 or 4 blocks maintain higher mean
+absolute advantages than those with 2 blocks late in train-
+ing (Fig. 9(c,d)). Accordingly, RLRS continues to prioritize
+more complex Puzzle prompts, with the expected number of
+blocks remaining above the domain mean (Fig. 7(c,d)), rather
+than returning to more uniform coverage as on Longtail-1.
+These results further show that the same prompt resampling
+mechanism adapts to differences in learning signals across
+training settings.
+B. Analysis of Domain Reweighting
+To examine how RLRS adjusts domain allocation, we track
+the combined sampling probability of the two tail domains
+under Longtail-1 and Longtail-2. Domain-Balanced Sam-
+pling (DBS) assigns these domains a fixed combined proba-
+bility of 40%.
+Under Longtail-1, the tail domains are Puzzle and Navi-
+gation, which exhibit higher compute scalability. As shown
+in Fig. 10(a), both RLRS variants increase their combined
+sampling probability early in training, followed by a gradual
+decline with fluctuations. The probability remains above
+DBS baseline throughout the training progress. This in-
+creased allocation is consistent with the sustained gains from
+additional optimization observed for these domains.
+Under Longtail-2, the tail domains are FinMME and We-
+Math2.0, which exhibit lower compute scalability. Both
+variants reduce their combined sampling probability below
+40% for most of training (Fig. 10(b)). This pattern is consis-
+tent with the early saturation and limited gains from further
+optimization observed for these domains. Together, these
+contrasting trends show that under a fixed training budget,
+RLRS can both increase and decrease the allocation to tail
+domains through feedback-driven domain reweighting, in
+line with their differences in compute scalability.
+C. Details of Multimodal Reasoning Bench-
+mark
+This section describes the five domains in the multimodal
+reasoning benchmark used in our experiments, including
+their answer formats and the reward functions we adopt fol-
+lowing [18]. We also evaluate the model before RL training
+1
+
+
+Preprint
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+(a) Navigation, RLRS w/ PAC
+1–2 steps
+3–4 steps
+≥5 steps
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(b) Navigation, RLRS w/ SEC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Absolute Advantage
+(c) Navigation, RLRS w/ PAC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(d) Navigation, RLRS w/ SEC
+Figure 5. Reward and mean absolute advantage across Navigation prompts of different complexities. Prompts are grouped by the
+number of directional actions in their ground-truth sequences (1–2, 3–4, and ≥5 steps). (a,b) Mean rollout reward under RLRS with (a) PAC
+and (b) SEC as the curriculum controller. (c,d) Mean absolute advantage under (c) PAC and (d) SEC.
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+(a) Puzzle, RLRS w/ PAC
+2 blocks
+3 blocks
+4 blocks
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(b) Puzzle, RLRS w/ SEC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Absolute Advantage
+(c) Puzzle, RLRS w/ PAC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(d) Puzzle, RLRS w/ SEC
+Figure 6. Reward and mean absolute advantage across Puzzle prompts of different complexities. Prompts are grouped by the number
+of blocks (2, 3, and 4 blocks). (a,b) Mean rollout reward under RLRS with (a) PAC and (b) SEC as the curriculum controller. (c,d) Mean
+absolute advantage under (c) PAC and (d) SEC.
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+4.0
+Ground-Truth Length
+(a) Navigation, RLRS w/ PAC
+Raised
+Lowered
+Expected
+Domain mean
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+4.0
+4.5
+(b) Navigation, RLRS w/ SEC
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+Number of Blocks
+(c) Puzzle, RLRS w/ PAC
+0
+100
+200
+300
+Step
+2.5
+3.0
+3.5
+(d) Puzzle, RLRS w/ SEC
+Figure 7. Domain-adaptive curricula in Puzzle and Navigation on Longtail-2. Prompt complexity over training steps measured by
+ground-truth length in Navigation (a,b) and number of blocks in Puzzle (c,d) under RLRS w/ PAC and RLRS w/ SEC. Curves show the
+mean complexity of prompt groups with sampling probabilities above (Raised) or below (Lowered) the uniform baseline 1/|Di|, alongside
+the distribution expectation (Expected) and the uniform domain average (Domain mean).
+to examine its scope for adaptation across domains.
+FinMME.
+The FinMME domain [17] evaluates OCR, fi-
+nancial chart understanding, and numerical reasoning. It
+includes single-choice, multiple-answer, and numerical ques-
+tions. For single-choice questions, the reward is 1 if the
+extracted answer matches the ground truth and 0 otherwise.
+For multiple-answer questions, partially correct answers re-
+2
+
+
+Preprint
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+(a) Navigation, RLRS w/ PAC
+1–2 steps
+3–4 steps
+≥5 steps
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(b) Navigation, RLRS w/ SEC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Absolute Advantage
+(c) Navigation, RLRS w/ PAC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(d) Navigation, RLRS w/ SEC
+Figure 8. Reward and mean absolute advantage across Navigation prompts of different complexities on Longtail-2. Prompts are
+grouped by the number of directional actions in their ground-truth sequences (1–2, 3–4, and ≥5 steps). (a,b) Mean rollout reward under
+RLRS with (a) PAC and (b) SEC as the curriculum controller. (c,d) Mean absolute advantage under (c) PAC and (d) SEC.
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward
+(a) Puzzle, RLRS w/ PAC
+2 blocks
+3 blocks
+4 blocks
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(b) Puzzle, RLRS w/ SEC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Absolute Advantage
+(c) Puzzle, RLRS w/ PAC
+0
+100
+200
+300
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(d) Puzzle, RLRS w/ SEC
+Figure 9. Reward and mean absolute advantage across Puzzle prompts of different complexities on Longtail-2. Prompts are grouped
+by the number of blocks (2, 3, and 4 blocks). (a,b) Mean rollout reward under RLRS with (a) PAC and (b) SEC as the curriculum controller.
+(c,d) Mean absolute advantage under (c) PAC and (d) SEC.
+ceive partial rewards. For numerical questions, the reward is
+1 if the extracted value matches the ground truth within the
+specified tolerance and 0 otherwise.
+We-Math2.0.
+The We-Math2.0 domain [21] evaluates
+complex multimodal mathematical reasoning. Ground-truth
+answers are represented in LaTeX, and extracted answers
+are checked for mathematical equivalence. Questions may
+require one or multiple answers. For questions with a single
+answer, the reward is 1 if the extracted answer is equivalent
+to the ground truth and 0 otherwise. For questions with multi-
+ple answers, the reward is the fraction of correctly answered
+parts.
+MedBookVQA.
+The MedBookVQA domain [37] evalu-
+ates medical visual understanding in challenging clinical
+scenarios. Each question has four options and one correct
+answer. The reward is 1 if the extracted answer matches the
+ground truth and 0 otherwise.
+Puzzle.
+The Puzzle domain [11] evaluates reasoning about
+spatial relationships through visual assembly problems. Each
+prompt contains 2, 3, or 4 blocks and presents four answer
+options, with one correct option. The reward is 1 if the
+extracted answer matches the ground truth and 0 otherwise.
+Navigation.
+The Navigation domain [11] evaluates map
+understanding and path planning. Each ground-truth answer
+is a sequence of directional actions. We compute the reward
+based on the longest matching prefix between the extracted
+sequence and the ground truth. Let L denote the ground-truth
+sequence length and m the length of this matching prefix.
+The reward is m/L, except that a prediction containing the
+full ground-truth sequence followed by additional actions
+receives a reward of 0. In our experiments, ground-truth
+lengths range from 1 to 10 in the training set and from 2 to
+12 in the test set.
+Scope for adaptation.
+Prior work has used Pass@ k at
+larger values of k to serve as an empirical proxy for the
+3
+
+
+Preprint
+0
+100
+200
+300
+Step
+0
+20
+40
+60
+80
+Puzzle + Navigation (%)
+(a) Longtail-1, Tail Domains: Puzzle & Navigation
+RLRS w/ PAC
+RLRS w/ SEC
+DBS
+0
+100
+200
+300
+Step
+0
+20
+40
+60
+80
+FinMME + We-Math2.0 (%)
+(b) Longtail-2, Tail Domains: FinMME & We-Math2.0
+Figure 10. Combined sampling probabilities of the tail domains under RLRS w/ PAC and RLRS w/ SEC: (a) Puzzle and Navigation
+on Longtail-1; (b) FinMME and We-Math2.0 on Longtail-2. Curves are smoothed using a 15-step window. The dashed line indicates the
+fixed combined probability of 40% assigned by DBS.
+1
+2
+4
+8
+16
+32
+64
+Number of Responses k
+0
+20
+40
+60
+80
+100
+Best Accuracy (%)
+Navigation
+Puzzle
+MedBookVQA
+We-Math2.0
+FinMME
+Figure 11. BestAcc@ k of the pre-RLVR model across all five
+domains as k increases from 1 to 64.
+upper bound on the model’s problem-solving performance
+after RLVR [10, 40]. Following this approach, we evaluate
+Qwen3-VL-2B-Instruct before our RLVR training. Because
+some domains assign partial credit, we report BestAcc@ k,
+defined as the expected highest score among k independently
+generated responses, averaged over test prompts. Let Ti
+denote the test set of domain i. For each prompt x ∈Ti, we
+independently sample N = 64 responses and score them
+using the rules above. Let (sx)1 ≤· · · ≤(sx)N denote
+their scores sorted in ascending order. For 1 ≤k ≤N, we
+compute the unbiased estimator for domain i
+(BestAcc@ k)i =
+1
+|Ti|
+∑︂
+x∈Ti
+N
+∑︂
+j=k
+(︁j−1
+k−1
+)︁
+(︁N
+k
+)︁(sx)j.
+(13)
+As shown in Fig. 11, despite substantial differences in com-
+pute and data scalability, these domains exhibit high and
+comparable BestAcc@ k at larger values of k. These results
+suggest scope for adaptation throughout the benchmark, as
+higher-reward responses are already accessible before post-
+training. They also suggest that the observed differences
+in compute scalability cannot be explained solely by lim-
+ited initial capability or low capability ceilings in particular
+domains.
+D. Theoretical Proofs
+This section derives the conjugate Bayesian updates used
+in RLRS and establishes the interpretation of prompt and
+domain reliability. It then shows how reliability controls the
+preference for prompts with higher estimated utility while
+preserving a lower bound on their sampling probabilities.
+We use the notation and observation model in Sec. 2.2, with
+v(0)
+x
+> 0, σ2 > 0, δ2 ≥0, τ > 0, and r(0)
+x
+= 0. An empty
+product is defined as one.
+Lemma 1 (Gaussian update). For a prompt x with n(t)
+x
+> 0,
+suppose that
+u(t)
+x
+∼N
+(︂
+µ(t−1)
+x
+, v(t−1)
+x
+)︂
+,
+ˆu(t)
+x
+| u(t)
+x
+∼N
+(︃
+u(t)
+x , σ2
+n(t)
+x
+)︃
+.
+(14)
+The posterior distribution is N(µ(t)
+x , ˜v(t)
+x ), where
+˜v(t)
+x
+=
+(︄
+1
+v(t−1)
+x
++ n(t)
+x
+σ2
+)︄−1
+,
+µ(t)
+x
+= ˜v(t)
+x
+(︄
+µ(t−1)
+x
+v(t−1)
+x
++ n(t)
+x ˆu(t)
+x
+σ2
+)︄
+.
+(15)
+Proof. By Bayes’ rule,
+p
+(︂
+u(t)
+x
+| ˆu(t)
+x
+)︂
+∝exp
+[︄
+−(u(t)
+x −µ(t−1)
+x
+)2
+2v(t−1)
+x
+−n(t)
+x (u(t)
+x −ˆu(t)
+x )2
+2σ2
+]︄
+.
+(16)
+4
+
+
+Preprint
+Matching the quadratic and linear coefficients in u(t)
+x gives
+1
+˜v(t)
+x
+=
+1
+v(t−1)
+x
++ n(t)
+x
+σ2 ,
+µ(t)
+x
+˜v(t)
+x
+= µ(t−1)
+x
+v(t−1)
+x
++ n(t)
+x ˆu(t)
+x
+σ2
+.
+(17)
+Completing the square therefore yields
+p
+(︂
+u(t)
+x
+| ˆu(t)
+x
+)︂
+∝exp
+[︄
+−(u(t)
+x −µ(t)
+x )2
+2˜v(t)
+x
+]︄
+.
+(18)
+Thus, the posterior is Gaussian with the stated mean and
+variance.
+For the following analysis, define
+κ(t)
+x
+=
+n(t)
+x v(t−1)
+x
+σ2 + n(t)
+x v(t−1)
+x
+.
+(19)
+When n(t)
+x
+> 0, the updates in Lemma 1 can equivalently be
+written as
+˜v(t)
+x
+= (1 −κ(t)
+x )v(t−1)
+x
+,
+µ(t)
+x
+= (1 −κ(t)
+x )µ(t−1)
+x
++ κ(t)
+x ˆu(t)
+x .
+(20)
+When n(t)
+x
+= 0, no observation is available and the prior
+is retained.
+In this case, κ(t)
+x
+= 0 and (µ(t)
+x , ˜v(t)
+x ) =
+(µ(t−1)
+x
+, v(t−1)
+x
+). After the observation update, RLRS sets
+v(t)
+x
+= ˜v(t)
+x + δ2 as the prior variance for step t + 1, while
+retaining µ(t)
+x as the prior mean.
+Proposition 1 (Observation weights and prompt reliability).
+For each prompt x, the reliability update in Eq. (10) satisfies
+r(t)
+x
+= 1 −
+t∏︂
+s=1
+(1 −κ(s)
+x ).
+(21)
+The posterior mean admits the expansion
+µ(t)
+x
+= (1 −r(t)
+x )µ(0)
+x
++
+∑︂
+1≤s≤t
+n(s)
+x >0
+κ(s)
+x
+[︄
+t∏︂
+h=s+1
+(1 −κ(h)
+x )
+]︄
+ˆu(s)
+x .
+(22)
+The coefficients of the observed utilities are nonnegative and
+sum to r(t)
+x . Moreover,
+0 ≤r(t−1)
+x
+≤r(t)
+x
+≤1,
+(23)
+and r(t)
+x
+= r(t−1)
+x
+whenever n(t)
+x
+= 0.
+Proof. Using Eq. (19), the reliability update becomes
+r(t)
+x
+= (1 −κ(t)
+x )r(t−1)
+x
++ κ(t)
+x .
+(24)
+Hence,
+1 −r(t)
+x
+= (1 −κ(t)
+x )(1 −r(t−1)
+x
+).
+(25)
+Applying this identity recursively and using r(0)
+x
+= 0
+yields Eq. (21).
+Similarly,
+recursively expanding the mean update
+in Eq. (20), with the mean unchanged at steps without obser-
+vations, gives
+µ(t)
+x
+=
+[︄t∏︂
+s=1
+(1 −κ(s)
+x )
+]︄
+µ(0)
+x
++
+∑︂
+1≤s≤t
+n(s)
+x >0
+κ(s)
+x
+[︄
+t∏︂
+h=s+1
+(1 −κ(h)
+x )
+]︄
+ˆu(s)
+x .
+(26)
+Substituting Eq. (21) gives Eq. (22). The observation coeffi-
+cients sum to
+t
+∑︂
+s=1
+κ(s)
+x
+t∏︂
+h=s+1
+(1 −κ(h)
+x )
+= 1 −
+t∏︂
+s=1
+(1 −κ(s)
+x ) = r(t)
+x ,
+(27)
+where steps without observations contribute zero because
+κ(s)
+x
+= 0.
+Since 0 ≤κ(t)
+x
+< 1, the coefficients are nonnegative
+and Eq. (21) implies r(t)
+x
+∈[0, 1]. Finally, Eq. (24) gives
+r(t)
+x −r(t−1)
+x
+= κ(t)
+x (1 −r(t−1)
+x
+) ≥0.
+(28)
+When n(t)
+x
+= 0, the right-hand side is zero.
+Corollary 1 (Coverage and domain reliability). Let
+O(t)
+i
+=
+{︄
+x ∈Di :
+t
+∑︂
+s=1
+n(s)
+x
+> 0
+}︄
+(29)
+denote the prompts observed in domain i through step t. If
+O(t)
+i̸
+= ∅, then
+R(t)
+i
+= |O(t)
+i |
+|Di|
+⎛
+⎜
+⎝
+1
+|O(t)
+i |
+∑︂
+x∈O(t)
+i
+r(t)
+x
+⎞
+⎟
+⎠.
+(30)
+If O(t)
+i
+= ∅, then R(t)
+i
+= 0. In either case,
+0 ≤R(t)
+i
+≤|O(t)
+i |
+|Di| .
+(31)
+Proof. By Proposition 1, a prompt that has never been ob-
+served has zero reliability. Therefore,
+R(t)
+i
+=
+1
+|Di|
+∑︂
+x∈O(t)
+i
+r(t)
+x .
+(32)
+When O(t)
+i̸
+= ∅, multiplying and dividing by |O(t)
+i |
+gives Eq. (30). The bounds follow from r(t)
+x
+∈[0, 1]. When
+O(t)
+i
+= ∅, the sum is zero.
+5
+
+
+Preprint
+Thus, domain reliability equals the fraction of prompts
+observed multiplied by their average reliability. Repeated
+observations of a small subset cannot raise domain reliabil-
+ity above the fraction of the candidate pool that has been
+observed.
+Proposition 2 (Reliability and prompt sampling). Fix a
+domain i and its posterior means {µ(t)
+x
+: x ∈Di}. For
+R ∈[0, 1], define
+s(t)
+x|i(R) =
+exp(Rµ(t)
+x /τ)
+∑︁
+ℓ∈Di exp(Rµ(t)
+ℓ/τ)
+(33)
+and
+q(t+1)
+x|i
+(R) =
+1
+2|Di| + 1
+2s(t)
+x|i(R).
+(34)
+Setting R
+=
+R(t)
+i
+recovers the sampling distribution
+in Eq. (12). For every x ∈Di,
+q(t+1)
+x|i
+(0) =
+1
+|Di|,
+q(t+1)
+x|i
+(R) ≥
+1
+2|Di|.
+(35)
+Furthermore, the expected posterior mean under this distri-
+bution,
+∑︂
+x∈Di
+q(t+1)
+x|i
+(R)µ(t)
+x ,
+(36)
+is nondecreasing in R, and is strictly increasing if the poste-
+rior means are not all equal.
+Proof. The uniform term and the softmax term in Eq. (12)
+each sum to one over Di. Their sum therefore has normal-
+ization constant two, giving Eq. (34). At R = 0, the softmax
+distribution is uniform, so q(t+1)
+x|i
+(0) = 1/|Di|. The proba-
+bility lower bound follows from s(t)
+x|i(R) ≥0.
+For fixed posterior means, differentiating the softmax
+probabilities gives
+d
+dRs(t)
+x|i(R) =
+s(t)
+x|i(R)
+τ
+(︄
+µ(t)
+x −
+∑︂
+ℓ∈Di
+s(t)
+ℓ|i(R)µ(t)
+ℓ
+)︄
+.
+(37)
+Consequently,
+d
+dR
+∑︂
+x∈Di
+q(t+1)
+x|i
+(R)µ(t)
+x
+= 1
+2τ Varx∼s(t)
+·|i (R)
+(︂
+µ(t)
+x
+)︂
+≥0,
+(38)
+where the variance is strictly positive whenever the posterior
+means are not all equal.
+Interpretation.
+Prompt reliability measures the total
+weight of observed utilities in the posterior mean. Uncer-
+tainty under policy drift is represented separately by the
+variance. Without new observations, reliability remains un-
+changed while the variance increases by δ2 at each step. In
+the sampling distribution, the uniform and softmax com-
+ponents retain equal mixture weights. Increasing domain
+reliability strengthens the softmax component’s preference
+for higher posterior means, as established in Proposition 2.
+E. Implementation Details
+We implement RLRS and all baseline methods in the
+verl [26] framework. All methods perform full-parameter
+fine-tuning of Qwen3-VL-2B-Instruct [3] using GSPO [43].
+We use AdamW [16] with a constant learning rate of 10−6,
+a weight decay of 0.01, and no learning-rate warm-up. Each
+training run consists of 300 optimization steps with a batch
+size of 64 prompts and 8 rollouts per prompt. The optimiza-
+tion mini-batch size equals the training batch size, which
+yields one gradient update per rollout batch. For rollout
+generation, we use a sampling temperature of 1.0 and a max-
+imum response length of 2,048 tokens. No KL penalty is
+applied to the policy. During inference, we use temperature
+0.7, top-p 0.8, and top-k 20. The max generation length is
+set to 2,048 tokens across all five domains. We use the same
+hyperparameter settings for each curriculum learning algo-
+rithm when it serves as the curriculum controller in RLRS
+and when it is run as a standalone baseline. For SEC, we set
+the learning rate of the exponential moving average to 0.5
+and the Boltzmann sampling temperature to 0.2. For PAC,
+we use a sliding window of 16 steps and a cold-start phase of
+50 steps. We conduct all the experiments on NVIDIA A800
+GPUs. The prompt templates adopted for both training and
+inference are shown in Sec. E.
+6
+
+
+Preprint
+Prompt Templates:
+MedBookVQA:
+“You are an AI assistant helping to solve the following problem based on the image(s).
+Instructions:
+Please think step-by-step and put the final answer in \\boxed{{}}.
+Rules for the final answer in \\boxed{{}}:
+- Multiple Choice: Output the uppercase option letter ONLY (e.g., A, B, C, D, E...).
+{question}”
+Navigation:
+“You are an AI assistant helping to solve the following problem based on the image(s).
+Instructions:
+Please think step-by-step and put the final answer in \\boxed{{}}.
+Hints:
+You need to first determine the size of the grid, then determine the coordinates of the hole, player, and gift, and
+finally perform path planning.
+Note: There is one and only one shortest path.
+Rules for the final answer in \\boxed{{}}:
+- Only provide your solution as a sequence of capital letter which should be comma-separated.
+{question}”
+We-Math2:
+“You are an AI assistant helping to solve the following problem based on the image(s).
+Instructions:
+Please think step-by-step and put the final answer in \\boxed{{}}.
+Rules for the final answer in \\boxed{{}}:
+- Multiple Choice: Output the uppercase option letter ONLY (e.g., A, B, C, D, E...).
+- Yes/No: Output Yes or No ONLY.
+- Numerical: Output the number ONLY.
+- Fill-in-the-blank: Output the answer phrase or word directly.
+- Math Formula: Output the LaTeX expression enclosed in single dollar signs (e.g., $x=y$).
+{question}”
+Puzzle:
+“You are an AI assistant helping to solve the following problem based on the image(s).
+Instructions:
+Please think step-by-step and put the final answer in \\boxed{{}}.
+Rules for the final answer in \\boxed{{}}:
+- Multiple Choice: Output the uppercase option letter ONLY (e.g., A, B, C, D, E...).
+{question}”
+FinMME:
+“You are an AI assistant helping to solve the following problem based on the image(s).
+Instructions:
+Please think step-by-step and put the final answer in \\boxed{{}}.
+Rules for the final answer in \\boxed{{}}:
+- Multiple Choice: If one or more options are correct, output the uppercase option letter(s) ONLY. If there are
+multiple answers, separate them with commas (e.g., A,C,D).
+- Numerical: Output the number ONLY.
+{question}”
+7

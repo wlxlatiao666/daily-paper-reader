@@ -1,0 +1,2580 @@
+PACE: Progress-Aware Curriculum from
+Execution Feedback for Agentic Reinforcement
+Learning
+Hongyu Wang1,2,‡,†, Li Wang1,‡, Zhechen He1,3,‡, Haotian Zhou1,4, Haoxuan Ma1,5, Haoran Xu6, Huiming Wang1,
+Lei Lv1, Feng Hong1, Mengyu Zhou1, Dexin Wang1,§, Ruihui Li2,§, Xiaoxi Jiang1, Guanjun Jiang1
+1Qwen Large Model Application Team, Alibaba
+2Hunan University
+3Lanzhou University
+4Shanghai Jiao Tong University
+5Nanjing University
+6Zhejiang University
+‡Equal contribution.
+†Work done during an internship at Alibaba.
+§Corresponding authors.
+Reinforcement learning for LLM agents is costly because trajectory collection requires repeated model generation
+and environment interaction. Partial rollouts from historical pre-error contexts avoid regenerating prefixes and
+concentrate exploration near failures, but their allocation must account for learning progress across failure modes
+and the changing relevance of historical contexts to the evolving policy. We propose PACE, a Progress-Aware
+Curriculum from Execution Feedback that combines hierarchical curriculum scheduling, skill-conditioned on-policy
+self-distillation, and error-incidence-weighted policy updates. PACE maintains a pool of pre-error contexts grouped
+by task type and diagnosed error type, then prioritizes categories with larger recent reductions in diagnosed error
+incidence. Within each selected category, it favors contexts with lower prefix policy drift, less recent reuse, and
+larger predictive entropy differences relative to the task’s initial context. The current policy learns jointly from
+fresh partial and full-task rollouts using outcome advantages and skill-derived token-level advantages, with current
+category error incidence scaling their combination for local updates. Full-task rollouts preserve learning from initial
+states and continually refresh the error statistics and context pool. Experiments on ALFWorld, WebShop, and
+search-based question answering across two model sizes demonstrate the effectiveness of PACE.
+1
+Introduction
+Large language model (LLM) agents complete long-
+horizon tasks through sequences of decisions and environ-
+ment interactions. Collecting trajectories for reinforcement
+learning therefore incurs repeated generation and interac-
+tion costs (Yi et al., 2026). When additional attempts begin
+from initial states, exploration at later decisions also re-
+quires generating the preceding interaction. Partial rollouts
+from restored pre-error contexts instead allow the current
+policy to sample fresh continuations without regenerating
+historical prefixes (Guo et al., 2026). They concentrate
+additional exploration near diagnosed failures while retain-
+ing task outcomes as learning signals, providing a targeted
+complement to full-task training.
+Existing approaches address training allocation at different
+granularities. Data selection improves training efficiency
+through online batch selection (Hong et al., 2024; Zhao
+et al., 2025) and pre-training corpus curation (Fan et al.,
+2025a,b).
+Figure 1 | GRPO uses outcome rewards, OPID adds
+skill feedback, and PACE further schedules local prac-
+tice across error categories and contexts under the current
+policy.
+Task-level curricula adapt prompt selection to the current policy, with Prompt Curriculum Learning targeting intermediate
+difficulty (Gao et al., 2026). Local sampling methods collect rollouts from demonstration trajectories or retry from
+pivotal erroneous turns (Yi et al., 2026; Guo et al., 2026). The same ALFWorld task may fail because the agent
+cannot find an object, misses an action precondition, or loses track of the environment state. These failures call for
+exploration from different execution contexts. We study a complementary problem: allocating partial rollouts across a
+arXiv:2612.23090v1  [cs.CL]  14 Dec 2026
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+persistent pool of historical pre-error contexts as the policy evolves. Failure modes exhibit different learning trends, and
+historical contexts can change in suitability for further practice. We introduce PACE, a Progress-Aware Curriculum
+from Execution Feedback, which coordinates progress-guided error-category selection and policy-aware within-category
+context selection, as illustrated in Figure 1. This curriculum is integrated with skill-conditioned on-policy self-distillation
+and error-incidence-weighted policy updates.
+At the category level, PACE distinguishes learning progress from error prevalence. Historical pre-error contexts are
+grouped by task type and diagnosed error type using LLM-based trajectory analysis. A high error incidence indicates
+that a failure mode is prevalent, but not whether it is becoming less frequent. Drawing on progress-based curricula
+(Graves et al., 2017; Matiisen et al., 2019), PACE prioritizes categories with larger recent reductions in diagnosed error
+incidence, under the hypothesis that these categories remain responsive to training. Current error incidence separately
+weights the resulting local updates, retaining greater emphasis on prevalent errors among the selected categories.
+Within each selected category, historical failure alone does not determine current practice priority. PACE combines
+prefix policy drift, recent replay frequency, and predictive entropy difference to rank contexts. Experience-replay
+research motivates accounting for policy divergence (Novati & Koumoutsakos, 2019) and avoiding excessive sampling
+concentration (Schaul et al., 2015). Accordingly, PACE favors historical prefixes whose action-token log probabilities
+differ less between the source and current policies. Penalizing recent replay frequency discourages repeatedly concen-
+trating local practice on the same contexts. PACE also compares predictive entropy at candidate and initial contexts,
+favoring larger differences to account for uncertainty relative to the task’s initial context.
+The current policy generates fresh partial rollouts from selected contexts and learns jointly from partial and full-task
+rollouts. PACE adopts skill-conditioned on-policy self-distillation (OPSD) to complement outcome rewards with
+token-level feedback derived from skills extracted from completed trajectories (Zhao et al., 2026; Yang et al., 2026b).
+Extracted skills condition post-rollout scoring rather than trajectory generation. The resulting self-distillation advantages
+are combined with outcome advantages, and current category error incidence scales this combination for local PPO
+updates. Thus, the curriculum determines which contexts receive additional practice, while OPSD and incidence
+weighting determine the learning signals and their relative influence. Both rollout types provide skill feedback, whereas
+only full-task rollouts refresh category-level error statistics and supply new contexts to the pool.
+Our contributions are threefold:
+• Two-level curriculum for partial rollouts. We coordinate progress-guided category allocation with policy-aware
+selection from a persistent pool of historical pre-error contexts.
+• Error-incidence-weighted local updates. We integrate existing skill-conditioned OPSD with incidence-based
+weighting of the combined outcome and self-distillation advantages, adjusting the relative contribution of selected
+categories to local policy updates.
+• Empirical evaluation and ablation studies. We evaluate PACE on ALFWorld, WebShop, and search-based
+question answering across two model sizes. Controlled ALFWorld ablations examine hierarchical scheduling,
+context-selection signals, and error-incidence weighting.
+2
+Related Work
+Curriculum learning and training-data allocation.
+Progress-based curricula adapt training allocation to the learner’s
+changing performance. Graves et al. (2017) use learning-progress signals for bandit-based task selection, while Matiisen
+et al. (2019) consider both improvement and forgetting in teacher–student curriculum learning. PCL selects intermediate-
+difficulty prompts using an online value model (Gao et al., 2026). Selection also operates over historical experience.
+Prioritized Experience Replay prioritizes stored transitions by TD error (Schaul et al., 2015), while Prioritized Level
+Replay selects training levels according to estimated learning potential (Jiang et al., 2021). At the training-example level,
+LESS uses gradient-based influence estimates (Xia et al., 2024), while DIEM reweights examples within the current
+training batch using gradient alignment (Tan et al., 2026). PACE extends curriculum allocation to historical pre-error
+contexts. Observed learning progress selects categories defined by task and error type, and a separate priority score
+selects contexts within each category. Its distinction lies in this coordinated two-level selection rather than the use of
+learning progress alone.
+Partial rollouts for agent training.
+Existing methods allocate additional exploration to intermediate contexts using
+different sources and selection signals. PivotRL branches from demonstration prefixes using variation in continuation
+2
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+outcomes (Yi et al., 2026), while PivoARL identifies pivotal errors through structured reflection for targeted retries (Guo
+et al., 2026). ARPO guides adaptive branching using entropy changes relative to the initial context (Dong et al., 2025).
+PACE maintains a persistent pool of historical pre-error contexts and schedules partial rollouts through category-level
+and within-category selection. Within each category, it combines a related entropy signal with prefix policy drift and
+recent replay frequency to select starting contexts for fresh continuations. ReF-ER filters gradients from far-policy
+experience and constrains policy changes relative to replayed behaviors (Novati & Koumoutsakos, 2019). PACE uses
+prefix policy drift only for context selection.
+Skill-conditioned self-distillation and update weighting.
+Skills provide reusable guidance for agent learning. SkillRL
+builds and evolves a skill library (Xia et al., 2026), while SkillRise learns skill curation from downstream outcomes
+in sequences of related tasks (Yao et al., 2026). SKILL0 selects skills by their helpfulness to the current policy and
+progressively reduces the skill budget (Lu et al., 2026). OPSD provides supervision from a teacher conditioned on
+privileged information (Zhao et al., 2026). Skill-SD conditions the teacher on skills and uses an importance-weighted
+reverse-KL objective (Wang et al., 2026). OPID extracts skills from completed trajectories and adds a skill-conditioned
+token-level self-distillation advantage to the outcome advantage (Yang et al., 2026b). GiGPO constructs episode- and
+step-level advantages through trajectory grouping (Feng et al., 2026), while RLSD uses privileged-context scoring
+to modulate token-level update magnitudes (Yang et al., 2026a). PACE adopts OPID’s skill-conditioned advantage
+formulation and combines it with curriculum scheduling and error-incidence-weighted local PPO updates. Incidence
+weighting scales outcome and self-distillation advantages together, emphasizing prevalent errors in local PPO updates.
+3
+Method
+3.1
+Overview and Error Feedback
+A language agent samples actions from 𝜋𝜃(𝑎𝑡| ℎ𝑡), where ℎ𝑡contains the task and observed interaction history. The
+environment has state 𝑠𝑡, which need not be fully observable. For task 𝑥∼𝒟, a completed trajectory 𝜏receives reward
+𝑅(𝜏). We optimize performance from task initial states:
+𝐽(𝜃) = E𝑥∼𝒟, 𝜏∼𝜋𝜃(·|𝑥)[𝑅(𝜏)].
+(1)
+Let 𝜃𝑘be the policy at the start of training iteration 𝑘. As illustrated in Figure 2, PACE uses preceding full-task
+rollout statistics to allocate additional training through partial rollouts. These are fresh continuations from restored
+historical pre-error contexts. Learning progress 𝐺selects error categories, context priority 𝑉selects a starting context
+within each category, and error-incidence weight 𝑤scales local updates. Partial and full-task rollouts jointly train the
+policy using outcome advantages and the skill-conditioned self-distillation advantage formulation of OPID (Yang et al.,
+2026b). PACE combines this existing learning signal with two-level scheduling and error-incidence weighting. New
+full-task rollout diagnoses refresh the statistics and context pool for subsequent iterations. Algorithm 1 in Appendix A
+summarizes the training procedure.
+Pool of error contexts.
+An external diagnostic model identifies the earliest step it judges erroneous in each failed
+full-task rollout and assigns a type from a fixed taxonomy. The policy-visible context immediately before that action
+becomes a candidate for the pool. Diagnosed failures are grouped into error categories 𝑏= (𝑞, 𝑒), where 𝑞is the
+environment-defined task type and 𝑒the diagnosed error type. The task type is the ALFWorld task type, WebShop goal
+category, or Search data source. Valid diagnoses contribute to category-level error statistics, while candidate contexts
+enter the pool only after admission checks, including a check for sufficient remaining action budget. Each case stores
+its task identifier, pre-error context and action tokens, source-policy log probabilities, restoration metadata, and replay
+history for subsequent scheduling and local training. The valid candidate set at iteration 𝑘is 𝒞𝑏,𝑘. Appendix A specifies
+admission checks, the shared taxonomy, and environment adapters.
+3.2
+Category Allocation by Learning Progress
+PACE begins with a warmup phase using only full-task rollouts to initialize the context pool and error statistics. In
+subsequent iterations 𝑘, the scheduler compares two adjacent, nonoverlapping windows of completed full-task rollouts
+from preceding iterations, denoted old and recent.
+3
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Figure 2 | PACE training loop. Prior full-rollout statistics guide category allocation by 𝐺and context selection by 𝑉.
+Fresh full and local rollouts provide outcome and skill feedback, with incidence weights 𝑤scaling combined local
+advantages. Full-rollout diagnoses refresh statistics and contexts for subsequent iterations.
+For window 𝑣, 𝑁𝑣
+𝑞,𝑘counts ordinary full-task rollouts of identifiable task type 𝑞without environment errors, including
+successes and failures without valid diagnoses. Among these rollouts, 𝑁𝑣
+𝑏,𝑘counts failures whose earliest diagnosed
+error is validly localized and assigned type 𝑒, for error category 𝑏= (𝑞, 𝑒). We define diagnosed error incidence 𝑟and
+observed learning progress 𝐺as
+𝑟𝑣
+𝑏,𝑘=
+𝑁𝑣
+𝑏,𝑘
+𝑁𝑣
+𝑞,𝑘
+,
+𝐺𝑏,𝑘= 𝑟old
+𝑏,𝑘−𝑟recent
+𝑏,𝑘
+.
+(2)
+An error category is eligible only if both window denominators are positive, 𝒞𝑏,𝑘̸ = ∅, and 𝐺𝑏,𝑘> 0. Let 𝑀rank and
+𝑀rand denote the allocation caps for progress-ranked and randomly selected error categories. PACE first selects up to
+𝑀rank eligible categories in descending order of 𝐺𝑏,𝑘, then randomly selects up to 𝑀rand distinct categories from the
+remaining eligible set to maintain coverage within that set.
+Error incidence measures prevalence, whereas 𝐺measures its recent reduction. Inspired by progress-based curricula
+(Graves et al., 2017; Matiisen et al., 2019), PACE uses larger reductions as a heuristic signal of greater potential for
+continued learning and prioritizes these error categories for partial rollouts. Categories without positive observed
+progress receive no local allocation but continue to be trained through full-task rollouts. Appendix A.1 specifies counting
+rules, window indexing, and allocation caps.
+3.3
+Context Selection under the Current Policy
+Within each selected error category, PACE ranks cases using prefix policy drift 𝐷, recent replay frequency 𝐶, and
+predictive entropy difference ∆𝐻. These signals describe how recorded action probabilities have changed, how often a
+context has recently contributed to training, and its predictive uncertainty relative to the task’s initial context.
+Prefix policy drift 𝐷.
+Consider case 𝑖with 𝐿𝑖> 0 aligned action-content tokens preceding the diagnosed error. Let 𝑘𝑖
+denote the source-policy iteration, and let ℎ𝑖,𝑗be the recorded causal context for token 𝑎𝑖,𝑗. Both policies are evaluated
+on identical recorded histories. Lower 𝐷favors prefixes whose recorded action probabilities have changed less since
+collection, aiming to keep historical starting contexts relevant to the evolving policy. Drift measures changes in recorded
+4
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+action probabilities rather than their absolute likelihood. The mean absolute log-probability difference is
+𝐷𝑖,𝑘= 1
+𝐿𝑖
+𝐿𝑖
+∑︁
+𝑗=1⃒⃒⃒
+log 𝜋𝜃𝑘(𝑎𝑖,𝑗| ℎ𝑖,𝑗)
+−log 𝜋𝜃𝑘𝑖
+(𝑎𝑖,𝑗| ℎ𝑖,𝑗)⃒⃒⃒.
+(3)
+Recent replay frequency 𝐶.
+Replay frequency 𝐶𝑖,𝑘counts valid local training uses of case 𝑖within a recent window,
+once per rollout group. Penalizing this count discourages repeated concentration on the same cases. Probes and failed
+restorations do not count as training uses.
+Predictive entropy difference ∆𝐻.
+Inspired by ARPO’s entropy-based adaptive rollout mechanism (Dong et al.,
+2025), we use predictive entropy differences to prioritize partial rollouts from historical contexts. The same current
+policy generates independent short probes from the task’s initial context 𝑥initial
+𝑖
+and candidate context 𝑥fork
+𝑖
+. We estimate
+predictive entropy as the mean full-vocabulary token entropy over each short probe, including reasoning and action text.
+We define
+∆𝐻𝑖,𝑘= 𝐻𝜃𝑘(𝑥fork
+𝑖
+) −𝐻𝜃𝑘(𝑥initial
+𝑖
+).
+(4)
+PACE favors larger entropy differences to focus additional exploration on contexts with greater predictive uncertainty
+relative to the task’s starting point; the differences need not be positive.
+Combined context priority.
+Let 𝒞′
+𝑏,𝑘⊆𝒞𝑏,𝑘denote the candidates remaining after selection-time filtering, and let
+𝑃𝑏,𝑘be the ascending percentile rank within this set. Percentile ranks place the three signals on a common scale despite
+their different numerical ranges. Using nonnegative coefficients 𝜆𝐷, 𝜆𝐶, and 𝜆𝐻, we define
+𝑉𝑖,𝑘= −𝜆𝐷𝑃𝑏,𝑘(𝐷𝑖,𝑘) −𝜆𝐶𝑃𝑏,𝑘(𝐶𝑖,𝑘)
++ 𝜆𝐻𝑃𝑏,𝑘(∆𝐻𝑖,𝑘).
+(5)
+For every selected error category with admissible candidates, PACE chooses 𝑖*
+𝑏= arg max𝑖∈𝒞′
+𝑏,𝑘
+𝑉𝑖,𝑘, including for
+randomly selected categories. Categories with an empty filtered candidate set contribute no local group.
+The priority score 𝑉selects starting contexts for fresh continuations, while the error-incidence weight 𝑤separately
+scales the resulting local policy updates. Appendix A.2 specifies candidate filtering, percentile normalization, tie
+handling, replay windows, and probe settings.
+3.4
+Learning from Selected Contexts
+PACE implements the schedule through intermediate-context sampling (Yi et al., 2026). Recorded pre-error actions
+restore the context in the native environment and count toward the original episode budget. The current policy samples
+𝐾fresh continuations using only the remaining budget, without historical hints or skill guidance. Skills condition
+post-rollout scoring only. The policy conditions on the task and observed interaction history rather than the underlying
+environment state.
+Each selected error category contributes one context and one local group. For group budget 𝐵, scheduled local
+groups satisfy 𝑛𝑘≤𝑀, where 𝑀= 𝑀rank + 𝑀rand, and 𝐵−𝑛𝑘groups start from task initial states. Unused
+local capacity becomes full rollouts before execution. Only valid newly generated response tokens enter optimization,
+excluding historical prefixes, probes, and observations. The selected contexts form an auxiliary starting-state distribution
+whose value is evaluated through complete initial-state tasks. A restoration failure after scheduling is distinct from an
+unused local allocation. It masks the affected group rather than automatically converting its slot to a new full rollout.
+Appendix A.2 specifies these failures and masks.
+3.5
+Policy Optimization Weighted by Error Incidence
+Outcome advantage.
+A response row is the generated response for one environment decision. Let 𝑢index rows
+and 𝑡index tokens within a row. Each row has its original prompt 𝑥𝑢, response tokens 𝑎𝑢,𝑡, valid-token mask 𝑀𝑢,𝑡,
+5
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+and outcome score 𝑞𝑢. The score equals the episode reward, minus a penalty 𝜂inv if that row’s action is invalid. For
+rollout group 𝑔(𝑢), the baseline ¯𝑞𝑔(𝑢) is the mean over its flattened response rows for action steps, rather than an equally
+weighted mean over completed trajectories. The outcome advantage is
+𝐴out
+𝑢,𝑡= (𝑞𝑢−¯𝑞𝑔(𝑢))𝑀𝑢,𝑡.
+(6)
+Outcome scores are centered within each rollout group without division by a group standard deviation. The baseline
+does not use a learned critic.
+Skill distillation advantage.
+An external model extracts step-level and episode-level skills from completed trajectories.
+The corresponding skill context for row 𝑢is denoted by 𝑧𝑢. The frozen rollout policy 𝜋old = 𝜋𝜃𝑘scores the same
+generated response under its original context and the corresponding skill-augmented context (Zhao et al., 2026; Yang
+et al., 2026b). Following OPID (Yang et al., 2026b), we convert skill-conditioned log-probability differences into
+token-level advantages. For valid tokens with guidance, the skill distillation advantage is
+𝐴skill
+𝑢,𝑡= 𝛼skill sg
+[︂
+log 𝜋old(𝑎𝑢,𝑡| 𝑥𝑢, 𝑧𝑢, 𝑎𝑢,<𝑡)
+𝜋old(𝑎𝑢,𝑡| 𝑥𝑢, 𝑎𝑢,<𝑡)
+]︂
+.
+(7)
+Here, sg denotes stop-gradient and 𝛼skill controls the scale of the skill signal. The advantage is zero without valid
+guidance or on masked tokens. It is added without further centering within the rollout group. Hyperparameters and skill
+routing are specified in Appendix A.7.
+Weighting by error incidence.
+Among selected error categories, incidence weighting gives greater relative weight to
+errors that remain more prevalent in full-task rollouts. For a selected error category 𝑏= (𝑞, 𝑒), we smooth its recent
+incidence with Beta(1, 1) pseudocounts:̃︀
+𝑟𝑏,𝑘=
+𝑁recent
+𝑏,𝑘
++ 1
+𝑁recent
+𝑞,𝑘
++ 2.
+(8)
+These are the same recent-window counts used for scheduling at iteration 𝑘. Let ℬ𝑘be the set of error categories
+supplying the scheduled local rollout groups. For nonempty ℬ𝑘, the relative weight is
+𝑤𝑏,𝑘=̃︀
+𝑟𝑏,𝑘
+|ℬ𝑘|−1 ∑︀
+𝑏′∈ℬ𝑘̃︀
+𝑟𝑏′,𝑘
+.
+(9)
+All continuations in a local group share their category’s weight, without additional weight clipping. Full-rollout rows
+use 𝑤𝑢= 1, while valid partial-rollout rows use their category’s 𝑤𝑏,𝑘. No local incidence weights are needed when ℬ𝑘
+is empty. The combined advantage iŝ︀
+𝐴𝑢,𝑡= 𝑤𝑢
+(︀
+𝐴out
+𝑢,𝑡+ 𝐴skill
+𝑢,𝑡
+)︀
+.
+(10)
+The three quantities have distinct roles: 𝐺allocates error categories, 𝑉selects a context within each category, and
+𝑤scales the combined outcome and skill learning signal. Skill feedback enters the PPO advantage rather than a
+separate distillation loss.
+We use the PPO surrogate (Schulman et al., 2017) with dual clipping (Ye et al., 2020), applied tô︀𝐴, and a separate
+KL regularizer of coefficient 𝛽KL. The reference 𝜋ref stays frozen at RL initialization, unlike the per-iteration 𝜋old.
+Incidence weights do not scale KL, and no entropy bonus is used. Both losses use valid new response tokens. Flattened
+response rows, row replication, and microbatch reduction affect effective training weights. All scheduling and component
+comparisons retain these optimization rules, together with skill feedback, pool maintenance, candidate filtering, and
+restoration procedures, except for the components explicitly varied. Appendix A.7 gives the full objective and reduction
+rules. After each iteration, valid local groups update replay counts, and diagnoses from full-task rollouts refresh category
+statistics and the context pool. Algorithm 1 summarizes training.
+4
+Experiments
+4.1
+Experimental Setup
+We evaluate Qwen3-1.7B and Qwen3-4B (Yang et al., 2025) on ALFWorld (Shridhar et al., 2020), WebShop (Yao et al.,
+2022), and Search-based QA. All trained methods use 200 training iterations and the final checkpoint. Vanilla uses the
+6
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+ALFWorld
+Search-based QA
+WebShop
+Overall
+Method
+Pick Look Clean Heat Cool Pick2 Avg
+NQ
+Triv
+Pop
+Hotp 2Wiki MuS Bam
+Avg Score Succ.
+Avg
+Qwen3-4B
+Vanilla
+61.44 28.23 23.28 22.44 13.04 22.56 30.11 28.78 48.77 30.56 26.73 30.14 7.20 22.40 27.80 15.32 1.56
+22.12
+OPSD
+65.68 25.00 23.71 33.33 16.85 23.78 33.12 28.09 47.05 30.03 25.05 29.68 7.16 24.00 27.30 13.22 2.73
+22.80
+GRPO
+88.98 67.74 76.72 73.08 78.26 73.17 77.55 46.54 62.85 43.20 40.27 41.67 14.85 40.80 41.45 76.91 63.87
+63.13
+GRPO+OPSD 84.75 51.61 56.47 78.21 61.41 56.71 65.97 48.06 63.98 47.46 42.86 44.02 17.13 41.60 43.59 82.40 67.38
+61.48
+LESS
+24.58 18.55 34.91 48.08 37.50 14.02 30.02 13.19 29.27 13.53 15.36 25.94 2.15
+4.60 14.86 60.14 24.22
+29.02
+PCL
+91.95 75.81 73.28 76.92 72.28 66.46 76.92 46.59 64.25 45.59 41.38 39.99 16.38 42.40 42.37 80.51 68.16
+64.54
+DIEM
+88.56 67.74 77.16 70.51 64.13 62.80 73.27 46.40 63.34 45.93 42.32 43.55 16.51 42.40 42.92 78.77 68.75
+63.32
+Skill-SD
+90.68 95.16 83.19 82.05 78.26 81.10 84.85 45.64 62.13 43.99 39.43 39.41 15.44 38.80 40.69 83.30 68.55
+67.16
+PivotRL
+90.68 65.32 81.03 76.92 82.07 69.51 79.20 46.40 63.03 45.43 40.92 43.46 15.52 39.20 41.99 71.01 59.77
+62.19
+OPID
+90.25 81.45 84.48 83.33 82.07 75.00 83.39 49.14 64.76 43.88 45.89 44.97 18.00 48.80 45.06 79.16 62.50
+66.43
+SkillRise
+86.02 89.52 87.93 84.62 77.72 79.27 84.22 44.54 62.04 42.80 39.76 40.87 14.73 34.40 39.88 77.15 67.97
+65.55
+PACE
+93.64 84.68 95.26 92.95 94.57 87.80 92.15 57.31 64.74 57.56 52.28 44.49 28.08 44.00 49.78 86.19 72.66
+73.79
+Table 1 | Qwen3-4B performance across three benchmarks. Values are mean percentages. Overall Avg equally
+weights the benchmarks. Bold and underlined values indicate the best and second best results. Complete results with
+standard deviations for both model sizes appear in Appendix C.
+untrained base model. PACE uses eight rollouts per group, with 32 groups for ALFWorld and WebShop and 128 for
+Search. Ten full-rollout warmup iterations precede scheduling over adjacent five-iteration windows. ALFWorld and
+WebShop select up to six progress-ranked and two random categories. Search selects up to 12 and four from at most
+18 buckets defined by two training sources and nine error labels. Local caps are 8 of 32 groups and 16 of 128 groups,
+respectively. Each selected category supplies one local group, and unfilled capacity becomes full rollouts. The complete
+context score uses 𝜆𝐷= 𝜆𝐶= 𝜆𝐻= 1. Appendices A and B provide full configurations and baseline adaptations,
+including GRPO (Shao et al., 2024), curriculum, and skill-based methods.
+In Table 1, ALFWorld Avg is pooled micro success over all 274 tasks, comprising 140 Seen and 134 Unseen
+tasks. Search Avg equally weights seven dataset accuracies, and WebShop reports score and success on 128 tasks.
+Main-result means and sample standard deviations summarize four evaluations of a fixed checkpoint per setting, using
+temperature 0.4, top-𝑝= 1.0, and one attempt per task. Task sets are fixed across methods. Evaluation uses only the
+actor without training-time aids. Repetitions characterize decoding variability at that checkpoint, not variation across
+independently trained policies. ALFWorld ablations report separate point estimates. Appendix A.6 specifies aggregation,
+and Appendix C gives the complete means and standard deviations.
+4.2
+Main Results
+Table 1 reports detailed Qwen3-4B results across three benchmarks. Qwen3-1.7B results appear in Appendix C. Overall
+Avg averages ALFWorld success, Search Avg, and the mean of WebShop score and success, giving equal weight to each
+benchmark. Across the two model sizes, PACE achieves the highest mean on seven of eight aggregate metrics. On 4B
+ALFWorld, its 92.15% success exceeds the strongest baseline, Skill-SD, by 7.30 percentage points and OPID by 8.76
+points. On 1.7B ALFWorld, it exceeds SkillRise by 0.92 points. Search gains over OPID are 5.63 and 4.72 points for
+1.7B and 4B, respectively. Its 4B Search Avg reaches 49.78%.
+PACE leads WebShop score at both model sizes and success at 4B. For 1.7B WebShop, OPID has higher success,
+57.81% versus 53.91%, while PACE has higher graded task score. These adapted systems share actor-only evaluation
+but differ in training mechanisms and auxiliary computation. The full-only control in Section 4.4 tests added local
+practice under the same learner.
+4.3
+Training Dynamics and Data Use
+Figure 3(a,b) compares full-rollout success and actor rollout tokens for PACE, OPID, and GRPO. Success uses only
+the full data covered by all three runs, excluding partial rollouts. PACE has higher success and lower actor generation
+volume in later training.
+7
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+0
+50
+100
+150
+200
+GRPO
+OPID
+PACE
+Training iteration
+Full rollout success rate
+(a) Full rollout success
+GRPO
+OPID
+PACE
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+0
+50
+100
+150
+200
+Training iteration
+Rollout tokens (M)
+(b) Rollout tokens
+20
+40
+60
+80
+90
+20
+40
+60
+80
+100
+Nominal query budget (%)
+Success rate (%)
+GRPO
+OPID
+PACE
++6.3
++7.6
++2.6
++9.7
++12.6
++4.3
++14.0
++10.1
++14.6
++8.7
+~32%
+(c) Nominal query budget
+Figure 3 | Training dynamics and sample efficiency for Qwen3-4B on ALFWorld. (a) Success on full rollout data shared
+by all three runs. (b) Actor rollout tokens per iteration, in millions. (c) PACE achieves higher success across nominal
+query budgets. The marked 32% reduction relative to OPID is estimated by linear interpolation.
+Token counts include newly generated actor responses from full and partial rollouts in each iteration, but exclude
+auxiliary computation and do not measure total training cost.
+Figure 3(c) shows PACE consistently outperforming OPID and GRPO across nominal query budgets, exceeding
+full-budget GRPO at 60% of the budget. At the marked success level, linear interpolation estimates approximately 32%
+fewer nominal queries than OPID. Appendix E provides the calculation and task-type analysis. Appendix F examines
+error-pool composition.
+4.4
+Practice Allocation
+Table 2 evaluates Qwen3-4B ALFWorld under a shared learner, feedback, restoration rules, and local group cap.
+Category allocation
+Case selection
+Success (%)
+Full rollouts only
+Not applicable
+83.94
+Unrestricted random
+Random
+85.77
+Recent-failure local practice
+86.86
+𝐺> 0, random
+Random
+88.32
+𝐺> 0, progress
+Random
+88.69
+𝐺> 0, random
+By priority
+87.96
+𝐺> 0, incidence
+By priority
+89.78
+PACE
+By priority
+92.70
+Table 2 | Practice allocation on ALFWorld with Qwen3-
+4B. Scores are success rates at iteration 200 under a shared
+learner. All local variants share the same maximum partial
+rollout quota. PACE ranks eligible categories by progress.
+Case selection
+Update
+ALFWorld
+𝐷
+𝐶
+Δ𝐻
+𝑤
+Score (%) ↑
+×
+✓
+×
+✓
+87.96
+×
+✓
+✓
+✓
+91.24
+✓
+×
+✓
+✓
+84.31
+✓
+✓
+×
+✓
+89.42
+✓
+✓
+✓
+×
+89.05
+✓
+✓
+✓
+✓
+92.70
+Table 3 | Component ablations on ALFWorld with Qwen3-
+4B. ✓/× indicate enabled/disabled components. Scores
+are success rates at iteration 200. Bold and underlined
+scores mark the best and second best results.
+All local variants retain ten full warmup iterations, error localization, candidate validity, gamefile deduplication,
+restoration, and incidence weighting. Unused capacity becomes full rollouts, so realized local counts can differ. The
+unrestricted control omits positive-progress filtering. The two-by-two comparisons share the 𝐺> 0 eligible set, crossing
+random or progress-ranked categories with random or priority-based contexts. The incidence alternative retains eligibility
+and context selection but ranks by smoothed recent incidence. PACE reaches 92.70% success, compared with 83.94%
+for full-only training and 86.86% for recent-failure local practice using only the latest full batch. Positive-progress
+filtering improves random practice from 85.77% to 88.32%. Within the same 𝐺> 0 set, category ranking alone reaches
+88.69% and case priority alone reaches 87.96%, whereas their combination reaches 92.70%. Replacing progress ranking
+with smoothed incidence ranking gives 89.78%.
+Within the positive-progress set, category ranking alone adds one successful task relative to random selection, while
+case priority alone removes one. Their combination adds 12 tasks and exceeds the single-layer variants by 4.01 and 4.74
+points, respectively. The factorial contrast is 4.38 percentage points before rounding. Context priority helps most under
+progress-ranked allocation. The recent-failure comparison does not isolate persistent storage alone. Appendices A.6
+8
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+and D give the calculation and control definitions.
+4.5
+Context Selection and Update Weighting
+Table 3 removes each selection signal or sets incidence weights to one. Removing 𝐷, 𝐶, and ∆𝐻reduces success by
+1.46, 8.39, and 3.28 points, respectively. Uniform update weighting reduces success by 3.65 points. Replay frequency
+has the largest effect among selection-signal removals. These effects do not form an additive decomposition of the total
+gain. The complete score exceeds 𝐶alone by 4.74 points. The 𝐶-only control retains progress ranking and incidence
+weighting, distinguishing it from random category selection despite their identical scores.
+5
+Conclusion
+PACE allocates practice at the execution level by coordinating category allocation based on progress with context
+selection adapted to the current policy. Across ALFWorld, WebShop, and search-based question answering, PACE
+achieves the strongest results on most aggregate metrics among the compared methods. Controlled comparisons on
+ALFWorld show that the two selection levels work better together and that prioritizing recent learning progress improves
+local practice allocation.
+Limitations
+PACE prioritizes error categories that show recent learning progress when allocating local practice, while full rollouts
+continue to provide training from initial states. Reserving part of the local practice budget for persistent errors could
+broaden coverage, though it would leave fewer opportunities to revisit categories where the policy is already making
+progress. Future work could explore how to adjust this balance as the policy learns.
+References
+Guanting Dong, Hangyu Mao, Kai Ma, Licheng Bao, Yifei Chen, Zhongyuan Wang, Zhongxia Chen, Jiazhen Du,
+Huiyang Wang, Fuzheng Zhang, Guorui Zhou, Yutao Zhu, Ji-Rong Wen, and Zhicheng Dou. Agentic reinforced
+policy optimization. arXiv preprint arXiv:2507.19849, 2025. URL https://arxiv.org/abs/2507.19849.
+Ziqing Fan, Siyuan Du, Shengchao Hu, Pingjie Wang, Li Shen, Ya Zhang, Dacheng Tao, and Yanfeng Wang. Combatting
+dimensional collapse in llm pre-training data via submodular file selection. In Y. Yue, A. Garg, N. Peng, F. Sha, and
+R. Yu (eds.), International Conference on Learning Representations, volume 2025, pp. 6655–6679, 2025a. URL
+https://proceedings.iclr.cc/paper_files/paper/2025/file/136729ae4b0fee25a0d28077442506da
+-Paper-Conference.pdf.
+Ziqing Fan, Yuqiao Xian, Yan Sun, and Li Shen. Joint selection for large-scale pre-training data via policy gradient-based
+mask learning, 2025b. URL https://arxiv.org/abs/2512.24265.
+Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for llm agent training.
+Advances in Neural Information Processing Systems, 38:46375–46408, 2026.
+Zhaolin Gao, Joongwon Kim, Wen Sun, Thorsten Joachims, Sid Wang, Richard Yuanzhe Pang, and Liang Tan. Prompt
+curriculum learning for efficient llm post-training. In International Conference on Learning Representations, volume
+2026, pp. 58614–58652, 2026.
+Alex Graves, Marc G Bellemare, Jacob Menick, Remi Munos, and Koray Kavukcuoglu. Automated curriculum learning
+for neural networks. In international conference on machine learning, pp. 1311–1320. Pmlr, 2017.
+Weiyang Guo, Zesheng Shi, Longhui Zhang, Zeen Zhu, Min Zhang, and Jing Li. Agent reinforcement learning via pivotal-
+aware self-feedback retry. arXiv preprint arXiv:2607.03702, 2026. URL https://arxiv.org/abs/2607.03702.
+Xanh Ho, Anh-Khoa Duong Nguyen, Saku Sugawara, and Akiko Aizawa. Constructing a multi-hop QA dataset for
+comprehensive evaluation of reasoning steps. In Donia Scott, Nuria Bel, and Chengqing Zong (eds.), Proceedings
+of the 28th International Conference on Computational Linguistics, pp. 6609–6625, Barcelona, Spain (Online),
+December 2020. International Committee on Computational Linguistics. doi: 10.18653/v1/2020.coling-main.580.
+URL https://aclanthology.org/2020.coling-main.580/.
+9
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Feng Hong, Yueming Lyu, Jiangchao Yao, Ya Zhang, Ivor Tsang, and Yanfeng Wang. Diversified batch selection for
+training acceleration. In Proceedings of the 41st International Conference on Machine Learning, pp. 18648–18667,
+2024. URL https://proceedings.mlr.press/v235/hong24c.html.
+Minqi Jiang, Edward Grefenstette, and Tim Rocktäschel. Prioritized level replay. In International Conference on
+Machine Learning, pp. 4940–4950. PMLR, 2021.
+Mandar Joshi, Eunsol Choi, Daniel Weld, and Luke Zettlemoyer. TriviaQA: A large scale distantly supervised
+challenge dataset for reading comprehension. In Regina Barzilay and Min-Yen Kan (eds.), Proceedings of the
+55th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pp. 1601–1611,
+Vancouver, Canada, July 2017. Association for Computational Linguistics. doi: 10.18653/v1/P17-1147. URL
+https://aclanthology.org/P17-1147/.
+Tom Kwiatkowski, Jennimaria Palomaki, Olivia Redfield, Michael Collins, Ankur Parikh, Chris Alberti, Danielle Epstein,
+Illia Polosukhin, Jacob Devlin, Kenton Lee, Kristina Toutanova, Llion Jones, Matthew Kelcey, Ming-Wei Chang,
+Andrew M. Dai, Jakob Uszkoreit, Quoc Le, and Slav Petrov. Natural questions: A benchmark for question answering
+research. Transactions of the Association for Computational Linguistics, 7:452–466, 2019. doi: 10.1162/tacl_a_00276.
+URL https://aclanthology.org/Q19-1026/.
+Zhengxi Lu, Zhiyuan Yao, Jinyang Wu, Chengcheng Han, Qi Gu, Xunliang Cai, Weiming Lu, Jun Xiao, Yueting Zhuang,
+and Yongliang Shen. Skill0: In-context agentic reinforcement learning for skill internalization. arXiv preprint
+arXiv:2604.02268, 2026.
+Alex Mallen, Akari Asai, Victor Zhong, Rajarshi Das, Daniel Khashabi, and Hannaneh Hajishirzi. When not to
+trust language models: Investigating effectiveness of parametric and non-parametric memories. In Anna Rogers,
+Jordan Boyd-Graber, and Naoaki Okazaki (eds.), Proceedings of the 61st Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pp. 9802–9822, Toronto, Canada, July 2023. Association for
+Computational Linguistics. doi: 10.18653/v1/2023.acl-long.546. URL https://aclanthology.org/2023.ac
+l-long.546/.
+Tambet Matiisen, Avital Oliver, Taco Cohen, and John Schulman. Teacher–student curriculum learning. IEEE
+transactions on neural networks and learning systems, 31(9):3732–3740, 2019.
+Guido Novati and Petros Koumoutsakos. Remember and forget for experience replay. In Proceedings of the 36th
+International Conference on Machine Learning, volume 97 of Proceedings of Machine Learning Research, pp.
+4851–4860. PMLR, 2019. URL https://proceedings.mlr.press/v97/novati19a.html.
+Ofir Press, Muru Zhang, Sewon Min, Ludwig Schmidt, Noah Smith, and Mike Lewis. Measuring and narrowing the
+compositionality gap in language models. In Houda Bouamor, Juan Pino, and Kalika Bali (eds.), Findings of the
+Association for Computational Linguistics: EMNLP 2023, pp. 5687–5711, Singapore, December 2023. Association
+for Computational Linguistics. doi: 10.18653/v1/2023.findings-emnlp.378. URL https://aclanthology.org/2
+023.findings-emnlp.378/.
+Tom Schaul, John Quan, Ioannis Antonoglou, and David Silver.
+Prioritized experience replay.
+arXiv preprint
+arXiv:1511.05952, 2015.
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimization
+algorithms. arXiv preprint arXiv:1707.06347, 2017.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of mathematical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024.
+Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew Hausknecht. Alfworld:
+Aligning text and embodied environments for interactive learning. arXiv preprint arXiv:2010.03768, 2020.
+Haoru Tan, Sitong Wu, Yanfeng Chen, Shizhen Zhao, Yang-Tian Sun, Tianjia Liu, Chirui Chang, Shaofeng Zhang,
+Samm Sun, Xiuzhe Wu, et al. Dynamic important example mining for reinforcement finetuning. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 41456–41466, 2026.
+10
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Harsh Trivedi, Niranjan Balasubramanian, Tushar Khot, and Ashish Sabharwal. MuSiQue: Multihop questions via
+single-hop question composition. Transactions of the Association for Computational Linguistics, 10:539–554, 2022.
+Hao Wang, Guozhi Wang, Han Xiao, Yufeng Zhou, Yue Pan, Jichao Wang, Ke Xu, Yafei Wen, Xiaohu Ruan, Xiaoxin
+Chen, et al. Skill-sd: Skill-conditioned self-distillation for multi-turn llm agents. arXiv preprint arXiv:2604.10674,
+2026.
+Mengzhou Xia, Sadhika Malladi, Suchin Gururangan, Sanjeev Arora, and Danqi Chen. LESS: Selecting influential data
+for targeted instruction tuning. arXiv preprint arXiv:2402.04333, 2024. URL https://arxiv.org/abs/2402.0
+4333.
+Peng Xia, Jianwen Chen, Hanyang Wang, Jiaqi Liu, Kaide Zeng, Yu Wang, Siwei Han, Yiyang Zhou, Xujiang Zhao,
+Haifeng Chen, et al. Skillrl: Evolving agents via recursive skill-augmented reinforcement learning. arXiv preprint
+arXiv:2602.08234, 2026.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang,
+Chenxu Lv, et al. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.
+Chenxu Yang, Chuanyu Qin, Qingyi Si, Minghui Chen, Naibin Gu, Dingyu Yao, Zheng Lin, Weiping Wang, Jiaqi Wang,
+and Nan Duan. Self-distilled rlvr. arXiv preprint arXiv:2604.03128, 2026a.
+Shuo Yang, Jinyang Wu, Zhengxi Lu, Yuhao Shen, Fan Zhang, Lang Feng, Shuai Zhang, Haoran Luo, Zheng
+Lian, Zhengqi Wen, et al. Opid: On-policy skill distillation for agentic reinforcement learning. arXiv preprint
+arXiv:2606.26790, 2026b.
+Zhilin Yang, Peng Qi, Saizheng Zhang, Yoshua Bengio, William Cohen, Ruslan Salakhutdinov, and Christopher D
+Manning. Hotpotqa: A dataset for diverse, explainable multi-hop question answering. In Proceedings of the 2018
+conference on empirical methods in natural language processing, pp. 2369–2380, 2018.
+Shunyu Yao, Howard Chen, John Yang, and Karthik Narasimhan. Webshop: Towards scalable real-world web interaction
+with grounded language agents. Advances in Neural Information Processing Systems, 35:20744–20757, 2022.
+Zhiyuan Yao, Yuxin Chen, Zhengxi Lu, Zishan Xu, Yueqing Sun, Yifu Guo, Yuquan Lu, Zhengzhou Cai, Kangning
+Zhang, Zhuowen Han, et al. Skillrise: Agentic reinforcement learning for cross-task skill evolution. arXiv preprint
+arXiv:2607.26784, 2026.
+Deheng Ye, Zhao Liu, Mingfei Sun, Bei Shi, Peilin Zhao, Hao Wu, Hongsheng Yu, Shaojie Yang, Xipeng Wu, Qingwei
+Guo, Qiaobo Chen, Yinyuting Yin, Hao Zhang, Tengfei Shi, Liang Wang, Qiang Fu, Wei Yang, and Lanxiao
+Huang. Mastering complex control in MOBA games with deep reinforcement learning. In Proceedings of the AAAI
+Conference on Artificial Intelligence, volume 34, pp. 6672–6679, 2020. doi: 10.1609/aaai.v34i04.6144. URL
+https://ojs.aaai.org/index.php/AAAI/article/view/6144.
+Junkeun Yi, Damon Mosk-Aoyama, Baihe Huang, Ritu Gala, Charles Wang, Sugam Dipak Devare, Khushi Bhardwaj,
+Abhibha Gupta, Oleksii Kuchaiev, Jiantao Jiao, et al. Pivotrl: High accuracy agentic post-training at low compute
+cost. arXiv preprint arXiv:2603.21383, 2026.
+Siyan Zhao, Zhihui Xie, Mengchen Liu, Jing Huang, Guan Pang, Feiyu Chen, and Aditya Grover. Self-distilled reasoner:
+On-policy self-distillation for large language models. arXiv preprint arXiv:2601.18734, 2026.
+Zihua Zhao, Feng Hong, Mengxi Chen, Pengyi Chen, Benyuan Liu, Jiangchao Yao, Ya Zhang, and Yanfeng Wang.
+Differential-informed sample selection accelerates multimodal contrastive learning. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pp. 2930–2940, 2025. URL https://openaccess.thecvf.
+com/content/ICCV2025/html/Zhao_Differential-informed_Sample_Selection_Accelerates_Multi
+modal_Contrastive_Learning_ICCV_2025_paper.html.
+11
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Algorithm 1 PACE training procedure
+Require: Policy 𝜋𝜃, tasks 𝒟, group budget 𝐵, allocation caps 𝑀rank, 𝑀rand, 𝐾= 8, 𝑇= 200
+1: Initialize the pool, statistics from full rollouts, and replay histories. Set 𝑀←𝑀rank + 𝑀rand.
+2: for training iteration 𝑘= 1, . . . , 𝑇do
+3:
+Set selected local contexts ℒ𝑘←∅.
+4:
+if 𝑘> 10 then
+5:
+Compute full rollout incidences over 𝑘−10, . . . , 𝑘−6 and 𝑘−5, . . . , 𝑘−1, then 𝐺using Eq. (2).
+6:
+Retain error categories with observations in both windows, valid cases, and 𝐺> 0.
+7:
+Initialize ℬalloc
+𝑘
+with up to 𝑀rank error categories by descending 𝐺, then up to 𝑀rand random remaining eligible
+categories. Break progress ties randomly.
+8:
+for each error category 𝑏∈ℬalloc
+𝑘
+in allocation order do
+9:
+For nonempty admissible set 𝒞′
+𝑏,𝑘, select the case with the highest 𝑉and add it to ℒ𝑘, as detailed in Appendix A.2.
+10:
+end for
+11:
+end if
+12:
+Discard probes. Allocate |ℒ𝑘| local and 𝐵−|ℒ𝑘| full query groups.
+13:
+Restore local contexts within their original action budgets and generate fresh full and partial trajectories.
+14:
+If any replica fails restoration, zero the entire local group’s response masks for PPO and KL.
+15:
+Extract skill guidance from completed trajectories and diagnose errors in full rollouts.
+16:
+Flatten trajectories into response rows. Construct 𝐴out and 𝐴skill, giving step skills priority.
+17:
+Let ℬ𝑘contain the error categories represented in ℒ𝑘. Compute local incidence weights and̂︀𝐴. Optimize dual-clipped PPO
+plus separate KL regularization on valid response tokens.
+18:
+Update replay histories from valid local groups.
+19:
+Refresh category statistics and the pool using only the diagnoses from full rollouts.
+20: end for
+A
+Implementation Details
+A.1
+Error Pool and Category Allocation
+The shared replay pool holds at most 512 cases across all buckets. An external Qwen3.8-Flash-125B judge receives
+the completed episode, task description, success indicator, and candidate critical steps. Its structured output contains
+an earliest error index, error type and reason, an episode summary and skill, and up to five step skills. All three
+environments share the fixed error labels invalid_action, missing_precondition, failed_object_search, wrong_object,
+wrong_receptacle, state_tracking, loop_or_repetition, inefficient_plan, other, and none. WebShop and Search pass these
+labels directly to the diagnostic model, without an additional mapping specific to either environment. The label none
+denotes no diagnosed error and does not supply a bucket for local training. No new error types are induced online. The
+judge allows at most 256 concurrent workers and a completion length of 4,096 tokens. Requests use JSON object output
+with thinking disabled on the server. Temperature and sampling cutoffs use server defaults.
+ALFWorld incidence counts.
+Ordinary full trajectories with an identifiable task type contribute to 𝑁𝑣
+𝑞,𝑘before
+diagnosis validity is checked. This denominator includes successes and failures without a valid diagnosis. Environment
+or tool failures, partial trajectories, full fallbacks after failed replay, and trajectories with an unparseable task identifier
+are excluded from both counts. Environment failures are recorded separately.
+A failed trajectory contributes to 𝑁𝑣
+𝑏,𝑘only when analysis succeeds, confidence is at least 0.5, the error reason is
+nonempty, and the error index is an integer within the trajectory with a nonempty observation at that position. Missing
+or unknown labels map to other if these conditions hold. An explicit none or no_error label contributes no error count.
+Parsing failures, missing diagnoses, invalid error positions, empty reasons, and low confidence failures remain in the
+denominator but contribute to no bucket. They are recorded as unlocalized failures and do not enter the pool. These
+decisions use the structured fields delivered by the analyzer, including its analysis error flag. Thus, the sum of error
+counts over a task type’s buckets can be smaller than its full trajectory count because the latter also includes successes
+and unlocalized failures.
+Admission and deduplication.
+Only failed full trajectories supply pool cases. Admission requires a valid error
+index, a non-none label and nonempty reason, judge confidence of at least 0.5, and complete payloads for restoration
+and policy scoring. The minimum remaining action budgets are six for ALFWorld, three for WebShop, and one for
+12
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Search-based QA, as defined in Appendix A.4. Successful trajectories may supply skills but are not admitted as error
+cases. Incidence counting precedes pool admission. A valid diagnosis can contribute to an error count even when its
+context lacks sufficient remaining budget or complete restoration and policy scoring payloads. The state identifier is the
+first 20 hexadecimal characters of a SHA-1 hash over the suffix of the task path, actions preceding the error, observation
+at the error state, and remaining action budget. Deduplication therefore identifies repeated states rather than repeated
+tasks. A later duplicate refreshes records for the source policy and diagnosis without adding a case or changing the
+existing bucket label.
+Capacity management.
+The pool has a global capacity of 512, shared across buckets. When over capacity, it first
+removes structurally unusable cases, then cases for which all eight partial continuations succeeded on each of two
+consecutive uses. Remaining eviction decisions follow bucket quotas: each bucket receives up to four reserved positions,
+with residual capacity allocated in proportion to
+√︁
+𝑟recent
+𝑏,𝑘
++ 10−4 using largest remainders. Eviction starts with the
+bucket furthest above its quota, breaking ties by lower current incidence and then older earliest case. Within that bucket,
+older source iterations are removed first, followed by higher attempt counts and a stable tie break based on the state
+identifier. If no bucket exceeds its quota, the oldest case is removed globally. Thus, current incidence affects pool
+retention and update weighting, while recent incidence reductions determine category priority.
+Warmup and allocation by progress.
+Iterations 1 to 10 use 𝐵full groups each, with no category selection, case
+scoring, or partial rollout generation. From iteration 11, the old and recent windows contain completed iterations 𝑘−10
+through 𝑘−6 and 𝑘−5 through 𝑘−1, respectively.
+𝒲old
+𝑘
+= {𝑘−10, . . . , 𝑘−6},
+𝒲recent
+𝑘
+= {𝑘−5, . . . , 𝑘−1}.
+(11)
+The first comparison uses iterations 1 to 5 and 6 to 10. Subsequent comparisons shift both windows forward by one
+iteration. Only countable full trajectories contribute to the windows. Successful trajectories and unlocalized failures
+remain in the denominator under the rules above. Both denominators for the task type must be positive. Buckets with
+missing observations, nonpositive progress, or no valid cases are ineligible. The scheduler selects up to 𝑀rank eligible
+buckets by descending 𝐺, then samples up to 𝑀rand distinct buckets from the remaining eligible set. Table 5 gives the
+allocation caps. Ties in 𝐺are resolved randomly, not by current incidence. In this regular phase, random exploration is
+restricted to buckets with positive progress. In all three environments, each selected bucket contributes one case and
+one local group. The local group cap is 𝑛𝑘≤𝑀rank + 𝑀rand, giving at most eight local groups for ALFWorld and
+WebShop and 16 for Search. For ALFWorld, local allocation additionally enforces distinct gamefiles and at most four
+partial groups per task type. All selected buckets, including random exploration buckets, use the case priority score
+unless the experiment explicitly replaces the case selector.
+A.2
+Case Scores and Probe Protocol
+Prefix drift mask.
+𝐷compares source policy log probabilities with scores computed by the current policy with teacher
+forcing under identical recorded contexts. The mean absolute difference uses aligned tokens in the action content strictly
+before the diagnosed error. User input, environment observations, padding, the erroneous action, and its historical suffix
+are excluded. This mask differs from the masks for probe entropy and policy loss. Cases with no action tokens preceding
+the error satisfy 𝐿𝑖= 0 and are excluded from the common candidate set for all selectors and ablations, rather than
+assigned zero drift.
+Replay frequency window.
+𝐶𝑖,𝑘counts actual training uses in the preceding 20 iterations. A use requires that the
+case’s local group contributes valid optimization rows. Eight continuations from one case count as one use. Probes used
+only for scoring and replay failures count as zero.
+Entropy probes.
+For a probe from context 𝑥, write 𝑝𝑥
+𝑘,𝑗(𝑣) = 𝜋𝜃𝑘(𝑣| 𝑥, 𝑦<𝑗). With vocabulary 𝒱and 𝑚𝑥generated
+probe tokens, its mean predictive entropy is
+𝐻𝜃𝑘(𝑥) = −1
+𝑚𝑥
+𝑚𝑥
+∑︁
+𝑗=1
+∑︁
+𝑣∈𝒱
+𝑝𝑥
+𝑘,𝑗(𝑣) log 𝑝𝑥
+𝑘,𝑗(𝑣).
+(12)
+13
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Here 𝑦<𝑗is the generated probe prefix.
+The same frozen current policy independently generates a probe from the initial context and a probe from the
+fork context, each with at most 32 tokens. Entropy is the mean predictive entropy over the full vocabulary over the
+generated positions, including reasoning and text generated for actions. Probes use temperature 1.0, top-𝑝= 1.0, no
+top-𝑘truncation, and one sample per context. Entropy accumulation stops at EOS or the first complete closing action
+tag, with matching that ignores letter case, or at the limit of 32 tokens. Probes are neither submitted to the environment
+nor included in policy training. They are discarded, and eight fresh continuations are generated from the selected context
+as it was before probing. Neither historical hints nor extracted skills are included in these formal rollout prompts.
+Candidate filtering and allocation constraints.
+All case selectors use the same base eligibility rules, including a
+nonempty action prefix preceding the error and complete information for restoration and policy scoring. Let 𝒞𝑏,𝑘be
+this valid candidate set before allocation constraints for the current iteration. Buckets are processed in scheduling
+order. A gamefile identifies a concrete ALFWorld task instance, not a task type or error category. Before scoring
+each bucket, candidates sharing a gamefile with an already selected partial case are excluded for the current iteration.
+They are not deleted from the pool. A task type that has reached four partial groups supplies no further case. The
+remaining candidates form 𝒞′
+𝑏,𝑘. Uniqueness of task instances applies only across partial groups, not within a group’s
+eight continuations or across full groups. Full and partial groups are not jointly deduplicated.
+Percentile normalization and ties.
+All three percentiles are recomputed on 𝒞′
+𝑏,𝑘after this filtering, not inherited from
+the unfiltered bucket. For 𝑛= |𝒞′
+𝑏,𝑘| > 1 and 𝑋∈{𝐷, 𝐶, ∆𝐻}, the percentile is
+𝑃𝑏,𝑘(𝑋𝑖,𝑘) =
+midrank𝒞′
+𝑏,𝑘
+(𝑋𝑖,𝑘) −1
+𝑛−1
+.
+(13)
+Equal values receive their average ascending rank. For a single valid candidate, all three percentiles equal 0.5. The
+complete configuration uses 𝜆𝐷= 𝜆𝐶= 𝜆𝐻= 1. The selector maximizes 𝑉over all remaining candidates, without a
+preliminary shortlist or subsampling.
+𝑖*
+𝑏= arg max
+𝑖∈𝒞′
+𝑏,𝑘
+𝑉𝑖,𝑘.
+(14)
+An empty set contributes no partial group. Exact score ties are broken with an independent reproducible random stream.
+Local trajectory distribution.
+For local group 𝑔, let ℎ𝑔include the task and restored observed interaction history, and
+let 𝑠𝑔be the restored environment state. The current policy generates 𝐾independent continuations:̃︀
+𝜏𝑔,𝑗∼𝑝𝜋𝜃𝑘
+(· | ℎ𝑔, 𝑠𝑔),
+𝑗= 1, . . . , 𝐾.
+(15)
+Environment transitions enter this trajectory distribution, while the policy observes the task and interaction history rather
+than the underlying state. The scheduled group allocation is
+𝑛𝑘≤𝑀,
+𝐵full,𝑘= 𝐵−𝑛𝑘.
+(16)
+where 𝑀= 𝑀rank + 𝑀rand. Selected contexts define an auxiliary starting-state distribution. Fresh continuations follow
+the current policy but do not imply initial-state on-policy sampling. Their utility is evaluated through complete tasks
+beginning from initial states.
+Allocation shortfalls and replay failures.
+Scheduling first assigns 𝑛𝑘local groups and 𝐵−𝑛𝑘full groups, filling
+any unallocated local slots with full queries. Failure during replay is a separate event: if any replica of a selected local
+start fails, every response row associated with that start receives a zero response mask. The entire group is excluded
+from both PPO and KL and does not increment its case’s replay count. Masking a failed group does not itself replace its
+scheduled slot with a new full group. Any actual full-start fallback launch is counted separately in query accounting.
+Relative weights.
+Current incidence uses the recent window of five iterations, with Beta(1, 1) smoothing (𝑁err +
+1)/(𝑁full + 2). Dividing by the mean smoothed incidence over selected local buckets gives relative weights with mean
+one. All eight continuations share their bucket’s weight, with no additional clipping. Full rollout rows retain weight one.
+The weight multiplies the sum of outcome and skill distillation advantages, but not the KL regularizer.
+14
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Setting
+Value
+Learning rate
+10−6
+PPO minibatch size
+256
+PPO microbatch per GPU
+8
+PPO epochs
+1
+PPO clipping ratio
+0.2
+Dual-clipping constant
+3.0
+Skill advantage coefficient 𝛼skill
+0.001
+Low-variance KL coefficient 𝛽KL
+0.01
+Entropy coefficient
+0
+Penalty for invalid actions 𝜂inv
+0.1
+Gradient clipping
+2.0
+Maximum prompt / response tokens
+2,048 / 512
+Maximum environment steps
+30
+Table 4 | ALFWorld generation and optimization settings.
+A.3
+Training and Evaluation Settings
+All online training uses a budget of 200 training iterations, with eight rollouts per group. Table 5 summarizes the
+environment and scheduling settings. The detailed optimization settings below describe the Qwen3-4B ALFWorld
+implementation on one node with eight GPUs. Policy prompts include up to five recent pairs of observations and actions,
+the current observation, admissible actions, and reasoning/action output tags. They request step-by-step reasoning within
+think tags followed by one admissible action within action tags. The Qwen chat template disables its built-in thinking
+mode. The prompt still explicitly requests these generated reasoning and action fields. No case scores, error labels,
+historical hints, or skills are added to the actor prompt. Table 4 summarizes generation and optimization settings.
+Training tasks and full query sampling.
+The ALFWorld training split contains 3,553 unique task files: 790 Pick,
+308 Look, 650 Clean, 459 Heat, 533 Cool, and 813 Pick2. For 𝐹full groups, each of the six task types receives ⌊𝐹/6⌋
+groups, with the remainder rotating across types by iteration. Within each type, tasks are sampled uniformly with
+replacement. Full groups are not deduplicated against one another or against partial groups. Task uniqueness applies
+only among the partial groups in an iteration. Each selected full task generates eight independent trajectories.
+Decoding.
+Training rollouts use temperature 1.0, top-𝑝= 1.0, no top-𝑘truncation, and EOS termination. For the main
+results, each setting is evaluated four times using temperature 0.4, top-𝑝= 1.0, and one attempt per task. Each trained
+setting uses its final checkpoint at iteration 200. Vanilla uses the untrained base model. PACE Search entries report
+means over four evaluations and sample standard deviations. Only the actor is used, without a skill bank, reflection,
+hints, analyzer, teacher context, or correction by a reward model. ALFWorld ablations report success over the Seen and
+Unseen splits. All ablations use ten warmup iterations with full rollouts and evaluation at iteration 200. Appendix A.6
+specifies the aggregation.
+Evaluation uses 140 Seen and 134 Unseen tasks without skill guidance. Combined micro success pools all 274
+tasks, whereas Combined macro averages the six success rates by task type equally. All trained methods use the fixed
+checkpoint at iteration 200 for the main results. The ablations also use the checkpoint at iteration 200. The common
+checkpoint reporting rule is detailed below.
+Search datasets.
+The seven evaluation datasets are Natural Questions (Kwiatkowski et al., 2019), TriviaQA (Joshi
+et al., 2017), PopQA (Mallen et al., 2023), HotpotQA (Yang et al., 2018), 2WikiMultiHopQA (Ho et al., 2020), MuSiQue
+(Trivedi et al., 2022), and Bamboogle (Press et al., 2023). Their per-dataset accuracies and macro Avg are retained in
+Table 1.
+Evaluation statistics.
+Each evaluation repetition covers the same 274 ALFWorld tasks, 128 WebShop tasks, or 51,713
+Search-based QA questions within its benchmark. Every reported Search-based QA evaluation across four evaluations
+for Skill-SD and LESS completed without retrieval errors. Each metric is computed separately for each complete
+15
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Setting
+ALFWorld
+WebShop
+Search-based QA
+Training iterations
+200
+200
+200
+Groups per iteration 𝐵
+32
+32
+128
+Rollouts per group 𝐾
+8
+8
+8
+Warmup iterations with full rollouts
+10
+10
+10
+Progress-ranked cap 𝑀rank
+6
+6
+12
+Random cap 𝑀rand
+2
+2
+4
+Maximum partial groups 𝑀
+8
+8
+16
+Maximum partial group fraction
+25%
+25%
+12.5%
+Maximum interaction actions/turns
+30
+15
+4
+Minimum remaining actions for admission
+6
+3
+1
+Recent history length
+5
+2
+4
+Table 5 | Environment and scheduling configuration. Allocation within categories with positive progress starts at iteration
+11. Each selected category supplies one case and one local group. Unused local capacity becomes full groups.
+evaluation, then summarized by its mean and sample standard deviation across the four repetitions, with denominator
+4 −1 for the standard deviation. For macro averages, the mean across task types or QA datasets for each repetition
+is computed before aggregating across repetitions. The deviations are not standard errors or confidence intervals and
+do not quantify variation across independently trained models. Qwen3-1.7B and Qwen3-4B Search-based QA report
+summary statistics over four evaluations.
+A.4
+Environment Adapters and Configuration
+Remaining action budget and canonical buckets.
+Let 𝑡𝑖be the zero-based index of the diagnosed error action and
+𝑇env the episode action limit. The replay prefix contains only actions preceding 𝑡𝑖. Fresh continuation begins before
+the diagnosed action. The remaining budget is 𝑅𝑖= 𝑇env −𝑡𝑖, and admission requires 𝑅𝑖≥𝑅env
+min using Table 5.
+Replayed actions count toward the original episode limit rather than granting a new full horizon. Buckets are 𝑏= (𝑞, 𝑒),
+combining the native task type with the shared canonical error label. Labels outside this taxonomy map to other. none
+does not create an error bucket. The reported runs use this shared taxonomy, not later environment-specific search or
+shopping error labels.
+ALFWorld.
+The task category 𝑞is one of the six task types and 𝑒is one of the fixed diagnostic labels above. A case
+is identified by its gamefile and action history preceding the error. Restoration resets the same task and replays those
+actions to recover the observation and remaining action budget before the error, from which the policy generates a fresh
+continuation. The ALFWorld adapter requires six remaining actions and allows at most four local groups per task type.
+WebShop.
+PACE uses 𝐵= 32, a horizon of 15 actions, and two recent interaction steps. The task type 𝑞is the native
+goal category: grocery, garden, fashion, electronics, or beauty. The stable task identifier is webshop_session:<goal_id>.
+Restoration resets the same goal/session and executes the stored native search and click actions in order, without
+serializing a webpage object. The restored page observation has session and instruction headers removed and whitespace
+normalized before comparison with the saved anchor observation. The replayed observations and actions rebuild the
+native interaction memory. The policy receives the two most recent steps, the current page, and admissible actions. The
+replayed actions are included in the original limit of 15 actions, and admission requires at least three actions remaining
+at the fork.
+Search-based QA.
+Training uses a fixed subset of 19,200 questions, separate from the evaluation set of 51,713
+questions. The task type 𝑞is the training record’s data source, NQ or HotpotQA, and its stable identifier is search_row:
+<row_index>. The two task types and nine error labels excluding none define at most 18 buckets. Search selects up to 12
+eligible buckets by progress and four from the remaining eligible set, with one local group per selected bucket. Thus, at
+most 16 of the 128 groups are local. Fewer eligible buckets leave additional groups for full rollouts. Retrieval uses a
+frozen corpus, encoder, and FAISS index, returning the top three passages for each search. The horizon of four turns and
+history of four steps apply independently of the group budget 𝐵= 128. Restoration resets the same question with its
+16
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+recorded ground truth, data source, and limit of four turns, then executes the saved native prefix actions through the
+frozen retrieval service rather than injecting cached passages. The normalized fork observation must match the saved
+observation. The actual pairs of actions and passages rebuild search memory. The policy sees the original question and
+at most four recent interaction steps, without an extra memory module for retrieval or skills. Admission requires at least
+one remaining turn.
+Restoration failure protection.
+An action exception, termination before the fork, or observation mismatch triggers a
+reset to the same task’s initial state, clears replay history, and marks the record as replay_failed_full_fallback. If any of
+the eight replicas associated with one partial state fails, the entire group’s response/loss masks are zeroed, excluding it
+from both PPO and KL and preventing a mixture of full-start and restored continuations in one training group.
+A.5
+Reporting the Final Checkpoint
+For Qwen3-1.7B and Qwen3-4B on all three benchmarks, we report every trained method at the final checkpoint after
+200 training iterations, including PACE and all trained baselines. Vanilla is the untrained base model at iteration 0. All
+four evaluations use the same checkpoint within each setting. All task subsets and metrics for that setting use it as well.
+Intermediate checkpoints may be saved for training diagnostics, but are not candidates for the final reported score. For
+LESS, the endpoint is the final checkpoint after its SFT stage of 200 iterations, with LoRA merged into the base model
+before evaluation.
+The main results use these endpoints.
+A.6
+Evaluation Aggregation
+Main results.
+Every trained method is evaluated at iteration 200. The four evaluations use the same checkpoint within
+each setting. For ALFWorld, let 𝑦𝑖,𝑠∈{0, 1} denote success on task 𝑖in evaluation repetition 𝑠. The success rate for
+that repetition is
+𝑆𝑠= 100
+274
+274
+∑︁
+𝑖=1
+𝑦𝑖,𝑠.
+(17)
+Table 1 reports the mean and sample standard deviation of the four rates:
+¯𝑆= 1
+4
+3
+∑︁
+𝑠=0
+𝑆𝑠,
+𝜎𝑆=
+⎯
+⎸
+⎸
+⎷1
+3
+3
+∑︁
+𝑠=0
+(𝑆𝑠−¯𝑆)2.
+(18)
+For Search, each repetition’s Avg is first computed as the equally weighted mean of its seven dataset accuracies. The
+four resulting averages are then summarized in the same way. WebShop score and success are also computed separately
+for each repetition before aggregation.
+Ablation aggregation.
+ALFWorld ablations report Combined micro success over 274 tasks. Ablation tables present
+point estimates. All differences are computed before rounding. Let 𝑆𝑎𝑏denote percentage success within the common
+positive progress set, where 𝑎= 1 enables progress ranking and 𝑏= 1 enables case selection by priority. The equivalent
+success counts for 𝑆00, 𝑆10, 𝑆01, and 𝑆11 are 242, 243, 241, and 254. The interaction contrast is
+ℐ= (𝑆11 −𝑆10) −(𝑆01 −𝑆00)
+= 100
+274
+[︀
+(254 −243) −(241 −242)
+]︀
+≈4.38 percentage points.
+(19)
+This contrast describes the evaluated runs. It has no uncertainty estimate across independent training repetitions. In
+Table 3, removing 𝐷sets 𝜆𝐷= 0 while retaining 𝜆𝐶= 𝜆𝐻= 1 and incidence weighting. The corresponding success
+rate is 91.24%. All enabled case priority terms retain coefficient one in the remaining component comparisons.
+17
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+A.7
+Optimization Details
+Response rows and masks.
+An environment decision contributes one response row 𝑢, containing newly generated
+reasoning and action tokens. Trajectories are flattened into these rows for action steps for advantage construction. For
+row 𝑢from trajectory (𝑔, 𝑗), the scalar score is
+𝑞𝑢= 𝑅𝑔,𝑗−0.1 𝐼𝑢,
+(20)
+where 𝐼𝑢indicates an invalid action at row 𝑢. The episode reward and penalty for invalid actions are placed at the row’s
+final valid response token before this scalar score is computed. The group baseline is
+¯𝑞𝑔=
+1
+|𝒰𝑔|
+∑︁
+𝑢∈𝒰𝑔
+𝑞𝑢,
+(21)
+where 𝒰𝑔contains the group’s flattened rows for action steps, including replicated rows. It is not a mean that weights
+trajectories equally and can depend on trajectory lengths and nonuniform row replication. Outcome advantages subtract
+this mean without division by the group standard deviation. The configured 𝛾= 0.95 does not affect the final advantages
+used here.
+𝑀𝑢,𝑡includes all valid tokens of the new response, including reasoning tokens, action tokens, and their generated
+formatting. With the option for multiple rollout turns disabled, it is the response segment of the attention mask, including
+a valid EOS token if present. Prompt tokens, environment observations, historical replay prefixes, teacher skill text, probe
+tokens, and token padding receive no policy loss. A failed replica replay zeros the masks of all rows from the associated
+local group. The same response mask governs both PPO and KL. Rows for action steps are randomly replicated to a
+multiple of 128 for distributed scoring and training. These rows retain their response masks and participate in training.
+Replication alone does not zero a row. Thus, the token reduction counts these physical rows, including their replicated
+valid tokens.
+Skill routing and score processing.
+A valid step skill takes precedence for its response row. Otherwise, the episode
+skill is used. Both successful and failed trajectories are analyzed. If the judge call or analysis fails, or no valid episode
+skill is returned, the entire trajectory receives zero skill distillation advantage. The two teacher contexts are never added
+as separate advantages for the same row. The frozen rollout policy scores identical response tokens with and without the
+selected skill. The gradient through the raw difference in log probabilities is stopped, and the difference is multiplied by
+0.001, without normalization or clipping. The skill distillation advantage is added without additional group centering to
+the centered outcome advantage. The local incidence weight multiplies the entire sum. Student optimization always
+uses the original prompt without skills. Skills enter PPO through the detached advantage, not through an additional
+imitation or distillation loss.
+Dual-clipped PPO.
+Let
+𝜌𝑢,𝑡= 𝜋𝜃(𝑎𝑢,𝑡| 𝑥𝑢, 𝑎𝑢,<𝑡)
+𝜋old(𝑎𝑢,𝑡| 𝑥𝑢, 𝑎𝑢,<𝑡),
+𝜖= 0.2.
+(22)
+Define the standard clipped loss for the already weighted advantage:
+ℓclip
+𝑢,𝑡= max
+{︀
+−̂︀𝐴𝑢,𝑡𝜌𝑢,𝑡,
+−̂︀𝐴𝑢,𝑡clip(𝜌𝑢,𝑡, 1 −𝜖, 1 + 𝜖)
+}︀
+.
+(23)
+With dual-clipping constant 𝑐dual = 3.0, the loss is
+ℓPPO
+𝑢,𝑡
+= min{ℓclip
+𝑢,𝑡, −𝑐dual̂︀𝐴𝑢,𝑡}
+(24)
+when̂︀𝐴𝑢,𝑡< 0, and equals ℓclip
+𝑢,𝑡otherwise.
+KL and microbatch reduction.
+The reference policy 𝜋ref is frozen at RL initialization and remains fixed across
+iterations, whereas 𝜋old is the rollout policy at the start of each iteration. For the fixed reference policy 𝜋ref, write
+𝑑𝑢,𝑡= log 𝜋𝜃(𝑎𝑢,𝑡| 𝑥𝑢, 𝑎𝑢,<𝑡)
+𝜋ref(𝑎𝑢,𝑡| 𝑥𝑢, 𝑎𝑢,<𝑡).
+(25)
+18
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+The implemented low-variance KL penalty is
+ℓKL
+𝑢,𝑡= clip
+(︀
+exp(−𝑑𝑢,𝑡) + 𝑑𝑢,𝑡−1, −10, 10
+)︀
+.
+(26)
+KL is not added to rewards or advantages. For microbatch ℳ, the objective is
+ℒℳ=
+∑︀
+𝑢∈ℳ,𝑡𝑀𝑢,𝑡
+(︀
+ℓPPO
+𝑢,𝑡
++ 0.01 ℓKL
+𝑢,𝑡
+)︀
+∑︀
+𝑢∈ℳ,𝑡𝑀𝑢,𝑡
+.
+(27)
+The incidence weight is already included in̂︀𝐴and is not reapplied to KL. Each global PPO minibatch has 256 rows,
+distributed over eight GPUs as 32 rows per GPU. Each GPU processes four microbatches of eight rows, backpropagating
+each ℒℳ/4 before gradient synchronization and an optimizer step. The implementation therefore averages microbatch
+token means. It is not a single token mean over all 256 rows when microbatch token counts differ. Nor is it a mean of
+trajectory or group means: a longer valid response contributes more tokens within its microbatch. We use one PPO
+epoch and clip the gradient norm at 2.0. No entropy bonus is added.
+A.8
+Query Budget Accounting
+We define the query budget as the cumulative number of full query group launches, not the number of distinct task
+identifiers. A repeated full query counts again, whereas its 𝐾replicas belong to one launch. Let 𝐹launch
+𝑘
+count actual
+full-start group launches at iteration 𝑘, including any launches produced by restoration fallback in addition to the
+scheduled full groups. For 𝑇training iterations, the budget is
+𝑄full(𝑇) =
+𝑇
+∑︁
+𝑘=1
+𝐹launch
+𝑘
+.
+(28)
+Counting includes all full query launches during warmup and pool construction, as well as launches that fill scheduling
+shortfalls. For 𝐵= 32, ten iterations with full rollouts only followed by 190 iterations with all eight local slots filled
+would allocate 4,880 full groups and 1,520 partial groups. For Search with 𝐵= 128, ten full warmup iterations
+followed by 190 iterations with all 16 local slots filled would allocate 10 × 128 + 190 × 112 = 22,560 full groups and
+190 × 16 = 3,040 partial groups. These are conditional quota counts, not measurements verified from logs. Actual
+query usage must be obtained from recorded launches, including full groups that replace unfilled local slots. This query
+budget is distinct from total training cost: partial rollouts also require prefix execution, case scoring, probes, continuation
+generation, and skill feedback.
+B
+Baseline Implementation
+The baselines below are adaptations to agent interactions over multiple turns, using native observations and actions.
+Final evaluation uses only the actor. Skill or oracle information used during training is removed from evaluation prompts.
+Nominal training iterations and group counts do not account for all computation specific to each method.
+PCL.
+At each iteration, an independent value model with a regression head scores roughly four times the required
+number of candidate training queries. It selects queries closest to the target success probability under the current policy.
+Their eight fresh rollouts provide both policy training and online targets for the value model. Value inputs contain only
+the initial task text, not walkthroughs, answers, or test information. Value scoring and training are additional costs.
+DIEM.
+Responses across multiple turns are grouped by episode and query, counting terminal reward once. A
+fixed signed count-sketch approximates policy gradient directions and measures alignment with the batch consensus.
+Nonnegative weights scale the public outcome advantage, shared within query groups, without changing task sampling,
+environment rewards, or the PPO optimizer. Setting all weights to one recovers the underlying training objective.
+Skill-SD.
+A summarizer extracts success analyses, error analyses, and reusable workflows from completed training
+trajectories. Stable task identities and explicit train/test filters prevent evaluation tasks from entering the skill bank. The
+adaptation retains skill selection and update logic while supplying the selected skill to the teacher branch during training.
+Student rollouts and final evaluation use native prompts. Summarization and teacher scoring are additional costs.
+19
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Setting
+LESS implementation
+ALFWorld data
+21,335 expert action rows from 3,553 training games. Select 1,066 rows. Development targets: 1,194
+action rows from 200 games in the valid_train development split, grouped by six task types. Final
+Seen and Unseen tasks are excluded from selection.
+Search-based QA data
+19,200 question and answer rows. Select 960 rows. Development targets: 100 NQ and 100 HotpotQA
+examples outside the candidate pool, drawn from training data. These targets cover two of the seven
+evaluation sources. No search trajectories are used.
+WebShop data
+Goal IDs 826 to 6909 yield 28,800 expert action rows from 5,680 successful trajectories. Select 1,440
+rows. Development IDs 500 to 825 yield 1,535 rows from 301 successful tasks. Evaluation uses 128
+fixed tasks from IDs 0 to 499.
+Selection setup
+For each of Qwen3-1.7B and Qwen3-4B, use four LoRA warmup epochs on a random 5% subset,
+one checkpoint per epoch, and official LESS matching to select the top 5% once.
+Gradient features
+Adam-preconditioned training gradients and SGD development gradients, projected to 8,192 dimen-
+sions and normalized per example.
+LoRA
+Rank 128, alpha 512, dropout 0.1, applied to query, key, value, and output attention projections.
+Optimization
+AdamW with learning rate 2 × 10−5 and zero weight decay. Use a linear schedule with warmup ratio
+0.03 for 200 final SFT training iterations.
+Batch and precision
+Global batch 32 for ALFWorld and WebShop, 128 for Search-based QA. Eight GPUs, one example
+per GPU microbatch, bf16, and gradient checkpointing.
+Encoding and loss
+Qwen3 chat template with built-in thinking disabled. Maximum prompt/target lengths 4,096/512
+tokens. Cross-entropy is applied only to assistant action or answer targets. Prompt and prefix tokens
+are masked.
+Evaluation
+Use the final checkpoint at training iteration 200. Merge LoRA into the base model and evaluate the
+actor without skills, reflection, or teacher guidance.
+Table 6 | LESS data splits and implementation settings. ALFWorld and WebShop action examples come from legally
+executed, successful expert trajectories. QA examples provide verified answers. LESS uses supervised training rather
+than online RL.
+PivotRL.
+The frozen initial policy first samples a large offline set of full trajectories on the training tasks. The same
+diagnostic model used by PACE identifies the critical erroneous step in each failed trajectory, and the preceding contexts
+form a fixed pivot set. During training, partial rollouts start from pivots sampled uniformly from this set and are
+optimized with outcome rewards, without online pool refresh, progress-based scheduling, case priority, skill feedback,
+or incidence weighting. The actor remains conditioned on its native prompt for final evaluation.
+SkillRise.
+Fixed groups of training tasks follow the sequence of solving, curating, and advancing. The adaptation
+retains the original advantages, step/trajectory discounts, and the branch for curation loss, while aligning response
+limits and action formats with each environment. Repeated solves and curation add interactions and model calls beyond
+those described by nominal iteration counts. Evaluation bypasses the group manager and curated memory and uses the
+common interface with only the actor.
+LESS.
+Table 6 summarizes the LESS adaptation. Selection is performed once before final SFT, separately for each
+model size, using development targets disjoint from the candidate pool and final test data. LESS does not perform online
+RL, and its budget for environment interaction is not matched to that of the RL baselines.
+For ALFWorld, the candidate pool contains all 3,553 games from train, and the development targets use 200
+additional games from the separate valid_train split. Data construction requires these exact counts and uses each task
+directory relative to its split root as the canonical task identifier. Any intersection between candidate and development
+identifiers aborts data generation before warmup or gradient matching. This enforces disjoint task identifiers without
+semantic deduplication. The 140 valid_seen and 134 valid_unseen evaluation games do not participate in selection.
+Every expert action must be admissible in the original environment, and every replay must finish successfully before the
+data are accepted.
+20
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+ALFWorld
+Search-based QA
+WebShop
+Overall
+Method
+Pick
+Look
+Clean
+Heat
+Cool
+Pick2
+Avg
+NQ
+Triv
+Pop
+Hotp
+2Wiki
+MuS
+Bam
+Avg
+Score
+Succ.
+Avg
+Qwen3-1.7B
+Vanilla
+15.25
+±4.79
+19.35
+±2.63
+3.45
+±0.00
+0.00
+±0.00
+2.17
+±0.00
+2.44
+±0.00
+6.93
+±0.79
+29.72
+±0.13
+47.64
+±0.17
+35.41
+±0.30
+23.78
+±0.40
+19.67
+±0.34
+7.20
+±0.17
+22.40
+±1.52
+26.55
+±0.37
+42.64
+±2.43
+3.91
+±0.64
+18.92
+OPSD
+19.49
+±2.19
+25.81
+±3.72
+3.02
+±2.59
+1.92
+±2.45
+0.54
+±1.09
+2.44
+±0.00
+8.49
+±1.31
+31.08
+±0.14
+49.84
+±0.21
+34.91
+±0.35
+24.98
+±0.45
+21.10
+±0.39
+6.87
+±0.18
+17.60
+±1.45
+26.63
+±0.39
+45.31
+±1.92
+4.69
+±1.69
+20.04
+GRPO
+52.54
+±1.96
+29.84
+±4.06
+34.91
+±2.59
+46.15
+±2.09
+40.76
+±6.24
+22.56
+±5.03
+38.87
+±0.87
+39.50
+±0.18
+58.73
+±0.34
+43.72
+±0.57
+34.72
+±0.72
+29.09
+±0.49
+10.80
+±0.28
+31.20
+±2.38
+35.39
+±0.61
+57.24
+±1.67
+40.23
+±2.89
+41.00
+GRPO+OPSD 56.36
+±2.13
+32.26
+±3.72
+44.40
+±5.70
+49.36
+±5.69
+40.22
+±4.53
+39.02
+±3.45
+44.80
+±0.55
+42.30
+±0.21
+58.96
+±0.29
+44.48
+±0.56
+35.84
+±0.73
+34.67
+±0.57
+12.45
+±0.31
+31.20
+±2.20
+37.13
+±0.60
+62.17
+±2.74
+43.75
+±4.08
+44.96
+LESS
+24.15
+±3.49
+24.19
+±4.16
+24.57
+±1.65
+33.33
+±2.09
+8.15
+±4.12
+8.54
+±2.44
+20.53
+±1.92
+6.76
+±0.08
+16.74
+±0.25
+10.71
+±0.08
+11.71
+±0.12
+24.27
+±0.04
+1.35
+±0.09
+3.80
+±1.01
+10.76
+±0.21
+36.74
+±1.65
+2.15
+±0.39
+16.91
+PCL
+43.64
+±6.97
+35.48
+±2.63
+28.88
+±7.89
+29.49
+±1.48
+20.11
+±5.99
+32.32
+±6.10
+31.93
+±1.59
+41.05
+±0.22
+58.07
+±0.31
+41.61
+±0.56
+35.12
+±0.75
+32.35
+±0.51
+11.05
+±0.26
+29.60
+±2.69
+35.55
+±0.66
+69.10
+±3.57
+41.99
+±1.85
+41.01
+DIEM
+44.07
+±3.09
+28.23
+±3.09
+14.22
+±5.52
+28.21
+±2.09
+19.57
+±2.51
+4.88
+±1.99
+23.72
+±0.52
+41.77
+±0.23
+57.08
+±0.31
+41.44
+±0.61
+35.08
+±0.75
+31.94
+±0.51
+12.21
+±0.32
+36.00
+±2.12
+36.50
+±0.59
+49.71
+±3.80
+28.71
+±3.63
+33.14
+Skill-SD
+81.78
+±2.54
+78.23
+±9.27
+75.86
+±3.72
+76.28
+±2.45
+72.83
+±2.81
+59.15
+±8.06
+74.45
+±1.55
+41.78
+±0.20
+56.77
+±0.33
+43.32
+±0.55
+33.88
+±0.66
+31.28
+±0.54
+11.03
+±0.28
+28.20
+±2.39
+35.18
+±0.61
+66.55
+±1.90
+49.02
+±1.95
+55.81
+PivotRL
+60.59
+±6.55
+39.52
+±6.11
+42.67
+±8.72
+49.36
+±2.45
+50.00
+±5.02
+14.02
+±10.98
+44.07
+±6.11
+41.36
+±0.22
+57.19
+±0.34
+42.50
+±0.61
+33.57
+±0.67
+31.88
+±0.49
+9.97
+±0.29
+25.60
+±2.71
+34.58
+±0.66
+67.07
+±2.11
+43.75
+±2.30
+44.69
+OPID
+63.14
+±3.49
+39.52
+±4.06
+44.83
+±2.82
+53.85
+±8.11
+46.74
+±4.16
+34.15
+±6.30
+48.18
+±0.89
+41.19
+±0.18
+56.66
+±0.38
+42.00
+±0.50
+32.09
+±0.68
+30.01
+±0.56
+10.67
+±0.28
+23.20
+±2.43
+33.69
+±0.62
+75.04
+±3.59
+57.81
+±2.30
+49.43
+SkillRise
+73.31
+±2.54
+81.45
+±3.09
+84.05
+±0.86
+75.64
+±3.31
+83.15
+±3.71
+56.71
+±4.17
+76.00
+±1.47
+34.99
+±0.16
+47.43
+±0.32
+27.75
+±0.44
+25.02
+±0.50
+27.89
+±0.43
+5.71
+±0.21
+16.00
+±2.08
+26.40
+±0.51
+27.21
+±2.27
+23.44
+±2.12
+42.58
+PACE
+83.05
+±1.38
+70.97
+±10.54
+86.21
+±3.15
+83.97
+±1.28
+77.17
+±3.77
+52.44
+±3.15
+76.92
+±2.54
+45.35
+±0.23
+60.24
+±0.36
+45.74
+±0.48
+39.10
+±0.57
+36.78
+±0.52
+13.65
+±0.25
+34.40
+±2.45
+39.32
+±0.60
+76.91
+±2.31
+53.91
+±3.19
+60.55
+Table 7 | Qwen3-1.7B performance on ALFWorld, Search-based QA, and WebShop. We report success rate, answer
+accuracy, and task score and success rate, respectively. All metrics are percentages. We evaluate each method four
+times and report the mean and sample standard deviation. Overall Avg equally weights the three benchmarks. Bold and
+underlined values indicate the best and second best results within the model.
+C
+Complete Benchmark Results
+Tables 7 and 8 report the complete Qwen3-1.7B and Qwen3-4B results, including sample standard deviations, under the
+protocol in Section 4.1.
+D
+ALFWorld Ablation Details
+All local variants share ten full warmup iterations, error localization, candidate validity and restoration rules, gamefile
+deduplication, incidence weighting, and local group limits. Unfilled allocations become full rollouts, so equal caps do
+not equalize realized local group counts. Recent-failure local practice uses only valid contexts from the most recent full
+rollout batch, without earlier candidates, progress ranking, or case priority scores. The unrestricted random condition
+samples categories without requiring positive progress. The factorial conditions share the 𝐺> 0 eligibility rule and
+cross random or progress-ranked categories with random or priority-based contexts. The incidence alternative replaces
+progress ranking with current smoothed incidence ranking. Both ranked rules select up to six categories by rank and two
+at random from the remaining eligible set.
+The 𝐶-only condition retains progress ranking and incidence weighting. It is distinct from random category selection
+with the complete context score, although both reach 87.96%. The complete selector exceeds 𝐶alone by 4.74 percentage
+points. Component removals are separate interventions, not an additive decomposition of the total gain. Appendix A.6
+gives the factorial interaction calculation.
+E
+Additional Training Analysis
+E.1
+Nominal Query Budget Calculation
+Figure 3(c) compares Qwen3-4B on ALFWorld across cumulative nominal query counts, expressed as percentages of a
+common reference budget. PACE achieves higher success than OPID and GRPO at all five displayed budget levels. At
+60% of the reference query budget, PACE reaches approximately 70.85% success. Linear interpolation between OPID’s
+21
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+ALFWorld
+Search-based QA
+WebShop
+Overall
+Method
+Pick
+Look
+Clean
+Heat
+Cool
+Pick2
+Avg
+NQ
+Triv
+Pop
+Hotp
+2Wiki
+MuS
+Bam
+Avg
+Score
+Succ.
+Avg
+Qwen3-4B
+Vanilla
+61.44
+±6.97
+28.23
+±9.27
+23.28
+±2.99
+22.44
+±4.38
+13.04
+±3.97
+22.56
+±2.34
+30.11
+±2.71
+28.78
+±0.07
+48.77
+±0.04
+30.56
+±0.09
+26.73
+±0.45
+30.14
+±0.13
+7.20
+±0.08
+22.40
+±0.83
+27.80
+±0.14
+15.32
+±2.17
+1.56
+±0.64
+22.12
+OPSD
+65.68
+±2.13
+25.00
+±6.65
+23.71
+±3.26
+33.33
+±10.88
+16.85
+±3.71
+23.78
+±3.07
+33.12
+±1.80
+28.09
+±0.10
+47.05
+±0.05
+30.03
+±0.11
+25.05
+±0.44
+29.68
+±0.15
+7.16
+±0.08
+24.00
+±0.85
+27.30
+±0.14
+13.22
+±0.78
+2.73
+±0.45
+22.80
+GRPO
+88.98
+±2.19
+67.74
+±7.90
+76.72
+±1.00
+73.08
+±2.56
+78.26
+±3.55
+73.17
+±3.45
+77.55
+±1.35
+46.54
+±0.11
+62.85
+±0.07
+43.20
+±0.16
+40.27
+±0.77
+41.67
+±0.26
+14.85
+±0.12
+40.80
+±1.20
+41.45
+±0.21
+76.91
+±1.61
+63.87
+±0.75
+63.13
+GRPO+OPSD 84.75
+±1.96
+51.61
+±13.17
+56.47
+±5.34
+78.21
+±6.10
+61.41
+±6.49
+56.71
+±8.30
+65.97
+±5.21
+48.06
+±0.12
+63.98
+±0.08
+47.46
+±0.15
+42.86
+±0.70
+44.02
+±0.24
+17.13
+±0.10
+41.60
+±1.45
+43.59
+±0.23
+82.40
+±0.42
+67.38
+±0.98
+61.48
+LESS
+24.58
+±3.25
+18.55
+±3.09
+34.91
+±2.94
+48.08
+±1.28
+37.50
+±3.71
+14.02
+±5.76
+30.02
+±0.81
+13.19
+±0.14
+29.27
+±0.07
+13.53
+±0.06
+15.36
+±0.09
+25.94
+±0.07
+2.15
+±0.15
+4.60
+±0.77
+14.86
+±0.12
+60.14
+±2.66
+24.22
+±2.02
+29.02
+PCL
+91.95
+±1.62
+75.81
+±6.72
+73.28
+±2.99
+76.92
+±2.09
+72.28
+±2.08
+66.46
+±8.30
+76.92
+±0.91
+46.59
+±0.14
+64.25
+±0.07
+45.59
+±0.15
+41.38
+±0.73
+39.99
+±0.26
+16.38
+±0.13
+42.40
+±1.45
+42.37
+±0.24
+80.51
+±2.46
+68.16
+±2.88
+64.54
+DIEM
+88.56
+±1.62
+67.74
+±6.97
+77.16
+±2.94
+70.51
+±3.31
+64.13
+±5.47
+62.80
+±5.41
+73.27
+±1.67
+46.40
+±0.14
+63.34
+±0.07
+45.93
+±0.15
+42.32
+±0.79
+43.55
+±0.26
+16.51
+±0.14
+42.40
+±1.58
+42.92
+±0.26
+78.77
+±0.93
+68.75
+±2.92
+63.32
+Skill-SD
+90.68
+±1.69
+95.16
+±1.86
+83.19
+±2.17
+82.05
+±4.68
+78.26
+±3.55
+81.10
+±2.34
+84.85
+±0.63
+45.64
+±0.13
+62.13
+±0.07
+43.99
+±0.16
+39.43
+±0.70
+39.41
+±0.24
+15.44
+±0.12
+38.80
+±1.39
+40.69
+±0.21
+83.30
+±2.06
+68.55
+±0.75
+67.16
+PivotRL
+90.68
+±3.25
+65.32
+±8.06
+81.03
+±4.67
+76.92
+±3.63
+82.07
+±1.09
+69.51
+±3.15
+79.20
+±1.23
+46.40
+±0.15
+63.03
+±0.08
+45.43
+±0.18
+40.92
+±0.76
+43.46
+±0.26
+15.52
+±0.10
+39.20
+±1.32
+41.99
+±0.22
+71.01
+±2.10
+59.77
+±2.43
+62.19
+OPID
+90.25
+±2.54
+81.45
+±4.06
+84.48
+±2.44
+83.33
+±2.56
+82.07
+±1.09
+75.00
+±2.34
+83.39
+±1.13
+49.14
+±0.13
+64.76
+±0.08
+43.88
+±0.17
+45.89
+±0.79
+44.97
+±0.28
+18.00
+±0.14
+48.80
+±1.45
+45.06
+±0.24
+79.16
+±2.77
+62.50
+±3.25
+66.43
+SkillRise
+86.02
+±0.85
+89.52
+±1.61
+87.93
+±0.00
+84.62
+±0.00
+77.72
+±2.08
+79.27
+±1.41
+84.22
+±0.75
+44.54
+±0.13
+62.04
+±0.06
+42.80
+±0.15
+39.76
+±0.60
+40.87
+±0.22
+14.73
+±0.10
+34.40
+±1.19
+39.88
+±0.20
+77.15
+±1.54
+67.97
+±1.69
+65.55
+PACE
+93.64
+±2.13
+84.68
+±4.84
+95.26
+±0.86
+92.95
+±4.38
+94.57
+±1.26
+87.80
+±1.99
+92.15
+±1.28
+57.31
+±0.14
+64.74
+±0.08
+57.56
+±0.17
+52.28
+±0.66
+44.49
+±0.23
+28.08
+±0.11
+44.00
+±0.92
+49.78
+±0.04
+86.19
+±0.75
+72.66
+±0.64
+73.79
+Table 8 | Qwen3-4B performance on ALFWorld, Search-based QA, and WebShop. We report success rate, answer
+accuracy, and task score and success rate, respectively. All metrics are percentages. We evaluate each method four
+times and report the mean and sample standard deviation. Overall Avg equally weights the three benchmarks. Bold and
+underlined values indicate the best and second best results within the model.
+80% and 100% points places the same success level at approximately 88.22%. The corresponding relative reduction is
+1 −60/88.22 ≈32%. This estimate compares nominal query counts and does not measure total training cost.
+E.2
+Performance across ALFWorld Task Types
+Figure 4 compares Qwen3-4B across the six ALFWorld task types on the Combined evaluation set. PACE exceeds
+GRPO and OPID in all six categories. The comparison shows gains across task types within the combined Seen and
+Unseen evaluation.
+F
+Evolution of Error Pool Composition
+We examine how the composition of the error pool changes during Qwen3-4B training on ALFWorld. Figure 5
+reproduces the reported shares for five error categories across ordered training windows. The curves preserve the
+recorded values for each window without smoothing.
+Changing residual errors.
+Looping or repetition initially accounts for 62% of the pool and falls to zero at the eighth
+reported window. State tracking and failed object search jointly increase from 10% in the first window to 76% in the
+last, becoming the dominant displayed categories. Missing preconditions peak at 21% before falling to zero at the tenth
+window. The pool therefore presents a changing mix of difficulties rather than a fixed category distribution.
+Pool shares reflect admission and retention as well as the policy’s errors: a larger share need not imply more absolute
+errors. These shares are distinct from the full rollout incidence used to compute learning progress in Eq. 2.
+Error reduction on a fixed evaluation set.
+A complementary analysis evaluates 16 checkpoints from a Qwen3-4B
+ALFWorld run, at intervals of 10 steps from step 0 to 150, on the same 274 tasks. Each checkpoint uses one evaluation
+with inference seed 0 and temperature 0.4. Success is determined by the environment; Qwen3.8-Flash-125B assigns
+22
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+40
+50
+60
+70
+80
+90
+100
+Success Rate (%)
+GRPO
+OPID
+PACE
+78.26
+82.07
+94.57
+Cool
+76.72
+84.48
+95.26
+Clean
+73.08
+83.33
+92.95
+Heat
+67.74
+81.45
+84.68
+Look
+88.9890.25
+93.64
+Pick
+73.1775.00
+87.80
+Pick2
+Figure 4 | Qwen3-4B success across six ALFWorld task types on the Combined Seen and Unseen evaluation set.
+1
+3
+5
+7
+9
+11
+13
+14
+Training window
+0
+10
+20
+30
+40
+50
+60
+70
+Share of error pool (%)
+Qwen3-4B  |  ALFWorld
+Looping / repetition
+Wrong object
+Failed object search
+Missing precondition
+State tracking
+Figure 5 | Composition of the error pool during Qwen3-4B training on ALFWorld. Each point represents a reported
+training window. The horizontal axis indexes windows in their original order. Shares use the entire error pool as their
+denominator and are not renormalized over the five displayed categories. Curves stop at their last observed point.
+non-exclusive error labels to complete failed trajectories, with each label counted once per trajectory. The six labels cover
+looping or no progress, navigation or search, preconditions or ordering, state tracking, object or container confusion, and
+invalid actions. From step 0 to 150, success increases from 28.10% to 83.94%, and failed tasks decrease from 197 to 44.
+Looping or no-progress labels decrease from 179 to 41, while navigation or search labels decrease from 118 to 30.
+Changing residual composition.
+For this evaluation analysis, a category’s share is its failed-trajectory count divided
+by the total count across the six error labels. These shares describe label assignments, distinct from the retained pool
+and its first-error diagnoses in Figure 5. Precondition or ordering labels decrease from 43 at step 0 to none observed at
+step 150, reducing their share from 11.08% to 0%. State-tracking labels decrease from 27 to nine, while their share rises
+from 6.96% to 10.34%. Thus, state tracking becomes relatively more prominent as errors decrease at different rates.
+Looping remains the most common label at both endpoints, with shares of 46.13% and 47.13%.
+23
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Progressive error exposure.
+A possible mechanism is that resolving an earlier obstacle allows execution to reach a
+later decision, exposing another weakness that was previously masked. The aggregate trends motivate this hypothesis;
+establishing the sequence requires paired trajectory diagnoses or interventions. Together, the pool and evaluation
+analyses motivate refreshing error statistics as training proceeds. PACE allocates categories using positive observed
+learning progress in Eq. 2, while current error incidence separately determines the relative weight of local learning
+updates in Eq. 9.
+G
+Diagnostic and Skill Prompts
+This section gives the ALFWorld actor, diagnostic, and skill extraction templates. Braced fields are replaced at runtime.
+The diagnostic model receives a single user message and no separate system message. The same analysis supplies both
+error diagnosis and skill feedback. The shared error labels used in all three environments are specified in Appendix A.
+G.1
+Actor Prompts
+Actor prompt: initial context
+You are an expert agent operating in the ALFRED Embodied Environment.
+Your current observation is: {current_observation}
+Your admissible actions of the current situation are: [{admissible_actions}].
+Now it’s your turn to take an action.
+You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags.
+Once you’ve finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+Actor prompt: interaction history
+You are an expert agent operating in the ALFRED Embodied Environment. Your task is to: {task_description}
+Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding
+actions you took: {action_history}
+You are now at step {current_step} and your current observation is: {current_observation}
+Your admissible actions of the current situation are: [{admissible_actions}].
+Now it’s your turn to take an action.
+You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags.
+Once you’ve finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+The Qwen chat template sets built-in thinking to false, while the visible prompt requests generated reasoning and
+action fields. Skills, error labels, and case scores do not enter the actor prompt.
+G.2
+Joint Diagnosis and Skill Extraction
+The complete analyzer prompt is shown in Figure 6. The following instructions instantiate episode_skill_instruction for
+successful and failed episodes.
+Episode skill: successful trajectory
+Write one episode_skill that extracts the successful trajectory into workflow: the core decision rule and action ordering that made this trajectory
+work.
+Episode skill: failed trajectory
+Write one episode_skill that extracts the failed trajectory into avoidance rules: the core mistake and warning signs that agent should avoid.
+24
+
+
+PACE: Progress-Aware Curriculum from Execution Feedback
+Episode serialization: one step
+Step {step_index}
+Observation: {observation}
+Response: {full_model_response}
+Return: {step_return_if_available}
+Both successes and failures are analyzed, with at most five step skills. Invalid analyses produce zero skill distillation
+advantage as described in Appendix A.7. Only eligible failed full trajectories supply entries in the error pool.
+Analyzer prompt: diagnosis and skills
+Analyze the following agent episode and return ONLY valid JSON.
+You need to complete the skill fields and the trajectory diagnosis:
+1. Write a concise episode_summary.
+2. {episode_skill_instruction}
+3. Provide concise, action-oriented decision skills for at most {max_skill_count} critical step(s) from the candidate set as entries in step_skills.
+Use the full episode to infer the skill, but phrase each skill as advice the policy can act on at that step.
+Important constraints:
+- Step indexing is 0-based: step 0 is the first step of the trajectory.
+- Use the task description together with the episode context to judge progress and mistakes.
+- Use the full episode context to identify what each critical step should have done better.
+- Each step_skills value should be one short imperative sentence for the policy at that step.
+- Write step_skills as policy-facing skills, not as retrospective explanation of the trajectory.
+- earliest_error_step is the first policy step that caused the trajectory to go wrong. It is a 0-based integer, or null for a successful episode with no
+error.
+- error_type must be one of: invalid_action, missing_precondition, failed_object_search, wrong_object, wrong_receptacle, state_tracking, loop_
+or_repetition, inefficient_plan, other, none.
+- error_reason briefly explains why that first error is causal.
+- opsd_hint is one general, actionable rule in the form: when CONDITION, do/do not ACTION, otherwise CONSEQUENCE. Do not mention a
+turn number or this particular trajectory.
+- judge_confidence is a number from 0 to 1.
+- Return only these top-level fields: episode_summary, episode_skill, step_skills, earliest_error_step, error_type, error_reason, opsd_hint, judge_
+confidence.
+- The chosen steps are exactly the keys present in step_skills.
+Return format:
+{
+"episode_summary": "string",
+"episode_skill": "string",
+"step_skills": {
+"0": "skill for step 0",
+"2": "skill for step 2"
+},
+"earliest_error_step": 2,
+"error_type": "missing_precondition",
+"error_reason": "brief causal diagnosis",
+"opsd_hint": "When a required precondition is missing, establish it before acting. Otherwise the action will fail and waste the step budget.",
+"judge_confidence": 0.9
+}
+Episode context:
+- Task description: {task_description_or_not_available}
+- episode_success: {success|failure|unknown}
+- Candidate step indices: {candidate_step_indices}
+- Interaction trajectory: {formatted_episode_steps}
+Figure 6 | Complete joint diagnostic and skill-extraction prompt. Braced fields are replaced at runtime; the episode skill
+instruction and step serialization template are given in Appendix G.
+25
